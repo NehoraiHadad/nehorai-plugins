@@ -1,5 +1,10 @@
 # @nehorai/payments-paypal
 
+## 0.2.2
+
+- `getSubscription` failures now carry `errorCode` and `httpStatus`, so a caller
+  can tell a subscription that does not exist (404) from a PayPal or network failure.
+
 ## 0.2.1
 
 - Ship the `LICENSE` file (MIT) in the published package. No code changes —

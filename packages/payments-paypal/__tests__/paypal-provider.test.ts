@@ -659,6 +659,27 @@ describe('PaypalProvider', () => {
       expect(result.subscription?.plan_id).toBe('P-1');
     });
 
+    it.each([
+      [404, 'RESOURCE_NOT_FOUND'],
+      [429, 'RATE_LIMIT_REACHED'],
+      [503, 'SERVICE_UNAVAILABLE'],
+    ])('getSubscription reports HTTP %i and the PayPal error name', async (status, name) => {
+      mockFetchSequence([{ ok: false, status, body: { name, message: 'nope' } }]);
+      const result = await new PaypalProvider(config).getSubscription('I-1');
+      expect(result).toEqual({
+        success: false,
+        error: 'nope',
+        errorCode: name,
+        httpStatus: status,
+      });
+    });
+
+    it('getSubscription reports no HTTP status when PayPal was never answered', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('ECONNRESET'));
+      const result = await new PaypalProvider(config).getSubscription('I-1');
+      expect(result).toEqual({ success: false, error: 'ECONNRESET' });
+    });
+
     it('suspendSubscription posts a reason and succeeds on 204', async () => {
       const spy = mockFetchSequence([{ status: 204, body: {} }]);
       const result = await new PaypalProvider(config).suspendSubscription(
