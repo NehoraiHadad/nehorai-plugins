@@ -7,14 +7,22 @@
 // Every entry must therefore be canonical: under package/, with no empty, "." or ".." segment.
 // Then the effective path of each entry is unique, and "package/package.json" is the manifest.
 // The paths must also stay unique where the tarball is unpacked: Windows and macOS fold case, and
-// Windows drops a trailing dot or space from a name, so "package/Package.json" would land on the
-// manifest there. Two entries with one folded path are refused.
+// Windows drops a trailing dot or space from a name, and macOS does not distinguish Unicode
+// normalization forms, so "package/Package.json" would land on the manifest there. Every entry
+// must land on its own file: two entries with one folded path are refused, and so is a path
+// listed twice (unpacking keeps the last bytes, so the archive says two things about that file).
 import { Parser } from 'tar';
 
 const MANIFEST = 'package/package.json';
 
-/** The path an entry lands on where names fold case and lose a trailing dot or space. */
-const folded = (path) => path.replace(/\/$/, '').split('/').map((s) => s.toLowerCase().replace(/[. ]+$/, '')).join('/');
+/** The path an entry lands on where names fold case and normalization and lose a trailing dot or space. */
+const folded = (path) =>
+  path
+    .replace(/\/$/, '')
+    .normalize('NFC')
+    .split('/')
+    .map((s) => s.toLowerCase().replace(/[. ]+$/, ''))
+    .join('/');
 
 /** package/<segment>/..., each segment non-empty and not "." or "..". */
 function isCanonical(path, isDirectory) {
@@ -48,8 +56,14 @@ export function readTarballManifest(tgz) {
       }
       const key = folded(path);
       const before = seen.get(key);
-      if (before !== undefined && before !== path) {
-        reject(new Error(`tarball entries ${JSON.stringify(before)} and ${JSON.stringify(path)} collide where names fold case`));
+      if (before !== undefined) {
+        reject(
+          new Error(
+            before === path
+              ? `tarball entry ${JSON.stringify(path)} is listed twice`
+              : `tarball entries ${JSON.stringify(before)} and ${JSON.stringify(path)} collide where names fold case or normalization`
+          )
+        );
         entry.resume();
         return;
       }

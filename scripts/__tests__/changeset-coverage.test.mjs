@@ -125,7 +125,8 @@ test('a changeset naming an unknown package is an error', () => {
 // `changeset version` reads only the files @changesets/read 1.1.0 keeps: a hidden file or a
 // reserved name in .changeset/ would pass the coverage check and release nothing.
 test('isChangesetFile mirrors the files @changesets/read reads', () => {
-  for (const f of ['.changeset/brave-cat.md', '.changeset/x.md']) assert.equal(isChangesetFile(f), true, f);
+  // @changesets/read also reads .changeset/pre/ (prerelease mode), with the same basename filter.
+  for (const f of ['.changeset/brave-cat.md', '.changeset/x.md', '.changeset/pre/x.md']) assert.equal(isChangesetFile(f), true, f);
   for (const f of [
     '.changeset/.hidden.md',
     '.changeset/README.md',
@@ -135,6 +136,10 @@ test('isChangesetFile mirrors the files @changesets/read reads', () => {
     '.changeset/GEMINI.md',
     '.changeset/config.json',
     '.changeset/sub/x.md',
+    '.changeset/pre/README.md',
+    '.changeset/pre/.x.md',
+    '.changeset/pre/sub/x.md',
+    '.changeset/pre.json',
     'docs/x.md',
   ]) {
     assert.equal(isChangesetFile(f), false, f);

@@ -6,9 +6,9 @@ import { execFileSync } from 'node:child_process';
 export const git = (args, cwd) =>
   execFileSync('git', ['-c', 'core.quotepath=off', ...args], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
-/** File names directly under `dir` at `rev` (e.g. "packages", ".changeset"). */
-export function listAt(rev, dir, cwd) {
-  return git(['ls-tree', '--name-only', '-z', `${rev}:${dir}`], cwd).split('\0').filter(Boolean);
+/** Every file path under `dir` at `rev`, at any depth, from the repo root. */
+export function filesUnder(rev, dir, cwd) {
+  return git(['ls-tree', '-r', '--full-tree', '--name-only', '-z', rev, '--', dir], cwd).split('\0').filter(Boolean);
 }
 
 /** The text of `file` at `rev`. Throws when git cannot read it. */

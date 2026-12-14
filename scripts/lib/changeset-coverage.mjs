@@ -21,7 +21,7 @@ const NOT_SHIPPED = [/(^|\/)__tests__\//, /\.test\.[cm]?[jt]sx?$/, /(^|\/)vitest
  * @param {string} file repository-relative, "/"-separated
  */
 export function isChangesetFile(file) {
-  const m = /^\.changeset\/([^/]+)$/.exec(file);
+  const m = /^\.changeset\/(?:pre\/)?([^/]+)$/.exec(file);
   if (!m) return false;
   const name = m[1];
   return !name.startsWith('.') && name.endsWith('.md') && !/^README\.md$/i.test(name) && !['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'].includes(name);

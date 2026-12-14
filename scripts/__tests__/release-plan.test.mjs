@@ -187,7 +187,7 @@ test('readTarballManifest refuses two manifests, whatever the first one says', a
     ['PaxHeader', paxPath('package/package.json'), 'x'],
     ['package/other.json', manifest('1.2.3')],
   ]);
-  await assert.rejects(readTarballManifest(buf), /exactly one package\/package\.json, found 2/);
+  await assert.rejects(readTarballManifest(buf), /"package\/package.json" is listed twice/);
 });
 
 test('readTarballManifest refuses an archive without a manifest, and a corrupt one', async () => {
@@ -213,4 +213,20 @@ test('readTarballManifest refuses entries that collide on a case-folding file sy
   }
   const ok = makeTgz([['package/package.json', manifest('1.0.0')], ['package/README.md', 'r'], ['package/readme.txt', 'r']]);
   assert.match(await readTarballManifest(ok), /1\.0\.0/);
+});
+
+// macOS file systems do not distinguish Unicode normalization forms: "é" as one code point (NFC)
+// and as "e" plus a combining accent (NFD) name one file there.
+test('readTarballManifest refuses entries that differ only in Unicode normalization', async () => {
+  const nfc = 'package/caf\u00e9.js';
+  const nfd = 'package/cafe\u0301.js';
+  const buf = makeTgz([['package/package.json', manifest('1.0.0')], [nfc, 'a'], [nfd, 'b']]);
+  await assert.rejects(readTarballManifest(buf), /collide/);
+});
+
+// Unpacking the same path twice keeps the last bytes: an archive that lists any file twice says
+// two things about it, so it is refused, not only when the file is the manifest.
+test('readTarballManifest refuses any path listed twice', async () => {
+  const buf = makeTgz([['package/package.json', manifest('1.0.0')], ['package/index.js', 'a'], ['package/index.js', 'b']]);
+  await assert.rejects(readTarballManifest(buf), /listed twice/);
 });
