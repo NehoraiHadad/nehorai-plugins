@@ -674,10 +674,27 @@ describe('PaypalProvider', () => {
       });
     });
 
+    it.each([
+      ['a non-string name', { name: 123, message: 'nope' }],
+      ['an empty name', { name: '', message: 'nope' }],
+    ])('getSubscription falls back to the HTTP status when the error body has %s', async (_case, body) => {
+      mockFetchSequence([{ ok: false, status: 404, body }]);
+      const result = await new PaypalProvider(config).getSubscription('I-1');
+      expect(result.errorCode).toBe('404');
+      expect(result.httpStatus).toBe(404);
+    });
+
     it('getSubscription reports no HTTP status when PayPal was never answered', async () => {
-      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('ECONNRESET'));
+      // OAuth succeeds; the subscription request itself is the one that fails.
+      const spy = vi.spyOn(globalThis, 'fetch').mockImplementation((async (url: string) => {
+        if (String(url).includes('/v1/oauth2/token')) {
+          return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify(TOKEN_BODY), json: async () => TOKEN_BODY };
+        }
+        throw new Error('ECONNRESET');
+      }) as unknown as typeof fetch);
       const result = await new PaypalProvider(config).getSubscription('I-1');
       expect(result).toEqual({ success: false, error: 'ECONNRESET' });
+      expect(spy.mock.calls.map((c) => String(c[0])).some((u) => u.includes('/v1/billing/subscriptions/I-1'))).toBe(true);
     });
 
     it('suspendSubscription posts a reason and succeeds on 204', async () => {
