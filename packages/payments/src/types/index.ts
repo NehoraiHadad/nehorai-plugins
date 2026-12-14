@@ -117,5 +117,6 @@ export {
   TERMINAL_RECURRING_STATUSES,
   providerOk,
   providerError,
+  lookupPermitsCreate,
   recurringMayBill,
 } from './provider-result.js';

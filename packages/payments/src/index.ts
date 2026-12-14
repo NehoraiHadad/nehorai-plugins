@@ -304,5 +304,6 @@ export {
   TERMINAL_RECURRING_STATUSES,
   providerOk,
   providerError,
+  lookupPermitsCreate,
   recurringMayBill,
 } from './types/index.js'

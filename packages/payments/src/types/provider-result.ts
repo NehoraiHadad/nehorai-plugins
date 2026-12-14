@@ -51,6 +51,12 @@ export interface ProviderError<K extends ProviderErrorKind = ProviderErrorKind> 
   providerCode?: string;
   /** For logs only. */
   httpStatus?: number;
+  /**
+   * Provider ids the response named (a payment, a customer, a document, a standing order) when
+   * the outcome is still uncertain, for reconciliation and the operator: the lookup and the hold
+   * start from them. Facts as read, never a decision on their own.
+   */
+  evidence?: Readonly<Record<string, string>>;
 }
 
 export type ProviderResult<T, K extends ProviderErrorKind = ProviderErrorKind> =
@@ -78,11 +84,12 @@ export function providerOk<T>(value: T): { ok: true; value: T } {
 export function providerError<K extends ProviderErrorKind>(
   kind: K,
   message: string,
-  extra: { providerCode?: string; httpStatus?: number } = {}
+  extra: { providerCode?: string; httpStatus?: number; evidence?: Readonly<Record<string, string>> } = {}
 ): { ok: false; error: ProviderError<K> } {
   const error: ProviderError<K> = { kind, retryable: PROVIDER_ERROR_RETRYABLE[kind], message };
   if (extra.providerCode !== undefined) error.providerCode = extra.providerCode;
   if (extra.httpStatus !== undefined) error.httpStatus = extra.httpStatus;
+  if (extra.evidence !== undefined && Object.keys(extra.evidence).length > 0) error.evidence = { ...extra.evidence };
   return { ok: false, error };
 }
 
@@ -100,8 +107,10 @@ export interface Listing<T> {
 }
 
 /**
- * A lookup by our own reference (rule M3). Only `proven_absent` permits a create, and an
- * adapter returns it only from a complete listing.
+ * A lookup by our own reference (rule M3). An adapter returns `proven_absent` only from a
+ * complete listing with nothing that may be ours. It describes the listing as it is now: whether
+ * it permits a create depends on the operation's visibility bound (rule N2), so decide that with
+ * {@link lookupPermitsCreate}, never from the status alone.
  */
 export type Lookup<T> =
   | { status: 'found'; value: T }
@@ -182,3 +191,13 @@ export interface OperationCapability {
 }
 
 export type OperationCapabilities<Op extends string> = Readonly<Record<Op, OperationCapability>>;
+
+/**
+ * Whether a lookup permits creating the operation (again). Only `proven_absent` can, and only
+ * for an operation whose provider documents a bound on processing and listing visibility (rule
+ * N2): without one, a lost create may simply not be listed yet, so an uncertain outcome goes to an
+ * operator hold instead.
+ */
+export function lookupPermitsCreate(lookup: Lookup<unknown>, capability: OperationCapability): boolean {
+  return lookup.status === 'proven_absent' && capability.visibilityBoundDocumented === true;
+}

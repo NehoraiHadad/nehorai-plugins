@@ -3,7 +3,10 @@ import {
   providerOk,
   providerError,
   recurringMayBill,
+  lookupPermitsCreate,
   PROVIDER_ERROR_RETRYABLE,
+  type Lookup,
+  type OperationCapability,
   type RecurringStatus,
 } from '../src/index.js';
 import * as typesEntry from '../src/types/index.js';
@@ -43,5 +46,40 @@ describe('RecurringStatus', () => {
     ['ended', false],
   ])('%s may bill: %s', (status, mayBill) => {
     expect(recurringMayBill(status)).toBe(mayBill);
+  });
+});
+
+describe('evidence on an error', () => {
+  it('keeps the provider ids the response named, so a lost outcome can be reconciled', () => {
+    const r = providerError('unknown_outcome', 'standing order missing', { evidence: { paymentId: '9', customerId: '8' } });
+    expect(r.error.evidence).toEqual({ paymentId: '9', customerId: '8' });
+    expect(providerError('rejected', 'declined').error).not.toHaveProperty('evidence');
+  });
+});
+
+// Rule N2: without a documented visibility bound, an empty listing does not prove that an
+// uncertain create was not applied. The lookup describes the listing; this decides the create.
+describe('lookupPermitsCreate', () => {
+  const absent: Lookup<string> = { status: 'proven_absent' };
+  const lookupBased = (visibilityBoundDocumented: boolean): OperationCapability => ({ idempotency: 'reference_lookup', visibilityBoundDocumented, movesMoney: true });
+
+  it('permits a create only on proven_absent from a provider that bounds visibility', () => {
+    expect(lookupPermitsCreate(absent, lookupBased(true))).toBe(true);
+    expect(lookupPermitsCreate(absent, lookupBased(false))).toBe(false);
+  });
+
+  it('never on found or unknown', () => {
+    for (const cap of [lookupBased(true), lookupBased(false)]) {
+      expect(lookupPermitsCreate({ status: 'found', value: 'a' }, cap)).toBe(false);
+      expect(lookupPermitsCreate({ status: 'unknown', reason: 'r', candidates: [] }, cap)).toBe(false);
+    }
+  });
+
+  it('a provider idempotency key does not need the lookup, but an absent bound still blocks it', () => {
+    expect(lookupPermitsCreate(absent, { idempotency: 'provider_key', visibilityBoundDocumented: false, movesMoney: true })).toBe(false);
+  });
+
+  it('is exported from the /types entry as well', () => {
+    expect(typesEntry.lookupPermitsCreate).toBe(lookupPermitsCreate);
   });
 });
