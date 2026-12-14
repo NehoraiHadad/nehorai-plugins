@@ -37,9 +37,13 @@ const own = (o: object, k: PropertyKey): unknown => {
   return d && 'value' in d ? d.value : undefined;
 };
 
+/** Made by an Error constructor (has the error slot), not merely inheriting from one. */
+const isRealError = (e: unknown): e is object =>
+  !!e && typeof e === 'object' && !(Symbol.toStringTag in e) && Object.prototype.toString.call(e) === '[object Error]';
+
 /** One socket error naming a DNS lookup or connect that failed, and nothing behind it. */
 function attemptNotSent(c: unknown): boolean {
-  if (!c || typeof c !== 'object' || Object.getOwnPropertyDescriptor(c, 'errors') || own(c, 'cause') !== undefined) return false;
+  if (!isRealError(c) || Object.getOwnPropertyDescriptor(c, 'errors') || own(c, 'cause') !== undefined) return false;
   const code = own(c, 'code');
   const syscall = own(c, 'syscall');
   return (
@@ -51,7 +55,7 @@ function attemptNotSent(c: unknown): boolean {
 /** Not sent: one such socket error, or a real AggregateError of them at every index. */
 function notSent(c: unknown): boolean {
   if (attemptNotSent(c)) return true;
-  if (!c || typeof c !== 'object' || Object.getPrototypeOf(c) !== AggregateError.prototype || own(c, 'syscall') !== undefined) return false;
+  if (!isRealError(c) || Object.getPrototypeOf(c) !== AggregateError.prototype || own(c, 'syscall') !== undefined) return false;
   const errors = own(c, 'errors');
   if (!Array.isArray(errors) || errors.length === 0) return false;
   for (let k = 0; k < errors.length; k++) if (!Object.hasOwn(errors, k) || !attemptNotSent(errors[k])) return false;
@@ -64,7 +68,7 @@ async function classify(fetch: typeof globalThis.fetch, kind: 'read' | 'mutation
     res = await fetch('https://provider.test/x', { method: 'POST' });
   } catch (e) {
     // Only fetch's own TypeError wraps a socket error silently.
-    if (e && typeof e === 'object' && Object.getPrototypeOf(e) === TypeError.prototype && notSent(own(e, 'cause'))) return providerError(kind === 'read' ? 'unavailable' : 'not_sent', 'not sent');
+    if (isRealError(e) && Object.getPrototypeOf(e) === TypeError.prototype && own(e, 'message') === 'fetch failed' && notSent(own(e, 'cause'))) return providerError(kind === 'read' ? 'unavailable' : 'not_sent', 'not sent');
     return providerError(kind === 'read' ? 'unavailable' : 'unknown_outcome', 'lost');
   }
   if (res.status === 401 || res.status === 403) return providerError('unauthorized', 'auth');

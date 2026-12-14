@@ -152,6 +152,31 @@ export const TRANSPORT_FAULTS: readonly Fault[] = Object.freeze([
     read: 'unavailable',
   },
   {
+    // fetch's own wrapper says "fetch failed"; another message is someone else's error.
+    name: 'a TypeError with another message whose cause is a refused connect',
+    reply: { throws: () => new TypeError('timed out after sending', { cause: Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' }) }) },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    // Inheriting from AggregateError.prototype does not make an object one.
+    name: 'an object made from AggregateError.prototype listing refused connects',
+    reply: {
+      throws: () =>
+        Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(Object.create(AggregateError.prototype), { errors: [Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' })] }),
+        }),
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    name: 'a thrown object with no string form',
+    reply: { throws: () => Object.create(null) },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
     // An `errors` list proves something only on a real AggregateError.
     name: 'a timeout that lists refused connects',
     reply: {
