@@ -52,6 +52,8 @@ function mapToProviderHealth(row: typeof providerHealth.$inferSelect): ProviderH
 
 /**
  * Drizzle implementation of IProviderHealthRepository
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export class DrizzleProviderHealthRepository implements IProviderHealthRepository {
   constructor(private db: DrizzleDB) {}

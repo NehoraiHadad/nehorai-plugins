@@ -47,6 +47,8 @@ export type CardBrandType =
  * ADD CONSTRAINT payment_methods_user_id_fkey
  * FOREIGN KEY (user_id) REFERENCES your_users_table(id) ON DELETE CASCADE;
  * ```
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export const paymentMethods = pgTable(
   'payment_methods',

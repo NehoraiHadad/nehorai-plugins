@@ -51,6 +51,8 @@ export interface InitiateActionOptions {
  * const _initiatePayment = createInitiatePaymentAction({ services, auth })
  * export async function initiatePayment(input) { return _initiatePayment(input) }
  * ```
+ *
+ * @deprecated No app imports @nehorai/payments-nextjs and this handler is built on the orchestrator; the package is rebuilt as the framework adapter of the new core (webhook-as-hint, return helper, cron sweep runner).
  */
 export function createInitiatePaymentAction(options: InitiateActionOptions) {
   return async function initiatePayment(

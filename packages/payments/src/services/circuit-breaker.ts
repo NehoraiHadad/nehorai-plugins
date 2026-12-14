@@ -68,6 +68,7 @@ export interface CircuitBreakerDeps {
 // Circuit Breaker Service
 // ============================================================================
 
+/** @deprecated No app reads the circuit breaker; it is removed in @nehorai/payments 1.0. */
 export class CircuitBreaker {
   private config: CircuitBreakerConfig
   private storage: ICircuitBreakerStorage
@@ -250,6 +251,8 @@ function hasSyncState(
 
 /**
  * Get or create singleton CircuitBreaker instance
+ *
+ * @deprecated No app reads the circuit breaker; it is removed in @nehorai/payments 1.0.
  */
 export function getCircuitBreaker(config?: Partial<CircuitBreakerConfig>): CircuitBreaker {
   const state = sharedState()
@@ -265,6 +268,8 @@ export function getCircuitBreaker(config?: Partial<CircuitBreakerConfig>): Circu
 
 /**
  * Create a new CircuitBreaker with custom dependencies
+ *
+ * @deprecated No app reads the circuit breaker; it is removed in @nehorai/payments 1.0.
  */
 export function createCircuitBreaker(deps: CircuitBreakerDeps = {}): CircuitBreaker {
   return new CircuitBreaker(deps)
@@ -272,6 +277,8 @@ export function createCircuitBreaker(deps: CircuitBreakerDeps = {}): CircuitBrea
 
 /**
  * Reset the singleton instance (useful for testing)
+ *
+ * @deprecated No app reads the circuit breaker; it is removed in @nehorai/payments 1.0.
  */
 export function resetCircuitBreaker(): void {
   const state = sharedState()

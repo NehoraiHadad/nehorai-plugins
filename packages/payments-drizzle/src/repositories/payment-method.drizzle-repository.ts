@@ -54,6 +54,8 @@ function mapToPaymentMethod(row: typeof paymentMethods.$inferSelect): PaymentMet
 
 /**
  * Drizzle implementation of IPaymentMethodRepository
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export class DrizzlePaymentMethodRepository implements IPaymentMethodRepository {
   constructor(private db: DrizzleDB) {}

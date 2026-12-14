@@ -166,6 +166,8 @@ function getProviderFeeFromPriorities(
  *
  * Routes payments to optimal providers with automatic failover.
  * Uses injected RoutingRules instead of hardcoded locale-specific logic.
+ *
+ * @deprecated No app invokes the routing engine; it is removed in @nehorai/payments 1.0.
  */
 export class RoutingEngine implements IRoutingEngine {
   private config: PaymentConfig
@@ -441,6 +443,8 @@ export class RoutingEngine implements IRoutingEngine {
 
 /**
  * Get or create singleton RoutingEngine instance
+ *
+ * @deprecated No app invokes the routing engine; it is removed in @nehorai/payments 1.0.
  */
 export function getRoutingEngine(): RoutingEngine {
   const state = sharedState()
@@ -450,6 +454,8 @@ export function getRoutingEngine(): RoutingEngine {
 
 /**
  * Create a new RoutingEngine with custom dependencies
+ *
+ * @deprecated No app invokes the routing engine; it is removed in @nehorai/payments 1.0.
  */
 export function createRoutingEngine(deps: RoutingEngineDeps = {}): RoutingEngine {
   return new RoutingEngine(deps)
@@ -457,6 +463,8 @@ export function createRoutingEngine(deps: RoutingEngineDeps = {}): RoutingEngine
 
 /**
  * Reset the singleton instance (useful for testing)
+ *
+ * @deprecated No app invokes the routing engine; it is removed in @nehorai/payments 1.0.
  */
 export function resetRoutingEngine(): void {
   sharedState().routingEngine = null
