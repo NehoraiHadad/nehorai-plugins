@@ -58,38 +58,53 @@ describe('evidence on an error', () => {
 });
 
 // Rule N2: an empty listing proves an uncertain create was not applied only once the provider's
-// documented visibility bound has passed since the attempt. The lookup describes the listing;
-// this decides the create.
+// documented visibility bound had passed when the listing was read. The time comes from the
+// lookup itself (listedFrom), so it cannot belong to another lookup.
 describe('lookupPermitsCreate', () => {
-  const absent: Lookup<string> = { status: 'proven_absent' };
   const cap = (visibilityBoundSeconds: number | null): OperationCapability => ({ idempotency: 'reference_lookup', visibilityBoundSeconds, movesMoney: true });
-  const at = (attemptEnded: number, lookupStarted: number) => ({ attemptEndedAt: new Date(attemptEnded * 1000), lookupStartedAt: new Date(lookupStarted * 1000) });
+  const absentAt = (ms: number): Lookup<string> => ({ status: 'proven_absent', listedFrom: new Date(ms) });
+  const ended = new Date(1_000_000);
+  const now = new Date(10_000_000);
 
-  it('permits a create only on proven_absent from a lookup that started after the bound passed', () => {
-    expect(lookupPermitsCreate(absent, cap(60), at(1000, 1060))).toBe(true);
-    expect(lookupPermitsCreate(absent, cap(60), at(1000, 1061))).toBe(true);
+  it('permits a create only when the listing was read at least the bound after the attempt', () => {
+    expect(lookupPermitsCreate(absentAt(1_060_000), cap(60), ended, now)).toBe(true);
+    expect(lookupPermitsCreate(absentAt(1_060_001), cap(60), ended, now)).toBe(true);
+    expect(lookupPermitsCreate(absentAt(1_059_999), cap(60), ended, now)).toBe(false);
+    expect(lookupPermitsCreate(absentAt(1_000_001), cap(60), ended, now)).toBe(false);
   });
 
-  it('a lookup that started before the bound passed proves nothing, even if it ended after', () => {
-    expect(lookupPermitsCreate(absent, cap(60), at(1000, 1001))).toBe(false);
-    expect(lookupPermitsCreate(absent, cap(60), at(1000, 1059))).toBe(false);
+  it('a listing read before the attempt ended proves nothing, however far apart', () => {
+    expect(lookupPermitsCreate(absentAt(0), cap(60), ended, now)).toBe(false);
+  });
+
+  it('a listing time in the future proves nothing', () => {
+    expect(lookupPermitsCreate(absentAt(now.getTime() + 1), cap(60), ended, now)).toBe(false);
   });
 
   it('never without a documented bound, whatever the time', () => {
-    expect(lookupPermitsCreate(absent, cap(null), at(0, 10 ** 9))).toBe(false);
+    expect(lookupPermitsCreate(absentAt(9_000_000), cap(null), ended, now)).toBe(false);
   });
 
-  it('never on found or unknown', () => {
+  it('never on found or unknown, nor on a proven_absent that also names something', () => {
     for (const c of [cap(0), cap(null)]) {
-      expect(lookupPermitsCreate({ status: 'found', value: 'a' }, c, at(0, 100))).toBe(false);
-      expect(lookupPermitsCreate({ status: 'unknown', reason: 'r', candidates: [] }, c, at(0, 100))).toBe(false);
+      expect(lookupPermitsCreate({ status: 'found', value: 'a' }, c, ended, now)).toBe(false);
+      expect(lookupPermitsCreate({ status: 'unknown', reason: 'r', candidates: [] }, c, ended, now)).toBe(false);
     }
+    const mixed = [
+      { status: 'proven_absent', listedFrom: new Date(9_000_000), candidates: ['x'] },
+      { status: 'proven_absent', listedFrom: new Date(9_000_000), value: 'x' },
+      { status: 'proven_absent' },
+    ] as unknown as Lookup<string>[];
+    for (const l of mixed) expect(lookupPermitsCreate(l, cap(0), ended, now), JSON.stringify(l)).toBe(false);
   });
 
   it('refuses a malformed bound or time instead of guessing', () => {
-    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) expect(lookupPermitsCreate(absent, cap(bad), at(0, 10 ** 9))).toBe(false);
-    expect(lookupPermitsCreate(absent, cap(60), { attemptEndedAt: new Date(Number.NaN), lookupStartedAt: new Date(10 ** 12) })).toBe(false);
-    expect(lookupPermitsCreate(absent, cap(60), { attemptEndedAt: new Date(10 ** 12), lookupStartedAt: new Date(Number.NaN) })).toBe(false);
+    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) expect(lookupPermitsCreate(absentAt(9_000_000), cap(bad), ended, now)).toBe(false);
+    expect(lookupPermitsCreate(absentAt(Number.NaN), cap(60), ended, now)).toBe(false);
+    expect(lookupPermitsCreate(absentAt(9_000_000), cap(60), new Date(Number.NaN), now)).toBe(false);
+    const fake = { getTime: () => null } as unknown as Date;
+    expect(lookupPermitsCreate({ status: 'proven_absent', listedFrom: fake }, cap(0), new Date(0), now)).toBe(false);
+    expect(lookupPermitsCreate(absentAt(9_000_000), cap(0), fake, now)).toBe(false);
   });
 
   it('is exported from the /types entry as well', () => {

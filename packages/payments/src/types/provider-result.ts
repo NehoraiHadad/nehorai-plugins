@@ -108,13 +108,14 @@ export interface Listing<T> {
 
 /**
  * A lookup by our own reference (rule M3). An adapter returns `proven_absent` only from a
- * complete listing with nothing that may be ours. It describes the listing as it is now: whether
- * it permits a create depends on the operation's visibility bound (rule N2), so decide that with
- * {@link lookupPermitsCreate}, never from the status alone.
+ * complete listing with nothing that may be ours, stamped with `listedFrom`: when it began
+ * reading that listing. It describes the listing as of then: whether it permits a create depends
+ * on the operation's visibility bound (rule N2), so decide that with {@link lookupPermitsCreate},
+ * never from the status alone.
  */
 export type Lookup<T> =
   | { status: 'found'; value: T }
-  | { status: 'proven_absent' }
+  | { status: 'proven_absent'; listedFrom: Date }
   | {
       status: 'unknown';
       /** Why absence could not be proven, e.g. an incomplete listing or ambiguous matches. */
@@ -193,26 +194,33 @@ export interface OperationCapability {
 
 export type OperationCapabilities<Op extends string> = Readonly<Record<Op, OperationCapability>>;
 
-/** When the uncertain attempt ended (the caller stopped waiting) and when the lookup began. */
-export interface LookupTiming {
-  attemptEndedAt: Date;
-  lookupStartedAt: Date;
+/** A real, valid Date's time, or null. */
+function timeOf(d: unknown): number | null {
+  if (!(d instanceof Date)) return null;
+  const t = d.getTime();
+  return Number.isFinite(t) ? t : null;
 }
 
 /**
- * Whether a lookup permits creating the operation (again), rule N2. Only `proven_absent` can,
- * only for an operation whose provider documents a visibility bound, and only from a lookup that
- * started at least that bound after the attempt ended: a listing read earlier may not show the
- * lost create yet. Without a bound, an uncertain outcome goes to an operator hold instead.
+ * Whether a lookup permits creating the operation (again), rule N2. Only a well-formed
+ * `proven_absent` (nothing named in it) can, only for an operation whose provider documents a
+ * visibility bound, and only when its listing was read at least that bound after the attempt
+ * ended (`attemptEndedAt`: when the caller stopped waiting) and not in the future: a listing read
+ * earlier may not show the lost create yet. Without a bound, an uncertain outcome goes to an
+ * operator hold instead. Anything malformed permits nothing.
  *
  * The bound is counted from when the caller stopped waiting, the last moment it knows of. A
  * provider whose bound counts from another moment (when it received the call) is safe only if
  * that moment cannot be later; the adapter that declares the bound states it.
  */
-export function lookupPermitsCreate(lookup: Lookup<unknown>, capability: OperationCapability, timing: LookupTiming): boolean {
-  if (lookup.status !== 'proven_absent') return false;
+export function lookupPermitsCreate(lookup: Lookup<unknown>, capability: OperationCapability, attemptEndedAt: Date, now: Date = new Date()): boolean {
+  if (!lookup || lookup.status !== 'proven_absent') return false;
+  if (Object.keys(lookup).some((k) => k !== 'status' && k !== 'listedFrom')) return false;
   const bound = capability.visibilityBoundSeconds;
-  if (bound === null || !Number.isFinite(bound) || bound < 0) return false;
-  const waited = timing.lookupStartedAt.getTime() - timing.attemptEndedAt.getTime();
-  return Number.isFinite(waited) && waited >= bound * 1000;
+  if (bound === null || typeof bound !== 'number' || !Number.isFinite(bound) || bound < 0) return false;
+  const listed = timeOf(lookup.listedFrom);
+  const ended = timeOf(attemptEndedAt);
+  const current = timeOf(now);
+  if (listed === null || ended === null || current === null || listed > current) return false;
+  return listed - ended >= bound * 1000;
 }

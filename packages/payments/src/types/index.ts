@@ -105,7 +105,6 @@ export type {
   MutationResult,
   Listing,
   Lookup,
-  LookupTiming,
   ProviderPaymentStatus,
   RecurringStatus,
   IdempotencyMode,
