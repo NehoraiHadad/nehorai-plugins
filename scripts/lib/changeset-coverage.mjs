@@ -48,6 +48,16 @@ export function parseNameStatusZ(out) {
 }
 
 /**
+ * "packages/x" -> package name, for the packages that are released. A private package is never
+ * published, so its changes need no changeset.
+ * @param {{ name: string, dir: string, private?: boolean }[]} packages
+ * @returns {Record<string, string>}
+ */
+export function packageDirsOf(packages) {
+  return Object.fromEntries(packages.filter((p) => !p.private).map((p) => [p.dir, p.name]));
+}
+
+/**
  * @param {{
  *   changedFiles: string[],                      // paths changed between the base and HEAD
  *   packageDirs: Record<string, string>,         // "packages/payments-sumit" -> "@nehorai/payments-sumit"
@@ -93,7 +103,7 @@ export function checkChangesetCoverage({ changedFiles, packageDirs, addedChanges
   // `changeset version` rejects a name it does not know, "none" included, in any changeset.
   for (const [file, releases] of [...Object.entries(addedChangesets), ...Object.entries(editedChangesets)]) {
     for (const { name: n } of releases) {
-      if (!Object.values(packageDirs).includes(n)) errors.push(`${file} names ${n}, which is not a package in this repo.`);
+      if (!Object.values(packageDirs).includes(n)) errors.push(`${file} names ${n}, which is not a released package in this repo.`);
     }
   }
   return errors;

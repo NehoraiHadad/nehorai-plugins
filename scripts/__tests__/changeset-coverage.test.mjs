@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkChangesetCoverage, parseChangeset, parseNameStatusZ, isChangesetFile } from '../lib/changeset-coverage.mjs';
+import { checkChangesetCoverage, isChangesetFile, packageDirsOf, parseChangeset, parseNameStatusZ } from '../lib/changeset-coverage.mjs';
 
 const packageDirs = {
   'packages/payments': '@nehorai/payments',
@@ -44,7 +44,7 @@ test('a "none" bump for a package that does not exist is still an error', () => 
   const errors = check(['packages/payments/src/index.ts'], {
     '.changeset/a.md': ['@nehorai/payments', { name: '@nehorai/payments-typo', type: 'none' }],
   });
-  assert.deepEqual(errors, ['.changeset/a.md names @nehorai/payments-typo, which is not a package in this repo.']);
+  assert.deepEqual(errors, ['.changeset/a.md names @nehorai/payments-typo, which is not a released package in this repo.']);
 });
 
 test('an edited changeset must name existing packages too, but does not cover this PR', () => {
@@ -57,7 +57,7 @@ test('an edited changeset must name existing packages too, but does not cover th
   });
   assert.deepEqual(errors, [
     '@nehorai/payments changed (packages/payments/src/index.ts) but no changeset added in this PR releases it. Run `pnpm changeset`.',
-    '.changeset/old.md names @nehorai/typo, which is not a package in this repo.',
+    '.changeset/old.md names @nehorai/typo, which is not a released package in this repo.',
   ]);
 });
 
@@ -119,7 +119,22 @@ test('root files need no changeset', () => {
 });
 
 test('a changeset naming an unknown package is an error', () => {
-  assert.match(check([], { '.changeset/a.md': ['@nehorai/nope'] })[0], /not a package in this repo/);
+  assert.match(check([], { '.changeset/a.md': ['@nehorai/nope'] })[0], /not a released package in this repo/);
+});
+
+test('private packages are never released, so they need no changeset and cannot be named by one', () => {
+  const dirs = packageDirsOf([
+    { name: '@nehorai/payments', dir: 'packages/payments' },
+    { name: '@nehorai/payments-conformance', dir: 'packages/payments-conformance', private: true },
+  ]);
+  assert.deepEqual(dirs, { 'packages/payments': '@nehorai/payments' });
+  const errors = checkChangesetCoverage({
+    changedFiles: ['packages/payments-conformance/src/index.ts'],
+    packageDirs: dirs,
+    addedChangesets: { '.changeset/a.md': [{ name: '@nehorai/payments-conformance', type: 'patch' }] },
+    versionOnly: new Set(),
+  });
+  assert.deepEqual(errors, ['.changeset/a.md names @nehorai/payments-conformance, which is not a released package in this repo.']);
 });
 
 // `changeset version` reads only the files @changesets/read 1.1.0 keeps: a hidden file or a

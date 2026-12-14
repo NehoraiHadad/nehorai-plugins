@@ -31,6 +31,7 @@
   },
   "devDependencies": {
     "@nehorai/payments": "workspace:*",
+    "@nehorai/payments-conformance": "workspace:*",
     "@types/node": "^22.13.4",
     "tsup": "^8.0.0",
     "typescript": "^5.7.3",

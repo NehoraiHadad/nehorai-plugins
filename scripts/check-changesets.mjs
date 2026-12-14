@@ -2,7 +2,7 @@
 // CI: every package whose shipped files changed since the base branch has an added changeset.
 //   node scripts/check-changesets.mjs <base-ref>        e.g. origin/main
 import { git as gitRaw, packagesAt } from './lib/git-tree.mjs';
-import { checkChangesetCoverage, parseChangeset, parseNameStatusZ, isChangesetFile } from './lib/changeset-coverage.mjs';
+import { checkChangesetCoverage, isChangesetFile, packageDirsOf, parseChangeset, parseNameStatusZ } from './lib/changeset-coverage.mjs';
 
 const base = process.argv[2];
 if (!base) {
@@ -14,7 +14,7 @@ const mergeBase = git('merge-base', base, 'HEAD').trim();
 
 const changes = parseNameStatusZ(git('diff', '--name-status', '--no-renames', '-z', mergeBase, 'HEAD'));
 
-const packageDirs = Object.fromEntries(packagesAt('HEAD').map((p) => [p.dir, p.name]));
+const packageDirs = packageDirsOf(packagesAt('HEAD'));
 
 const addedChangesets = {};
 const editedChangesets = {};
