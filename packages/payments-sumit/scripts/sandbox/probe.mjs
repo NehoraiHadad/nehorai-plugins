@@ -17,6 +17,19 @@
 //                          records the return like `tokenize`.
 //   raw <path> <json>      one call to a read endpoint listed in READ_PATHS (Credentials added),
 //                          printed redacted. Any other path is refused: nothing here moves money.
+//   billing <port> [abandon]
+//                          SUMIT's hosted billing page (/billing/payments/beginredirect/, design
+//                          D18 option B) for 1 ILS: a new customer (ExternalIdentifier
+//                          probe-user-<ts>), one item, our reference as ExternalIdentifier,
+//                          ExpirationHours 1, return and cancel URLs on the listener. The owner
+//                          pays on the page; nothing is charged here. With "abandon" it only
+//                          prints the link and the reference (the page is left unpaid).
+//   recurring-saved <customerId>
+//                          ONE recurring/charge of 1 ILS a month for that customer with
+//                          PaymentMethod omitted (the customer's saved card), Date_Start one
+//                          month ahead; then lists the customer's standing orders.
+//   recurring-cancel <customerId> <recurringItemId>
+//                          cancels that standing order, then lists them again.
 //   token-echo <identifier> <paymentId>
 //                          reads the payment and its customer's payment method and prints only
 //                          whether each stored token equals the hosted page's token.
@@ -51,7 +64,7 @@ if (SECRETS_DIR && (!isAbsolute(SECRETS_DIR) || !relative(REPO_ROOT, resolve(SEC
   process.exit(2);
 }
 const tokenFile = (identifier) => {
-  if (!/^probe-m\d-\d+$/.test(identifier)) throw new Error('not a probe identifier');
+  if (!/^probe-(?:m\d-|b-)?\d+$/.test(identifier)) throw new Error('not a probe identifier');
   return join(SECRETS_DIR, `${identifier}.token`);
 };
 
@@ -138,7 +151,7 @@ function awaitReturn(port, identifier, hostedUrl) {
   console.log(`Waiting on ${returnUrl} ...`);
   const server = createServer((req, res) => {
     const url = new URL(req.url, `http://localhost:${port}`);
-    if (url.pathname !== '/return') {
+    if (url.pathname !== '/return' && url.pathname !== '/cancel') {
       res.writeHead(404).end();
       return;
     }
@@ -154,6 +167,7 @@ function awaitReturn(port, identifier, hostedUrl) {
       redact({
         at: new Date().toISOString(),
         method: req.method,
+        path: url.pathname,
         paramNames: [...url.searchParams.keys()],
         params,
         ...(token ? { tokenFormat: tokenFormat(token), tokenSaved } : {}),
@@ -252,11 +266,63 @@ async function tokenEcho(identifier, paymentId) {
   console.log(redact({ paymentTokenIsTheReturnedToken: pm?.CreditCard_Token === token, customerTokenIsTheReturnedToken: c?.Data?.PaymentMethod?.CreditCard_Token === token }));
 }
 
+async function billing(port, abandon) {
+  const now = Date.now();
+  const reference = `probe-b-${now}`;
+  const data = await post('/billing/payments/beginredirect/', {
+    Customer: { ExternalIdentifier: `probe-user-${now}`, SearchMode: 2, Name: 'Probe customer B' },
+    Items: [{ Item: { Name: 'Sandbox probe B' }, Quantity: 1, UnitPrice: 1, Currency: 'ILS', Description: reference }],
+    VATIncluded: true,
+    ExternalIdentifier: reference,
+    ExpirationHours: 1,
+    RedirectURL: `http://localhost:${port}/return`,
+    CancelRedirectURL: `http://localhost:${port}/cancel`,
+  });
+  const url = data?.Data?.RedirectURL;
+  if (typeof url !== 'string') process.exit(1);
+  if (abandon) {
+    console.log(`\nAbandoned page. Reference: ${reference}\nCreated: ${new Date().toISOString()}\n${url}`);
+    return;
+  }
+  awaitReturn(port, reference, url);
+}
+
+const monthAhead = () => {
+  const d = new Date();
+  d.setUTCMonth(d.getUTCMonth() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
+async function recurringSaved(customerId) {
+  const id = Number(customerId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error('customer id');
+  const reference = `probe-r-${Date.now()}`;
+  const dateStart = monthAhead();
+  console.log(redact({ reference, customerId: id, dateStart, amount: '1 ILS monthly', paymentMethod: 'omitted (the customer saved card)' }));
+  await post('/billing/recurring/charge/', {
+    Customer: { ID: id },
+    Items: [{ Item: { Name: 'Sandbox probe B recurring' }, Quantity: 1, UnitPrice: 1, Currency: 'ILS', Date_Start: dateStart, Duration_Months: 1, Recurrence: 0, Description: reference }],
+    VATIncluded: true,
+  });
+  await post('/billing/recurring/listforcustomer/', { Customer: { ID: id }, IncludeInactive: true });
+}
+
+async function recurringCancel(customerId, itemId) {
+  const id = Number(customerId);
+  const item = Number(itemId);
+  if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(item) || item <= 0) throw new Error('ids');
+  await post('/billing/recurring/cancel/', { Customer: { ID: id }, RecurringCustomerItemID: item });
+  await post('/billing/recurring/listforcustomer/', { Customer: { ID: id }, IncludeInactive: true });
+}
+
 const [command, ...args] = process.argv.slice(2);
 if (command === 'tokenize') await tokenize(Number(args[0] ?? 8787));
 else if (command === 'redirect') await redirect(Number(args[0]), Number(args[1] ?? 8789));
 else if (command === 'raw') await raw(args[0], args[1]);
 else if (command === 'charge') await charge(args[0], args[1]);
+else if (command === 'billing') await billing(Number(args[0] ?? 8793), args[1] === 'abandon');
+else if (command === 'recurring-saved') await recurringSaved(args[0]);
+else if (command === 'recurring-cancel') await recurringCancel(args[0], args[1]);
 else if (command === 'token-echo') await tokenEcho(args[0], args[1]);
 else {
   console.error('Usage: probe.mjs tokenize [port] | redirect <0|2> [port] | raw </path/> [json]');
