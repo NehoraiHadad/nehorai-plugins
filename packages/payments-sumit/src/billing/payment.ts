@@ -147,12 +147,11 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
       }
     : null;
   const recurring = f['Payment.RecurringCustomerItemIDs'];
-  return {
-    ok: true,
-    payment: {
+  const payment: SumitBillingPayment = {
       paymentId: id.value,
       customerId: [...customers][0] ?? null,
-      status: valid.value ? 'succeeded' : 'failed',
+      validPayment: valid.value,
+      status: 'unknown',
       amount: { amountMinor: amount.value, currency: currency.value },
       reference: valueOrNull(f['Payment.ExternalIdentifier']),
       documentId: valueOrNull(f['Payment.DocumentID']),
@@ -162,8 +161,9 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
       recurringItemIds: recurring.state === 'value' ? recurring.value : [],
       providerStatus: valueOrNull(status),
       providerStatusDescription: valueOrNull(description),
-    },
   };
+  payment.status = paymentContradiction(payment) !== undefined ? 'unknown' : valid.value ? 'succeeded' : 'failed';
+  return { ok: true, payment };
 }
 
 /**
@@ -174,20 +174,26 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
  */
 const DECLINE_DESCRIPTION = /^ ?\(קוד (\d{3})\)$/;
 
+/** An authorization number: printable ASCII, no spaces. */
+const AUTH_NUMBER = /^[\x21-\x7e]+$/;
+
 /**
- * Why a payment says two things, or undefined when it says one: a decline must be clean
- * (declineContradiction), and a valid payment must show its approval: issuer status "000" and an
- * authorization number. A valid payment carrying a decline code, or no authorization, is not one
- * to grant on.
+ * Why a payment says two things, or undefined when it says one. Judged on SUMIT's own fields
+ * (`validPayment`), never on `status`, which this decides:
+ * - a decline must be clean (declineContradiction);
+ * - a valid payment must be in the approval form, closed: issuer status "000", an authorization
+ *   number, and a description absent or ` (קוד 000)`.
  *
  * UNVERIFIED (docs/sandbox-checklist.md section 1): no approved payment is recorded yet; the
  * approval form here is Shva's ("000" approves, an authorization number is issued). Until one is
- * recorded, a valid payment in another form keeps the outcome open.
+ * recorded, a valid payment in another form reads as `unknown`.
  */
 export function paymentContradiction(p: SumitBillingPayment): string | undefined {
-  if (p.status === 'failed') return declineContradiction(p);
+  if (!p.validPayment) return declineContradiction(p);
   if (p.providerStatus !== '000') return `it is valid, but its status is ${p.providerStatus ?? 'absent'}, not 000 (approved)`;
-  if (p.authNumber === null) return 'it is valid, but has no authorization number';
+  if (p.authNumber === null || !AUTH_NUMBER.test(p.authNumber)) return 'it is valid, but has no authorization number';
+  const d = p.providerStatusDescription;
+  if (d !== null && DECLINE_DESCRIPTION.exec(d)?.[1] !== '000') return `it is valid, but its description "${d}" is not the approval form`;
   return undefined;
 }
 
@@ -197,7 +203,6 @@ export function paymentContradiction(p: SumitBillingPayment): string | undefined
  * description outside the recorded decline form.
  */
 function declineContradiction(p: SumitBillingPayment): string | undefined {
-  if (p.status !== 'failed') return undefined;
   if (p.authNumber !== null) return 'an authorization number';
   if (p.documentId !== null) return 'a document';
   if (p.recurringItemIds.length > 0) return 'a standing order';

@@ -134,6 +134,33 @@ export function readDate(v: JsonTree | undefined): Read<string> {
   return valid ? value(v) : UNREADABLE;
 }
 
+/**
+ * The instant a date-time names, for comparing with a window: milliseconds since the epoch,
+ * whether digits past the millisecond add time (`.0009` is after `.000`), and whether the text
+ * names no offset (its zone is then unknown, within 14 hours of UTC). Null when unreadable.
+ */
+export function instantOf(date: string): { ms: number; pastMs: boolean; zoneless: boolean } | null {
+  if (readDate(date).state !== 'value') return null;
+  const zoneless = !/(?:Z|[+-]\d{2}:\d{2})$/.test(date);
+  const ms = Date.parse(zoneless ? `${date}Z` : date);
+  if (!Number.isFinite(ms)) return null;
+  const fraction = /\.(\d+)/.exec(date)?.[1] ?? '';
+  return { ms, pastMs: /[1-9]/.test(fraction.slice(3)), zoneless };
+}
+
+/** Any offset is at most 14 hours from UTC. */
+export const ZONE_SLACK_MS = 14 * 3_600_000;
+
+/** Whether a date can lie within [from, to] (ms, inclusive), whatever zone a zoneless date means. */
+export function datedWithin(date: string | null, from: number, to: number): boolean {
+  if (date === null) return false;
+  const t = instantOf(date);
+  if (t === null) return false;
+  const slack = t.zoneless ? ZONE_SLACK_MS : 0;
+  const late = t.ms - slack;
+  return t.ms + slack >= from && (late < to || (late === to && !t.pastMs));
+}
+
 /** The last four digits of a card. */
 export function readLastDigits(v: JsonTree | undefined): Read<string> {
   if (isNone(v) || v === '') return ABSENT;

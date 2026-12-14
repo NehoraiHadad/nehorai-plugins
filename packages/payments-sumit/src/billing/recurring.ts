@@ -5,7 +5,7 @@
 import type { RecurringStatus } from '@nehorai/payments';
 import { JsonNumber, JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { paymentContradiction, readPayment } from './payment.js';
-import { DOCUMENT_CURRENCY, is, isAbsent, readAmount, readDate, readEnum, readId, readIdList, readInt, readObject, readString, valueOrNull } from './read.js';
+import { DOCUMENT_CURRENCY, datedWithin, is, isAbsent, readAmount, readDate, readEnum, readId, readIdList, readInt, readObject, readString, valueOrNull } from './read.js';
 import type { SumitMoney, SumitBillingPayment, SumitStandingOrder } from './types.js';
 
 /**
@@ -88,7 +88,8 @@ export function readRecurringItem(raw: JsonTree | undefined): SumitStandingOrder
   const description = readString(g('Description'));
   const status = g('Status');
   const item = g('Item');
-  const statusOk = status === undefined || status === null || status instanceof JsonNumber;
+  // swagger RecurringCustomerItemStatus: an integer of the listed values.
+  const statusOk = status === undefined || status === null || (status instanceof JsonNumber && /^\d{1,3}$/.test(status.literal) && RECURRING_STATUS.has(Number(status.literal)));
   const quantityOk = quantity === undefined || quantity === null || quantity instanceof JsonNumber;
   if (id.state !== 'value' || price.state === 'unreadable' || dates.some((d) => d.state === 'unreadable')) return null;
   if (description.state === 'unreadable' || !statusOk || !quantityOk || !itemReadable(item)) return null;
@@ -113,8 +114,9 @@ export interface SentRecurringCharge {
   /** Our reference: a payment that names another one is not this charge. */
   reference: string;
   amount: SumitMoney;
-  /** When the request was sent (ms): a charge today is dated around it. */
+  /** When the request was sent and when its answer arrived (ms): a charge made by it is dated between. */
   sentAt: number;
+  answeredAt: number;
   /** A later first charge was asked for: nothing is charged today. */
   startsLater: boolean;
 }
@@ -124,16 +126,11 @@ export type RecurringJudgement =
   | { verdict: 'rejected'; payment: SumitBillingPayment }
   | { verdict: 'unclear'; why: string };
 
-/** Any offset is at most 14 hours from UTC; a charge's own clock may differ by minutes. */
-const NEAR_MS = 14 * 3_600_000 + 15 * 60_000;
-
-/** Whether a payment date can be the charge just made, whatever zone a date without an offset means. */
-function datedNear(date: string | null, sentAt: number): boolean {
-  if (date === null) return false;
-  const hasOffset = /(?:Z|[+-]\d{2}:\d{2})$/.test(date);
-  const t = Date.parse(hasOffset ? date : `${date}Z`);
-  return Number.isFinite(t) && Math.abs(t - sentAt) <= (hasOffset ? 15 * 60_000 + 3_600_000 : NEAR_MS);
-}
+/**
+ * How far SUMIT's clock may be from ours. UNVERIFIED (docs/sandbox-checklist.md section 2): an
+ * assumption that both clocks keep network time; the live charge records the real difference.
+ */
+const CLOCK_SKEW_MS = 5 * 60_000;
 
 /**
  * Judges a `/billing/recurring/charge/` answer, closed and positive.
@@ -175,7 +172,7 @@ export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecur
   if (payment) {
     const at = `payment ${payment.paymentId}`;
     if (payment.reference !== null && payment.reference !== sent.reference) return unclear(`${at} carries reference ${payment.reference}, not ours`);
-    if (!datedNear(payment.date, sent.sentAt)) return unclear(`${at} is dated ${payment.date ?? '(none)'}, not around the charge`);
+    if (!datedWithin(payment.date, sent.sentAt - CLOCK_SKEW_MS, sent.answeredAt + CLOCK_SKEW_MS)) return unclear(`${at} is dated ${payment.date ?? '(none)'}, not during the call`);
     if (payment.amount.amountMinor !== sent.amount.amountMinor || payment.amount.currency !== sent.amount.currency) {
       return unclear(`${at} is not the ${sent.amount.amountMinor} ${sent.amount.currency} minor units sent`);
     }
@@ -192,15 +189,14 @@ export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecur
     return { verdict: 'ok', recurringItemId: created.value[0]!, customerId: sent.customerId, payment: null, documentId: null };
   }
   if (!payment) return unclear('a charge today was asked for, but the answer has no payment');
+  const contradiction = paymentContradiction(payment);
+  if (contradiction) return unclear(`payment ${payment.paymentId}: ${contradiction}`);
   if (payment.status === 'failed') {
-    const contradiction = paymentContradiction(payment);
-    if (contradiction) return unclear(`payment ${payment.paymentId}: ${contradiction}`);
     const nothingCreated = created.state === 'value' && created.value.length === 0;
     if (!nothingCreated || !isAbsent(document) || !isAbsent(url)) return unclear(`payment ${payment.paymentId} is declined, but the answer shows a standing order or a document`);
     return { verdict: 'rejected', payment };
   }
-  const approval = paymentContradiction(payment);
-  if (approval) return unclear(`payment ${payment.paymentId}: ${approval}`);
+  if (payment.status !== 'succeeded') return unclear(`payment ${payment.paymentId} is ${payment.status}`);
   if (created.state !== 'value' || created.value.length !== 1) return unclear(`standing orders created: ${created.state === 'value' ? created.value.length : 'not stated'}`);
   const one = created.value[0]!;
   if (payment.recurringItemIds.length > 0 && !(payment.recurringItemIds.length === 1 && payment.recurringItemIds[0] === one)) {

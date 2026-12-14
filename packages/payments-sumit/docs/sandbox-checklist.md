@@ -68,6 +68,9 @@ Assumed today: `beginCheckout` moves no money and is safe to repeat (`idempotenc
 
 ## 2. Standing order (`subscribeOnSavedMethod`, `cancelRecurring`)
 
+- [ ] How far a charge's `Payment.Date` is from our clock: the adapter allows 5 minutes either
+      side of the call (`CLOCK_SKEW_MS`), an assumption until the first live charge.
+
 - [ ] `recurring/charge` with `PaymentMethod: { ID }` and `Date_Start` one month ahead: is
       nothing charged today (`Payment` null, no document), and is exactly one id in
       `RecurringCustomerItemIDs`? (Today that is the only `ok` with a later start.) Harness:

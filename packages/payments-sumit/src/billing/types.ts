@@ -7,7 +7,7 @@ import type { OperationCapabilities, ProviderPaymentStatus, RecurringStatus } fr
 
 export type SumitCurrency = 'ILS' | 'USD' | 'EUR';
 
-/** 100 000 000.00 in minor units: the largest amount this adapter sends or reads. */
+/** 100 000 000.00 in minor units: the largest amount this adapter sends (not a cap on what it reads). */
 export const SUMIT_MAX_AMOUNT_MINOR = 10_000_000_000;
 
 /**
@@ -128,8 +128,14 @@ export interface SumitBillingPaymentMethod {
 export interface SumitBillingPayment {
   paymentId: string;
   customerId: string | null;
-  /** `ValidPayment` true → succeeded, false → failed. */
-  status: Exclude<ProviderPaymentStatus, 'unknown'>;
+  /** SUMIT's `ValidPayment`, as written. */
+  validPayment: boolean;
+  /**
+   * What the payment proves, decided in one place (paymentContradiction): `succeeded` only for a
+   * valid payment in the approval form, `failed` only for a clean decline, `unknown` for a
+   * payment that says two things. Never grant on anything but `succeeded`.
+   */
+  status: ProviderPaymentStatus;
   amount: SumitReportedMoney;
   /** `Payment.ExternalIdentifier`: the checkout reference, for a payment made on our page. */
   reference: string | null;

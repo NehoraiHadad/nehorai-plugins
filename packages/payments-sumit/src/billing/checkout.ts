@@ -12,7 +12,8 @@
  *   yet), so it keeps the outcome open. A clean payment of a standing order is billed by SUMIT,
  *   not made on a page.
  * - an attempt is judged only when it is consistent: approved in Shva's form or cleanly declined,
- *   of no standing order, and dated inside the window listed.
+ *   of no standing order, dated inside the window listed, and for the one customer the page was
+ *   opened for (every attempt names the same customer, and the expected one when the app knows it).
  *
  * The page stays payable after a decline (test organization), so one checkout may have several
  * attempts. It is paid when exactly one attempt is valid and of exactly the amount asked; two
@@ -20,22 +21,26 @@
  * app's policy, not this adapter's.
  */
 import { paymentContradiction } from './payment.js';
+import { datedWithin } from './read.js';
 import type { CheckoutOutcome, CheckoutPayments, SumitMoney, SumitBillingPayment, SumitReportedMoney } from './types.js';
 
 /**
- * A reference this adapter sends: 1 to 1000 characters, no surrounding whitespace, and no control,
- * format or line-separator characters. Only a payment carrying a well-formed reference other than
- * ours is provably another checkout's.
+ * A reference this adapter sends: 1 to 1000 printable ASCII characters (space included), with no
+ * space at either end. ASCII keeps "the same reference in another case" exact: only A-Z fold.
+ * Only a payment carrying a well-formed reference other than ours is provably another checkout's.
  */
 export function isWellFormedReference(v: unknown): v is string {
-  return typeof v === 'string' && v.length > 0 && v.length <= 1000 && v === v.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(v);
+  return typeof v === 'string' && v.length > 0 && v.length <= 1000 && /^[\x20-\x7e]+$/.test(v) && v === v.trim();
 }
 
 /** Another checkout's reference: well formed, and not ours even ignoring case. */
 const isOtherReference = (r: string | null, ours: string) => r !== null && isWellFormedReference(r) && r.toLowerCase() !== ours.toLowerCase();
 
+/** Why a payment proves nothing either way, or undefined. Checked on SUMIT's own fields, whoever built the fact. */
+const unclearWhy = (p: SumitBillingPayment) => paymentContradiction(p) ?? (p.status === 'unknown' ? 'its status is unknown' : undefined);
+
 /** A payment SUMIT billed for a standing order, saying nothing against itself. */
-const isCleanStandingOrderPayment = (p: SumitBillingPayment) => p.recurringItemIds.length > 0 && p.reference === null && paymentContradiction(p) === undefined;
+const isCleanStandingOrderPayment = (p: SumitBillingPayment) => p.recurringItemIds.length > 0 && p.reference === null && unclearWhy(p) === undefined;
 
 /** Sorts listed payments by what they say about the checkout `reference`. */
 export function classifyCheckoutPayments(reference: string, payments: readonly SumitBillingPayment[]): Pick<CheckoutPayments, 'attempts' | 'unattributed'> {
@@ -46,7 +51,7 @@ export function classifyCheckoutPayments(reference: string, payments: readonly S
         p.reference !== reference &&
         !isOtherReference(p.reference, reference) &&
         !isCleanStandingOrderPayment(p) &&
-        (p.status === 'succeeded' || paymentContradiction(p) !== undefined)
+        (p.validPayment || p.status !== 'failed' || unclearWhy(p) !== undefined)
     ),
   };
 }
@@ -61,46 +66,43 @@ function timeOf(d: unknown): number | null {
   }
 }
 
-/** Any offset is at most 14 hours from UTC: a date without one is placed within that much. */
-const ZONE_SLACK_MS = 14 * 3_600_000;
-
-/** Whether a payment's date can lie in the window, whatever zone a date without an offset means. */
-function datedInWindow(p: SumitBillingPayment, from: number, to: number): boolean {
-  if (p.date === null) return false;
-  const hasOffset = /(?:Z|[+-]\d{2}:\d{2})$/.test(p.date);
-  const t = Date.parse(hasOffset ? p.date : `${p.date}Z`);
-  if (!Number.isFinite(t)) return false;
-  const slack = hasOffset ? 0 : ZONE_SLACK_MS;
-  return t + slack >= from && t - slack <= to;
-}
-
 /** Why an attempt on our page is not what a page payment can be, or undefined. */
-function attemptContradiction(p: SumitBillingPayment, from: number, to: number): string | undefined {
-  const own = paymentContradiction(p);
+function attemptContradiction(p: SumitBillingPayment, from: number, to: number, customer: string | undefined): string | undefined {
+  const own = unclearWhy(p);
   if (own) return own;
   // A payment billed for a standing order is SUMIT's, not one made on our page.
   if (p.recurringItemIds.length > 0) return `it belongs to standing order(s) ${p.recurringItemIds.join(', ')}`;
-  if (!datedInWindow(p, from, to)) return `its date ${p.date ?? '(none)'} is outside the window listed`;
+  if (!datedWithin(p.date, from, to)) return `its date ${p.date ?? '(none)'} is outside the window listed`;
+  if (customer !== undefined && p.customerId !== customer) return `it is for customer ${p.customerId ?? '(none)'}, not ${customer}`;
   return undefined;
 }
 
 const sameMoney = (a: SumitReportedMoney, b: SumitMoney) => a.amountMinor === b.amountMinor && a.currency === b.currency;
 
-/** Judges a checkout's payments against the total its page asked for. */
-export function checkoutOutcome(listing: CheckoutPayments, expected: SumitMoney): CheckoutOutcome {
+/** One entry per payment id, first version kept (every version stays among the attempts). */
+const byId = (ps: readonly SumitBillingPayment[]) => [...new Map(ps.map((p) => [p.paymentId, p] as const)).values()];
+
+/**
+ * Judges a checkout's payments against the total its page asked for. `customerId`: the SUMIT
+ * customer the page was opened for, when the app knows it (one customer per user); without it,
+ * attempts must still agree on one customer.
+ */
+export function checkoutOutcome(listing: CheckoutPayments, expected: SumitMoney, options: { customerId?: string } = {}): CheckoutOutcome {
   const from = timeOf(listing.window?.from);
   const to = timeOf(listing.window?.to);
   const listedFrom = timeOf(listing.listedFrom);
-  if (from === null || to === null || listedFrom === null) return { status: 'unknown', reason: 'the listing has no valid times', candidates: [...listing.attempts, ...listing.unattributed] };
-  const why = (p: SumitBillingPayment) => attemptContradiction(p, from, to);
+  const everything = [...listing.attempts, ...listing.unattributed];
+  if (from === null || to === null || listedFrom === null) return { status: 'unknown', reason: 'the listing has no valid times', candidates: everything };
+  const customers = new Set(listing.attempts.map((p) => p.customerId));
+  if (customers.size > 1) return { status: 'unknown', reason: `attempts on one page name customers ${[...customers].join(', ')}`, candidates: everything };
+  const why = (p: SumitBillingPayment) => attemptContradiction(p, from, to, options.customerId);
   const contradicted = listing.attempts.filter((p) => why(p) !== undefined);
   const clean = listing.attempts.filter((p) => why(p) === undefined);
-  const valid = clean.filter((p) => p.status === 'succeeded');
-  const declined = clean.filter((p) => p.status === 'failed');
-  // Valid attempts are facts whatever else the listing could not read; one payment listed twice
-  // is one payment.
-  const validIds = new Set(valid.map((p) => p.paymentId));
-  if (validIds.size > 1) return { status: 'paid_more_than_once', payments: valid };
+  // A payment listed twice is one payment: judged once.
+  const valid = byId(clean.filter((p) => p.status === 'succeeded'));
+  const declined = byId(clean.filter((p) => p.status === 'failed'));
+  // Valid attempts are facts whatever else the listing could not read.
+  if (valid.length > 1) return { status: 'paid_more_than_once', payments: valid };
   const wrong = valid.filter((p) => !sameMoney(p.amount, expected));
   if (wrong.length > 0) return { status: 'paid_wrong_amount', payments: wrong };
   const candidates = [...valid, ...contradicted, ...listing.unattributed];
@@ -115,6 +117,6 @@ export function checkoutOutcome(listing: CheckoutPayments, expected: SumitMoney)
     return { status: 'unknown', reason: listing.unreadable !== 0 ? `${listing.unreadable} payment(s) could not be read` : 'the listing is incomplete', candidates };
   }
   // Only a complete, readable listing can say nothing else may be ours.
-  if (valid.length > 0) return valid.length === 1 ? { status: 'paid', payment: valid[0]! } : { status: 'unknown', reason: 'one payment listed twice', candidates };
+  if (valid.length === 1) return { status: 'paid', payment: valid[0]! };
   return { status: 'not_paid', listedFrom: new Date(listedFrom), declined };
 }

@@ -82,8 +82,8 @@ Transport and reading (all calls):
   never read alike), for every mutation and under any status. Strings of any length are read
   without a regular expression.
 - A mutation's 401/403 is `unauthorized` only when the body says nothing of a call carried out:
-  it is not JSON (a gateway's text), or it is a whole envelope stating an error with no id and no
-  sign of execution. A body that says Success, is cut short, cannot be read, or shows execution is
+  it cannot be JSON (empty, a gateway's page or text), or it is a whole envelope, every field in
+  form, stating an error with `Data` null. A body that says Success, is cut short, cannot be read, or shows execution is
   `unknown_outcome`. A response whose status or body cannot be read is `unknown_outcome`.
 - `not_sent` only for fetch's own error: a real `TypeError` (made by the constructor, not
   inheriting from it) with undici's message "fetch failed", wrapping one not-sent socket error, or
@@ -100,20 +100,28 @@ Judgement:
   none); without them a row is unreadable.
 - A decline is clean only in its recorded form: `Status` a three-digit issuer code other than
   "000", and `StatusDescription` absent or ` (קוד <the same code>)`. Any other text is unclear.
-- A valid payment is an approval only in Shva's form: `Status` "000" and an authorization
-  number. UNVERIFIED until the owner's paid page is recorded (sandbox checklist section 1).
-- A checkout attempt that contradicts itself, belongs to a standing order, or is dated outside
-  the window listed keeps the outcome `unknown`. A payment without our reference may be ours
-  when it is valid or contradicts itself, unless it carries another well-formed reference (no
-  control, format or line-separator characters, no surrounding spaces, not ours in another case)
-  or is a clean payment of a standing order.
+- A payment's `status` is decided in one place (`paymentContradiction`): `succeeded` only for a
+  valid payment in the approval form, closed (`Status` "000", an authorization number of
+  printable characters, a description absent or ` (קוד 000)`); `failed` only for a clean
+  decline; `unknown` for anything else, `getPayment` included. SUMIT's own flag is kept as
+  `validPayment`. UNVERIFIED until the owner's paid page is recorded (checklist section 1).
+- A checkout attempt that contradicts itself, belongs to a standing order, is dated outside the
+  window listed (to the digit, past the millisecond), or names another customer than the other
+  attempts or than the one the app expects (`checkoutOutcome(listing, amount, { customerId })`)
+  keeps the outcome `unknown`. A payment without our reference may be ours unless it is a clean
+  decline, carries another well-formed reference (1 to 1000 printable ASCII characters, no space
+  at either end, not ours in another case), or is a clean payment of a standing order.
 - A page over 1000 rows, a payment listed twice (every version is kept), or an empty page after
   one that promised more makes the listing incomplete; a page that fails after the first keeps
   what was read, incomplete. The window is read by `Date.prototype.getTime`, never an override.
 - Amounts are read in hundredths of the major unit, not capped by what the adapter sells; a
   currency whose amount is not a whole number of hundredths is unreadable.
-- A charge today (`subscribeOnSavedMethod` without `dateStart`) is an approval dated around
-  the call, carrying our reference or none.
+- A charge today (`subscribeOnSavedMethod` without `dateStart`) is an approval dated between
+  sending and the answer (5 minutes of clock difference allowed, UNVERIFIED), carrying our
+  reference or none.
+- Values from the caller or a custom fetch are read without running their code: own data
+  properties, arrays by index up to their own length, and no Proxy where the runtime can tell
+  (`util.types.isProxy`); `not_sent` needs that proof, so without it an aggregate proves nothing.
 - `subscribeOnSavedMethod`'s `dateStart` must be after today in both UTC and Israel; the answer
   must name the customer sent (`CustomerID` is a non-nullable int64).
 

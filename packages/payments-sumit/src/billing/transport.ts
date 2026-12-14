@@ -33,6 +33,7 @@
 import { providerError, providerOk, type MutationErrorKind, type ProviderResult, type ReadErrorKind } from '@nehorai/payments';
 import { answerEvidence, type AnswerEvidence } from './evidence.js';
 import { JsonNumber, JsonObject, field, parseStrict, unknownKeys, type JsonTree, type StrictJson } from './json.js';
+import { arrayElements, hasOwn, own } from './plain.js';
 
 export type CallKind = 'read' | 'mutation';
 
@@ -77,38 +78,6 @@ export function requestJson(body: unknown): string {
   throw new Error(`a request value of type ${typeof body} cannot be sent`);
 }
 
-/** An own property that is an accessor: reading it would run code, so it proves nothing. */
-const ACCESSOR: unique symbol = Symbol('accessor');
-
-/**
- * An own property: its value, undefined when there is none, or ACCESSOR for a getter or setter.
- * Never inherited, never runs a getter. An accessor is not "absent": callers that need a field to
- * be absent check `=== undefined`, which ACCESSOR fails.
- */
-function own(o: object, key: PropertyKey): unknown {
-  const d = Object.getOwnPropertyDescriptor(o, key);
-  if (!d) return undefined;
-  return 'value' in d ? d.value : ACCESSOR;
-}
-const hasOwn = (o: object, key: PropertyKey) => Object.getOwnPropertyDescriptor(o, key) !== undefined;
-
-/**
- * The elements of an array, by its own `length` data property: `length` of an array is
- * non-configurable, so even a Proxy must report it truthfully (a Proxy invariant), and every index
- * below it is then read. Null when not an array, or when an element is missing or an accessor.
- */
-function ownElements(v: unknown): unknown[] | null {
-  if (!Array.isArray(v)) return null;
-  const len = Object.getOwnPropertyDescriptor(v, 'length');
-  if (!len || !('value' in len) || typeof len.value !== 'number') return null;
-  const out: unknown[] = [];
-  for (let k = 0; k < len.value; k++) {
-    const x = own(v, k);
-    if (x === undefined || x === ACCESSOR) return null;
-    out.push(x);
-  }
-  return out;
-}
 
 /**
  * Failures that happen before any byte of the request can reach SUMIT: the system call and the
@@ -183,7 +152,7 @@ export function provablyNotSent(e: unknown): boolean {
   if (hasOwn(cause, 'syscall') || hasOwn(cause, 'cause')) return false;
   const code = own(cause, 'code');
   if (code !== undefined && !(typeof code === 'string' && NOT_SENT_CODES.has(code))) return false;
-  const attempts = ownElements(own(cause, 'errors'));
+  const attempts = arrayElements(own(cause, 'errors'), 'proof');
   return attempts !== null && attempts.length > 0 && attempts.every(isNotSentAttempt);
 }
 
@@ -285,38 +254,50 @@ export async function callSumit<C extends CallKind>(
 
   // The body is read before anything decides the answer, and what every `Data` in it shows is
   // kept: a 401 or 403 that names a payment, or shows one made, is not a plain refusal.
-  // A Response may be anything a custom fetch returns: reading it must not throw out of a sent call.
-  let httpStatus: number;
+  // A Response may be anything a custom fetch returns: reading it must not throw out of a sent
+  // call. The body is read whatever the status, so its evidence is kept even when the status is lost.
+  let httpStatus: number | undefined;
+  let statusError: string | undefined;
   try {
-    httpStatus = res.status;
-    if (!Number.isInteger(httpStatus)) throw new Error(`status ${String(httpStatus)}`);
+    const st: unknown = res.status;
+    if (typeof st !== 'number' || !Number.isInteger(st)) throw new Error(`status ${describe(st)}`);
+    httpStatus = st;
   } catch (e) {
-    return lost(`SUMIT ${path}: the response status cannot be read (${describe(e)})`);
+    statusError = describe(e);
   }
   let text: string | undefined;
   let parsed: StrictJson | undefined;
   let parseError: string | undefined;
   try {
-    text = await res.text();
-    parsed = parseStrict(text);
+    const body: unknown = await res.text();
+    if (typeof body !== 'string') throw new Error('the body is not text');
+    text = body;
+    parsed = parseStrict(body);
   } catch (e) {
     parseError = describe(e);
   }
   if (parsed && !isRead) evidence = answerEvidence(parsed.tree);
+  if (httpStatus === undefined) return lost(`SUMIT ${path}: the response status cannot be read (${statusError})`);
 
   if (httpStatus === 401 || httpStatus === 403) {
     if (isRead) return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
     // A mutation's refusal is proven only by a body that says nothing of a call carried out:
-    // - one that is not JSON at all (a gateway's page or text, or nothing): the request was
-    //   refused before SUMIT answered it;
-    // - a whole JSON envelope stating an error, naming no id and showing nothing done.
-    // A body that cannot be read, JSON cut short, or an envelope saying Success contradicts it.
-    const notJson = text !== undefined && !/^\s*[[{"]/.test(text);
-    const env = parsed && !parsed.duplicateKey && parsed.tree instanceof JsonObject ? parsed.tree : undefined;
+    // - one that cannot be JSON at all (empty, a gateway's page or text): the request was refused
+    //   before SUMIT answered it;
+    // - a whole envelope, every field in its form, stating an error with `Data` null.
+    // A body that cannot be read, JSON cut short (it starts like JSON), any other JSON value, or an
+    // envelope saying Success or carrying data contradicts it.
+    const notJson = text !== undefined && parsed === undefined && !/^\s*[-{["0-9tfn]/.test(text);
+    const env = parsed && !parsed.duplicateKey && parsed.tree instanceof JsonObject && unknownKeys(parsed.tree, ENVELOPE).length === 0 ? parsed.tree : undefined;
     const said = env ? statusOf(field(env, 'Status')) : undefined;
-    const statedError = (said === 'business' || said === 'technical') && Object.keys(evidence.ids).length === 0 && !evidence.executed;
-    const refused = notJson || statedError;
-    if (refused) return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
+    const data = env ? field(env, 'Data') : undefined;
+    const statedError =
+      env !== undefined &&
+      (said === 'business' || said === 'technical') &&
+      (data === undefined || data === null) &&
+      isMessage(field(env, 'UserErrorMessage')) &&
+      isMessage(field(env, 'TechnicalErrorDetails'));
+    if (notJson || statedError) return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
     return lost(`SUMIT ${path}: HTTP ${httpStatus}, and the body does not state a refusal with nothing done`, { httpStatus });
   }
   if (!parsed) return lost(`SUMIT ${path}: HTTP ${httpStatus}, the response is not JSON (${parseError})`, { httpStatus });

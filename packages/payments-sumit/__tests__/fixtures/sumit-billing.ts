@@ -23,8 +23,12 @@ export function pagePayment(changes: Payment = {}): Payment {
 }
 
 /** A valid payment on our page of 1 ILS. */
+/**
+ * SYNTHETIC: no approved payment is recorded yet (docs/sandbox-checklist.md section 1). It has the
+ * approval form the adapter accepts: Status "000", an authorization number, no description.
+ */
 export function validPagePayment(changes: Payment = {}): Payment {
-  return pagePayment({ ID: 2756990001, ValidPayment: true, Status: '000', StatusDescription: 'מאושר', AuthNumber: '0123456', DocumentID: 2756990002, ...changes });
+  return pagePayment({ ID: 2756990001, ValidPayment: true, Status: '000', StatusDescription: null, AuthNumber: '0123456', DocumentID: 2756990002, ...changes });
 }
 
 /** A valid payment billed by a standing order: no reference. */

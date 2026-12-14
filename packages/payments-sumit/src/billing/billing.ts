@@ -18,6 +18,7 @@ import { SUMIT_API_BASE } from '../sumit-types.js';
 import { classifyCheckoutPayments, isWellFormedReference } from './checkout.js';
 import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
+import { arrayElements } from './plain.js';
 import { readPayment } from './payment.js';
 import { CURRENCY_CODE } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
@@ -191,14 +192,11 @@ export class SumitBilling {
     if (cancel === null) return invalid('cancelUrl must be an https URL');
     if (!Number.isInteger(expirationHours) || expirationHours < 1 || expirationHours > 240) return invalid('expirationHours must be 1 to 240 (swagger)');
     if (typeof saveCard !== 'boolean') return invalid('saveCard must be true or false');
-    if (!Array.isArray(items)) return invalid('items must be a list');
-    // Copied once; the copy is what is checked and sent.
-    // By index up to the own length: no iterator, no species constructor, nothing of the
-    // caller's code decides how many lines there are.
-    const copied: unknown[] = [];
-    const count = Object.getOwnPropertyDescriptor(items, 'length')?.value as number;
-    for (let k = 0; k < count && k <= MAX_LINES; k++) copied.push(items[k]);
-    if (copied.length === 0 || copied.length > MAX_LINES) return invalid(`items must have 1 to ${MAX_LINES} lines`);
+    // Read once, by index up to the own length (see arrayElements): the copy is what is checked,
+    // sent and reported, so the total reported is the total asked for.
+    const copied = Array.isArray(items) && Object.getOwnPropertyDescriptor(items, 'length')?.value <= MAX_LINES ? arrayElements(items, 'input') : null;
+    if (copied === null) return invalid(`items must be a plain list of 1 to ${MAX_LINES} lines`);
+    if (copied.length === 0) return invalid(`items must have 1 to ${MAX_LINES} lines`);
     const lines: Array<{ name: string; id?: number; unit: number; quantity: number }> = [];
     let total = 0;
     for (const raw of copied) {
@@ -377,7 +375,8 @@ export class SumitBilling {
     );
     const lookup = 'findRecurringByReference';
     if (!r.ok) return r;
-    const j = judgeRecurringCharge(r.value, { customerId, paymentMethodId, reference, amount: money, startsLater: dateStart !== undefined, sentAt });
+    const answeredAt = Date.now();
+    const j = judgeRecurringCharge(r.value, { customerId, paymentMethodId, reference, amount: money, startsLater: dateStart !== undefined, sentAt, answeredAt });
     const evidence = r.value === undefined ? {} : answerEvidence(r.value, 'Data').ids;
     if (j.verdict === 'unclear') return lostAnswer('recurring/charge', j.why, lookup, evidence);
     if (j.verdict === 'rejected') {

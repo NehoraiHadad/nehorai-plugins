@@ -51,7 +51,13 @@ export function answerEvidence(tree: JsonTree, prefix = ''): AnswerEvidence {
       }
       for (let k = children.length - 1; k >= 0; k--) stack.push(children[k]!);
     } else if (Array.isArray(node)) {
-      for (let k = node.length - 1; k >= 0; k--) stack.push({ node: node[k]!, path, idKey });
+      // A list of ids keeps its key (comma-joined); an object or list inside a list is indexed, so
+      // each id stays with the element it was read from.
+      for (let k = node.length - 1; k >= 0; k--) {
+        const child = node[k]!;
+        const nested = child instanceof JsonObject || Array.isArray(child);
+        stack.push({ node: child, path: nested ? `${path}[${k}]` : path, idKey });
+      }
     } else if (idKey && node instanceof JsonNumber) {
       const id = idText(node);
       if (id !== null) {

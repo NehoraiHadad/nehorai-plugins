@@ -245,6 +245,7 @@ function validFact(id: string) {
   return {
     paymentId: id,
     customerId: CUSTOMER_ID,
+    validPayment: true,
     status: 'succeeded' as const,
     amount: AMOUNT,
     reference: REFERENCE,
