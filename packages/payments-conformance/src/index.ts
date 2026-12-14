@@ -140,6 +140,67 @@ export const TRANSPORT_FAULTS: readonly Fault[] = Object.freeze([
     read: 'unavailable',
   },
   {
+    // Only fetch's own TypeError, exactly: a subclass is someone else's wrapper.
+    name: 'a TypeError subclass whose cause is a refused connect',
+    reply: {
+      throws: () => {
+        class WrappedError extends TypeError {}
+        return new WrappedError('fetch failed', { cause: Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' }) });
+      },
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    // An `errors` list proves something only on a real AggregateError.
+    name: 'a timeout that lists refused connects',
+    reply: {
+      throws: () =>
+        Object.assign(new DOMException('The operation was aborted due to timeout', 'TimeoutError'), {
+          errors: [Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' })],
+        }),
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    name: 'a look-alike attempt list that is not an AggregateError',
+    reply: {
+      throws: () =>
+        Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('several'), { errors: [Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' })] }),
+        }),
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    // Fields are facts only as own data properties: a getter can answer differently each time.
+    name: 'a refused connect whose code is a getter',
+    reply: {
+      throws: () =>
+        Object.assign(new TypeError('fetch failed'), {
+          cause: Object.defineProperties(new Error('ECONNREFUSED'), {
+            code: { get: () => 'ECONNREFUSED', enumerable: true },
+            syscall: { value: 'connect', enumerable: true },
+          }),
+        }),
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    name: 'a refused connect with a later error behind it',
+    reply: {
+      throws: () =>
+        Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('ECONNREFUSED', { cause: new Error('ECONNRESET') }), { code: 'ECONNREFUSED', syscall: 'connect' }),
+        }),
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
     name: 'a custom error whose cause is a refused connect',
     reply: { throws: () => new Error('wrapped', { cause: Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' }) }) },
     mutation: 'unknown_outcome',
@@ -181,6 +242,8 @@ export const TRANSPORT_FAULTS: readonly Fault[] = Object.freeze([
   { name: 'a 200 with truncated JSON', reply: reply('{"Status":0,"Data":{'), mutation: 'unknown_outcome', read: 'unavailable' },
   { name: 'an empty 200', reply: reply(''), mutation: 'unknown_outcome', read: 'unavailable' },
   { name: 'a 200 of JSON null', reply: reply('null'), mutation: 'unknown_outcome', read: 'unavailable' },
+  // Valid JSON nested deeper than any call stack must be read without throwing.
+  { name: 'a 200 of JSON nested 1 000 000 deep', reply: reply('['.repeat(1_000_000) + ']'.repeat(1_000_000)), mutation: 'unknown_outcome', read: 'unavailable' },
 ]);
 
 /** A fetch that answers call n with replies[n] and counts the calls. */

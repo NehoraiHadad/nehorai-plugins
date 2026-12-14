@@ -31,19 +31,31 @@ async function failuresOf(target: ConformanceTarget): Promise<string[]> {
 }
 
 /** A toy adapter that classifies like the contract says. */
-/** Not sent: a DNS lookup or a connect failed, on every address tried. */
-function notSent(c: unknown): boolean {
-  const { code, syscall, errors } = (c ?? {}) as { code?: string; syscall?: string; errors?: unknown[] };
-  if (syscall === undefined && Array.isArray(errors)) {
-    if (errors.length === 0) return false;
-    for (let k = 0; k < errors.length; k++) if (!Object.hasOwn(errors, k) || !notSent(errors[k])) return false;
-    return true;
-  }
-  if (errors !== undefined) return false;
+/** An own data property's value: never a getter's, never an inherited one. */
+const own = (o: object, k: PropertyKey): unknown => {
+  const d = Object.getOwnPropertyDescriptor(o, k);
+  return d && 'value' in d ? d.value : undefined;
+};
+
+/** One socket error naming a DNS lookup or connect that failed, and nothing behind it. */
+function attemptNotSent(c: unknown): boolean {
+  if (!c || typeof c !== 'object' || Object.getOwnPropertyDescriptor(c, 'errors') || own(c, 'cause') !== undefined) return false;
+  const code = own(c, 'code');
+  const syscall = own(c, 'syscall');
   return (
     (syscall === 'getaddrinfo' && (code === 'ENOTFOUND' || code === 'EAI_AGAIN')) ||
     (syscall === 'connect' && (code === 'ECONNREFUSED' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH'))
   );
+}
+
+/** Not sent: one such socket error, or a real AggregateError of them at every index. */
+function notSent(c: unknown): boolean {
+  if (attemptNotSent(c)) return true;
+  if (!c || typeof c !== 'object' || Object.getPrototypeOf(c) !== AggregateError.prototype || own(c, 'syscall') !== undefined) return false;
+  const errors = own(c, 'errors');
+  if (!Array.isArray(errors) || errors.length === 0) return false;
+  for (let k = 0; k < errors.length; k++) if (!Object.hasOwn(errors, k) || !attemptNotSent(errors[k])) return false;
+  return true;
 }
 
 async function classify(fetch: typeof globalThis.fetch, kind: 'read' | 'mutation'): Promise<ProviderResult<unknown>> {
@@ -52,7 +64,7 @@ async function classify(fetch: typeof globalThis.fetch, kind: 'read' | 'mutation
     res = await fetch('https://provider.test/x', { method: 'POST' });
   } catch (e) {
     // Only fetch's own TypeError wraps a socket error silently.
-    if (e instanceof TypeError && e.constructor === TypeError && notSent((e as { cause?: unknown }).cause)) return providerError(kind === 'read' ? 'unavailable' : 'not_sent', 'not sent');
+    if (e && typeof e === 'object' && Object.getPrototypeOf(e) === TypeError.prototype && notSent(own(e, 'cause'))) return providerError(kind === 'read' ? 'unavailable' : 'not_sent', 'not sent');
     return providerError(kind === 'read' ? 'unavailable' : 'unknown_outcome', 'lost');
   }
   if (res.status === 401 || res.status === 403) return providerError('unauthorized', 'auth');
