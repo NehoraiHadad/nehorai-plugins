@@ -60,6 +60,17 @@ export function readString(v: JsonTree | undefined): Read<string> {
   return typeof v === 'string' ? value(v) : UNREADABLE;
 }
 
+/** A field the swagger types as a nullable string that must say nothing: absent, null or ''. */
+export const saysNoString = (v: JsonTree | undefined): boolean => isNone(v) || v === '';
+/** A field the swagger types as a nullable number that must say nothing: absent or null. */
+export const saysNoNumber = (v: JsonTree | undefined): boolean => isNone(v);
+
+/** A decimal number in its documented form, any value (information only). */
+export function readNumber(v: JsonTree | undefined): Read<string> {
+  if (isNone(v)) return ABSENT;
+  return v instanceof JsonNumber ? value(v.literal) : UNREADABLE;
+}
+
 /** A whole number from `min` to `max`, written as plain digits. */
 export function readInt(v: JsonTree | undefined, min: number, max: number): Read<number> {
   if (isNone(v)) return ABSENT;
@@ -118,11 +129,13 @@ export function readAmount(v: JsonTree | undefined): Read<number> {
 export function readDate(v: JsonTree | undefined): Read<string> {
   if (isNone(v) || v === '') return ABSENT;
   if (typeof v !== 'string') return UNREADABLE;
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})?$/.exec(v);
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))?$/.exec(v);
   if (!m) return UNREADABLE;
   const [, y, mo, d, h, mi, s] = m.map(Number);
+  // An offset is at most 14:00 (UTC+14), in whole minutes.
+  const offsetOk = m[7] === undefined || (Number(m[7]) * 60 + Number(m[8]) <= 14 * 60 && Number(m[8]) < 60);
   const day = new Date(Date.UTC(y!, mo! - 1, d!));
-  const valid = day.getUTCMonth() === mo! - 1 && day.getUTCDate() === d! && h! < 24 && mi! < 60 && s! < 60;
+  const valid = offsetOk && day.getUTCMonth() === mo! - 1 && day.getUTCDate() === d! && h! < 24 && mi! < 60 && s! < 60;
   return valid ? value(v) : UNREADABLE;
 }
 
@@ -138,11 +151,33 @@ export function readObject(v: JsonTree | undefined): Read<JsonObject> {
   return v instanceof JsonObject ? value(v) : UNREADABLE;
 }
 
-/** swagger `Accounting_Typed_DocumentCurrency` (integer): the three currencies this adapter sells in. */
-export const DOCUMENT_CURRENCY: ReadonlyMap<number, SumitCurrency> = new Map([
-  [0, 'ILS'],
-  [1, 'USD'],
-  [2, 'EUR'],
+/**
+ * swagger `Accounting_Typed_DocumentCurrency` (integer), every value it lists (2026-12-14), as ISO
+ * codes. Payments are read in any of them; checkouts are sold only in {@link CURRENCY_CODE}.
+ */
+export const DOCUMENT_CURRENCY: ReadonlyMap<number, string> = new Map<number, string>([
+  [0, 'ILS'], [1, 'USD'], [2, 'EUR'], [3, 'CAD'], [4, 'CHF'], [5, 'GBP'], [6, 'AUD'], [8, 'JPY'],
+  [9, 'SEK'], [10, 'NOK'], [11, 'DKK'], [12, 'ZAR'], [13, 'JOD'], [14, 'LBP'], [15, 'EGP'],
+  [32, 'ARS'], [44, 'BSD'], [48, 'BHD'], [50, 'BDT'], [51, 'AMD'], [52, 'BBD'], [60, 'BMD'],
+  [64, 'BTN'], [68, 'BOB'], [72, 'BWP'], [84, 'BZD'], [90, 'SBD'], [96, 'BND'], [104, 'MMK'],
+  [108, 'BIF'], [116, 'KHR'], [132, 'CVE'], [136, 'KYD'], [144, 'LKR'], [152, 'CLP'], [156, 'CNY'],
+  [170, 'COP'], [174, 'KMF'], [188, 'CRC'], [191, 'HRK'], [192, 'CUP'], [203, 'CZK'], [214, 'DOP'],
+  [222, 'SVC'], [230, 'ETB'], [232, 'ERN'], [238, 'FKP'], [242, 'FJD'], [262, 'DJF'], [270, 'GMD'],
+  [292, 'GIP'], [320, 'GTQ'], [324, 'GNF'], [328, 'GYD'], [332, 'HTG'], [340, 'HNL'], [344, 'HKD'],
+  [348, 'HUF'], [352, 'ISK'], [356, 'INR'], [360, 'IDR'], [364, 'IRR'], [368, 'IQD'], [388, 'JMD'],
+  [398, 'KZT'], [404, 'KES'], [408, 'KPW'], [410, 'KRW'], [414, 'KWD'], [417, 'KGS'], [418, 'LAK'],
+  [426, 'LSL'], [430, 'LRD'], [434, 'LYD'], [446, 'MOP'], [454, 'MWK'], [458, 'MYR'], [462, 'MVR'],
+  [480, 'MUR'], [484, 'MXN'], [496, 'MNT'], [498, 'MDL'], [504, 'MAD'], [512, 'OMR'], [516, 'NAD'],
+  [524, 'NPR'], [532, 'ANG'], [533, 'AWG'], [548, 'VUV'], [554, 'NZD'], [558, 'NIO'], [566, 'NGN'],
+  [586, 'PKR'], [590, 'PAB'], [598, 'PGK'], [600, 'PYG'], [604, 'PEN'], [608, 'PHP'], [634, 'QAR'],
+  [643, 'RUB'], [646, 'RWF'], [654, 'SHP'], [682, 'SAR'], [690, 'SCR'], [694, 'SLL'], [702, 'SGD'],
+  [704, 'VND'], [706, 'SOS'], [748, 'SZL'], [760, 'SYP'], [764, 'THB'], [776, 'TOP'], [780, 'TTD'],
+  [784, 'AED'], [788, 'TND'], [800, 'UGX'], [807, 'MKD'], [834, 'TZS'], [858, 'UYU'], [860, 'UZS'],
+  [882, 'WST'], [886, 'YER'], [901, 'TWD'], [931, 'CUC'], [932, 'ZWL'], [933, 'BYN'], [934, 'TMT'],
+  [936, 'GHS'], [938, 'SDG'], [941, 'RSD'], [943, 'MZN'], [944, 'AZN'], [946, 'RON'], [949, 'TRY'],
+  [950, 'XAF'], [951, 'XCD'], [952, 'XOF'], [953, 'XPF'], [959, 'XAU'], [960, 'XDR'], [961, 'XAG'],
+  [967, 'ZMW'], [968, 'SRD'], [969, 'MGA'], [971, 'AFN'], [972, 'TJS'], [973, 'AOA'], [975, 'BGN'],
+  [976, 'CDF'], [977, 'BAM'], [980, 'UAH'], [981, 'GEL'], [985, 'PLN'], [986, 'BRL'], [990, 'CLF'],
 ]);
 export const CURRENCY_CODE: ReadonlyMap<SumitCurrency, number> = new Map([
   ['ILS', 0],

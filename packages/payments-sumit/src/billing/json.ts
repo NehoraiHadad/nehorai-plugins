@@ -35,7 +35,6 @@ export interface StrictJson {
 
 const LITERAL = /true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
 const WS = /[ \t\n\r]*/y;
-const STRING = /"(?:[^"\\]|\\.)*"/y;
 
 /** Throws a SyntaxError where `JSON.parse` would. */
 export function parseStrict(text: string): StrictJson {
@@ -47,11 +46,20 @@ export function parseStrict(text: string): StrictJson {
     WS.exec(text);
     i = WS.lastIndex;
   };
+  // A string ends at the first quote preceded by an even number of backslashes. Found with
+  // indexOf, not a regular expression: V8's regex engine can exhaust the stack on a long string.
   const string = (): string => {
-    STRING.lastIndex = i;
-    const m = STRING.exec(text)!;
-    i = STRING.lastIndex;
-    return JSON.parse(m[0]) as string;
+    let end = i + 1;
+    for (;;) {
+      end = text.indexOf('"', end);
+      let slashes = 0;
+      while (text.charCodeAt(end - 1 - slashes) === 92) slashes++;
+      if (slashes % 2 === 0) break;
+      end++;
+    }
+    const literal = text.slice(i, end + 1);
+    i = end + 1;
+    return JSON.parse(literal) as string;
   };
   const scalar = (): JsonTree => {
     if (text[i] === '"') return string();

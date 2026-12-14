@@ -15,11 +15,10 @@
  * - must say nothing: the card number, CVV, track 2 and the direct-debit details. SUMIT returns
  *   none of them on the test organization; a payment that does is not one we can hold.
  */
-import { field, unknownKeys, valuesAt, type JsonObject, type JsonTree } from './json.js';
+import { field, unknownKeys, type JsonObject, type JsonTree } from './json.js';
 import {
   DOCUMENT_CURRENCY,
   PAYMENT_METHOD_TYPE,
-  idText,
   is,
   isAbsent,
   readAmount,
@@ -32,11 +31,11 @@ import {
   readLastDigits,
   readObject,
   readString,
-  readableIds,
+  saysNoNumber,
+  saysNoString,
   valueOrNull,
   type Read,
 } from './read.js';
-import type { AnswerEvidence } from './transport.js';
 import type { SumitBillingPayment, SumitBillingPaymentMethod } from './types.js';
 
 /** swagger `Typed.Payment` (2026-12-14). */
@@ -52,15 +51,23 @@ export const METHOD_FIELDS: readonly string[] = Object.freeze([
   'CreditCard_CardMask', 'CreditCard_Token', 'DirectDebit_Bank', 'DirectDebit_Branch',
   'DirectDebit_Account', 'DirectDebit_ExpirationDate', 'DirectDebit_MaximumAmount', 'Type',
 ]);
-/** Fields that must say nothing: absent, null or the empty string. */
-const METHOD_SAYS_NOTHING: readonly string[] = Object.freeze([
-  'CreditCard_Number', 'CreditCard_CVV', 'CreditCard_Track2', 'DirectDebit_Bank', 'DirectDebit_Branch',
-  'DirectDebit_Account', 'DirectDebit_ExpirationDate', 'DirectDebit_MaximumAmount',
-]);
+/**
+ * Fields that must say nothing, each by its swagger type: a nullable string is absent, null or '';
+ * a nullable number is absent or null (an empty string is not its documented form).
+ */
+const METHOD_SAYS_NOTHING: ReadonlyArray<readonly [string, (v: JsonTree | undefined) => boolean]> = Object.freeze([
+  ['CreditCard_Number', saysNoString],
+  ['CreditCard_CVV', saysNoString],
+  ['CreditCard_Track2', saysNoString],
+  ['DirectDebit_Bank', saysNoNumber],
+  ['DirectDebit_Branch', saysNoNumber],
+  ['DirectDebit_Account', saysNoNumber],
+  ['DirectDebit_ExpirationDate', saysNoString],
+  ['DirectDebit_MaximumAmount', saysNoNumber],
+] as const);
 
 export type PaymentRead = { ok: true; payment: SumitBillingPayment } | { ok: false; why: string };
 
-const saysNothing = (v: JsonTree | undefined) => v === undefined || v === null || v === '';
 
 /** Reads one `Typed.Payment`. */
 export function readPayment(raw: JsonTree | undefined): PaymentRead {
@@ -74,7 +81,7 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
 
   const extra = [...unknownKeys(pay, PAYMENT_FIELDS).map((k) => `Payment.${k}`), ...(pm ? unknownKeys(pm, METHOD_FIELDS).map((k) => `PaymentMethod.${k}`) : [])];
   if (extra.length > 0) return fail(`fields the swagger does not have: ${extra.join(', ')}`);
-  const speaking = pm ? METHOD_SAYS_NOTHING.filter((k) => !saysNothing(field(pm, k))) : [];
+  const speaking = pm ? METHOD_SAYS_NOTHING.filter(([k, silent]) => !silent(field(pm, k))).map(([k]) => k) : [];
   if (speaking.length > 0) return fail(`the payment method names ${speaking.join(', ')}`);
 
   const p = (k: string) => field(pay, k);
@@ -155,44 +162,27 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
 }
 
 /**
- * A declined payment that shows an approval, a document or a standing order is not a clean
- * decline: SUMIT's own text or ids then contradict `ValidPayment: false`. Issuer status "000"
- * means approved (Shva), so a decline reporting it is contradictory too.
+ * The one form a clean decline is recorded in (test organization, 2026-12-14, codes 003 and 004):
+ * `Status` an issuer code of three digits other than "000" (Shva's approval), and
+ * `StatusDescription` absent or ` (קוד <the same code>)`. Any other text may say anything,
+ * approval included, so it is not a clean decline until its form is recorded here.
+ */
+const DECLINE_DESCRIPTION = /^ ?\(קוד (\d{3})\)$/;
+
+/**
+ * Why a declined payment is not a clean decline, or undefined when it is: an authorization, a
+ * document or a standing order contradicts `ValidPayment: false`, and so does any status or
+ * description outside the recorded decline form.
  */
 export function declineContradiction(p: SumitBillingPayment): string | undefined {
   if (p.status !== 'failed') return undefined;
   if (p.authNumber !== null) return 'an authorization number';
   if (p.documentId !== null) return 'a document';
   if (p.recurringItemIds.length > 0) return 'a standing order';
-  if (p.providerStatus === '000') return 'issuer status 000 (approved)';
+  const code = p.providerStatus;
+  if (code === null || !/^\d{3}$/.test(code)) return `status ${code ?? 'absent'}, not an issuer code`;
+  if (code === '000') return 'issuer status 000 (approved)';
+  const d = p.providerStatusDescription;
+  if (d !== null && DECLINE_DESCRIPTION.exec(d)?.[1] !== code) return `the description "${d}" is not the recorded decline form`;
   return undefined;
-}
-
-/**
- * The ids a money answer names, and whether it shows the call carried out, from one `Data`
- * tree. Every occurrence of a key named twice is read; ids come from their literal text. Card
- * data never is.
- */
-export function moneyEvidence(data: JsonTree): AnswerEvidence {
-  const ids: Record<string, string> = {};
-  const add = (key: string, found: string[]) => {
-    const all = [...new Set([...(ids[key]?.split(',') ?? []), ...found])];
-    if (all.length > 0) ids[key] = all.join(',');
-  };
-  const one = (path: string[]) => valuesAt(data, path).flatMap((v) => (idText(v) === null ? [] : [idText(v)!]));
-  const list = (path: string[]) => valuesAt(data, path).flatMap((v) => readableIds(v));
-  add('Data.CustomerID', one(['CustomerID']));
-  add('Data.DocumentID', one(['DocumentID']));
-  add('Data.RecurringCustomerItemIDs', list(['RecurringCustomerItemIDs']));
-  add('Payment.ID', one(['Payment', 'ID']));
-  add('Payment.CustomerID', one(['Payment', 'CustomerID']));
-  add('Payment.DocumentID', one(['Payment', 'DocumentID']));
-  add('Payment.RecurringCustomerItemIDs', list(['Payment', 'RecurringCustomerItemIDs']));
-  add('Payment.PaymentMethod.ID', one(['Payment', 'PaymentMethod', 'ID']));
-  const executed =
-    valuesAt(data, ['Payment', 'ValidPayment']).some((v) => v === true) ||
-    valuesAt(data, ['Payment', 'AuthNumber']).some((v) => typeof v === 'string' && v !== '') ||
-    valuesAt(data, ['DocumentDownloadURL']).some((v) => typeof v === 'string' && v !== '') ||
-    Object.keys(ids).some((k) => k !== 'Data.CustomerID' && k !== 'Payment.CustomerID' && k !== 'Payment.PaymentMethod.ID');
-  return { ids, executed };
 }

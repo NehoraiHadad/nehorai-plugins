@@ -3,7 +3,7 @@
  * answer to `/billing/recurring/charge/` (swagger as published on 2026-12-14).
  */
 import type { RecurringStatus } from '@nehorai/payments';
-import { JsonNumber, field, unknownKeys, type JsonTree } from './json.js';
+import { JsonNumber, JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { declineContradiction, readPayment } from './payment.js';
 import { is, isAbsent, readAmount, readDate, readId, readIdList, readObject, readString, valueOrNull } from './read.js';
 import type { SumitMoney, SumitBillingPayment, SumitStandingOrder } from './types.js';
@@ -33,10 +33,43 @@ export function mapRecurringStatus(value: unknown): RecurringStatus {
   return typeof n === 'number' && Number.isInteger(n) ? (RECURRING_STATUS.get(n) ?? 'unknown') : 'unknown';
 }
 
-/** swagger `Typed.RecurringCustomerItem`. `Item` is `Typed.RecurringItem`, an open schema: kept as information, not read. */
+/** swagger `Typed.RecurringCustomerItem`. */
 const ITEM_FIELDS: readonly string[] = Object.freeze([
   'ID', 'Item', 'Quantity', 'UnitPrice', 'Date_Start', 'Date_Last', 'Date_NextBilling', 'Date_PreviousBilling', 'Status', 'Description',
 ]);
+
+/**
+ * swagger `Typed.RecurringItem`: an open schema (`additionalProperties` allowed), so other keys
+ * are information; the keys it lists must still be in their documented form.
+ */
+const RECURRING_ITEM_FIELDS: ReadonlyArray<readonly [string, (v: JsonTree | undefined) => boolean]> = Object.freeze([
+  ['ID', (v: JsonTree | undefined) => readId(v).state !== 'unreadable'],
+  ['Name', isNullableString],
+  ['Description', isNullableString],
+  ['Price', isNullableNumber],
+  ['Currency', isNullableNumber],
+  ['Cost', isNullableNumber],
+  ['ExternalIdentifier', isNullableString],
+  ['SKU', isNullableString],
+  ['SearchMode', isNullableNumber],
+  ['Properties', (v: JsonTree | undefined) => v === undefined || v === null || v instanceof JsonObject],
+  ['Duration_Days', isNullableNumber],
+  ['Duration_Months', isNullableNumber],
+] as const);
+
+function isNullableString(v: JsonTree | undefined): boolean {
+  return v === undefined || v === null || typeof v === 'string';
+}
+function isNullableNumber(v: JsonTree | undefined): boolean {
+  return v === undefined || v === null || v instanceof JsonNumber;
+}
+
+/** `Item` read by the documented types of its listed keys. */
+function itemReadable(v: JsonTree | undefined): boolean {
+  if (v === undefined || v === null) return true;
+  if (!(v instanceof JsonObject)) return false;
+  return RECURRING_ITEM_FIELDS.every(([k, ok]) => (v.entries.get(k) ?? []).every((x) => ok(x)));
+}
 
 /** Reads one standing order; null when any field is outside the schema or unreadable. */
 export function readRecurringItem(raw: JsonTree | undefined): SumitStandingOrder | null {
@@ -53,7 +86,7 @@ export function readRecurringItem(raw: JsonTree | undefined): SumitStandingOrder
   const statusOk = status === undefined || status === null || status instanceof JsonNumber;
   const quantityOk = quantity === undefined || quantity === null || quantity instanceof JsonNumber;
   if (id.state !== 'value' || price.state === 'unreadable' || dates.some((d) => d.state === 'unreadable')) return null;
-  if (description.state === 'unreadable' || !statusOk || !quantityOk || readObject(item).state === 'unreadable') return null;
+  if (description.state === 'unreadable' || !statusOk || !quantityOk || !itemReadable(item)) return null;
   return {
     recurringItemId: id.value,
     status: mapRecurringStatus(status),
@@ -78,7 +111,7 @@ export interface SentRecurringCharge {
 }
 
 export type RecurringJudgement =
-  | { verdict: 'ok'; recurringItemId: string; customerId: string | null; payment: SumitBillingPayment | null; documentId: string | null }
+  | { verdict: 'ok'; recurringItemId: string; customerId: string; payment: SumitBillingPayment | null; documentId: string | null }
   | { verdict: 'rejected'; payment: SumitBillingPayment }
   | { verdict: 'unclear'; why: string };
 
@@ -110,7 +143,8 @@ export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecur
   const url = readString(field(d.value, 'DocumentDownloadURL'));
   const rawPayment = field(d.value, 'Payment');
   if ([created, customer, document, url].some((r) => r.state === 'unreadable')) return unclear('an answer field is unreadable');
-  if (!isAbsent(customer) && !is(customer, sent.customerId)) return unclear(`the answer names customer ${valueOrNull(customer)}, not ${sent.customerId}`);
+  // swagger: CustomerID is a non-nullable int64; it must name the customer sent.
+  if (!is(customer, sent.customerId)) return unclear(`the answer names customer ${valueOrNull(customer) ?? 'none'}, not ${sent.customerId}`);
 
   let payment: SumitBillingPayment | null = null;
   if (rawPayment !== undefined && rawPayment !== null) {
@@ -133,7 +167,7 @@ export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecur
     // Nothing is due today: any payment or document means SUMIT charged when we did not ask.
     if (payment || !isAbsent(document) || !isAbsent(url)) return unclear('a later first charge was asked for, but the answer shows a charge or a document today');
     if (created.state !== 'value' || created.value.length !== 1) return unclear(`standing orders created: ${created.state === 'value' ? created.value.length : 'not stated'}`);
-    return { verdict: 'ok', recurringItemId: created.value[0]!, customerId: valueOrNull(customer), payment: null, documentId: null };
+    return { verdict: 'ok', recurringItemId: created.value[0]!, customerId: sent.customerId, payment: null, documentId: null };
   }
   if (!payment) return unclear('a charge today was asked for, but the answer has no payment');
   if (payment.status === 'failed') {
@@ -148,5 +182,5 @@ export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecur
   if (payment.recurringItemIds.length > 0 && !(payment.recurringItemIds.length === 1 && payment.recurringItemIds[0] === one)) {
     return unclear(`payment ${payment.paymentId} belongs to other standing orders than ${one}`);
   }
-  return { verdict: 'ok', recurringItemId: one, customerId: valueOrNull(customer) ?? payment.customerId, payment, documentId: valueOrNull(document) ?? payment.documentId };
+  return { verdict: 'ok', recurringItemId: one, customerId: sent.customerId, payment, documentId: valueOrNull(document) ?? payment.documentId };
 }

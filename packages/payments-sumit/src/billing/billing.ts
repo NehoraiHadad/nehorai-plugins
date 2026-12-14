@@ -15,9 +15,10 @@
  */
 import { providerError, providerOk, type Lookup, type MutationResult, type ReadResult } from '@nehorai/payments';
 import { SUMIT_API_BASE } from '../sumit-types.js';
-import { classifyCheckoutPayments } from './checkout.js';
+import { classifyCheckoutPayments, isWellFormedReference } from './checkout.js';
+import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
-import { moneyEvidence, readPayment } from './payment.js';
+import { readPayment } from './payment.js';
 import { CURRENCY_CODE } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
 import { RawId, callSumit, type SumitTransportConfig } from './transport.js';
@@ -59,6 +60,16 @@ const SEARCH_BY_EXTERNAL_IDENTIFIER = 2;
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 const MAX_LINES = 100;
 const MAX_QUANTITY = 1_000_000;
+/** swagger payments/list: "Add 1000 to StartIndex to request the next page". */
+const PAGE_ROWS = 1000;
+
+/** A payments/list Data: exactly { Payments: [...], HasNextPage: boolean }, or null. */
+function listPage(data: JsonTree | undefined): { rows: JsonTree[]; next: boolean } | null {
+  if (!(data instanceof JsonObject) || unknownKeys(data, ['Payments', 'HasNextPage']).length > 0) return null;
+  const rows = field(data, 'Payments');
+  const next = field(data, 'HasNextPage');
+  return Array.isArray(rows) && typeof next === 'boolean' ? { rows, next } : null;
+}
 
 const invalid = (message: string) => providerError('invalid_request', message);
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 1000;
@@ -67,14 +78,32 @@ const isId = (v: unknown): v is string => typeof v === 'string' && /^[1-9]\d{0,1
 /** Minor units as SUMIT's decimal major units (two decimals for these currencies), exact. */
 const toMajor = (amountMinor: number): number => amountMinor / 100;
 
-function httpsUrl(v: unknown): string | null {
+/** Our return URL: https, or http on this machine (development). */
+function returnUrl(v: unknown): string | null {
+  const u = parseUrl(v);
+  return u && (u.protocol === 'https:' || (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1'))) ? u.href : null;
+}
+
+/** The page SUMIT hosts: https only. */
+function providerPageUrl(v: unknown): string | null {
+  const u = parseUrl(v);
+  return u && u.protocol === 'https:' ? u.href : null;
+}
+
+function parseUrl(v: unknown): URL | null {
   if (typeof v !== 'string') return null;
   try {
-    const u = new URL(v);
-    return u.protocol === 'https:' || (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) ? u.href : null;
+    return new URL(v);
   } catch {
     return null;
   }
+}
+
+/** Today's calendar day in UTC and in Israel (SUMIT's time zone), the later of the two. */
+function latestToday(now: Date): string {
+  const utc = now.toISOString().slice(0, 10);
+  const israel = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  return israel > utc ? israel : utc;
 }
 
 function snapshotMoney(m: unknown): SumitMoney | string {
@@ -142,20 +171,24 @@ export class SumitBilling {
   async beginCheckout(params: BeginCheckoutParams): Promise<ReadResult<BeginCheckoutValue>> {
     if (!params || typeof params !== 'object') return invalid('the checkout is required');
     const { reference, customer, items, currency, redirectUrl, cancelUrl, expirationHours, saveCard, documentDescription } = params;
-    if (!isText(reference)) return invalid('reference is required');
+    if (!isWellFormedReference(reference)) return invalid('reference must be 1 to 1000 characters, with no surrounding spaces or control characters');
     const Customer = customerBody(customer);
     if (typeof Customer === 'string') return invalid(Customer);
     if (!CURRENCY_CODE.has(currency)) return invalid(`currency must be one of ${[...CURRENCY_CODE.keys()].join(', ')}`);
-    const redirect = httpsUrl(redirectUrl);
+    const redirect = returnUrl(redirectUrl);
     if (!redirect) return invalid('redirectUrl must be an https URL');
-    const cancel = cancelUrl === undefined ? undefined : httpsUrl(cancelUrl);
+    const cancel = cancelUrl === undefined ? undefined : returnUrl(cancelUrl);
     if (cancel === null) return invalid('cancelUrl must be an https URL');
     if (!Number.isInteger(expirationHours) || expirationHours < 1 || expirationHours > 240) return invalid('expirationHours must be 1 to 240 (swagger)');
     if (typeof saveCard !== 'boolean') return invalid('saveCard must be true or false');
-    if (!Array.isArray(items) || items.length === 0 || items.length > MAX_LINES) return invalid(`items must have 1 to ${MAX_LINES} lines`);
+    if (!Array.isArray(items)) return invalid('items must be a list');
+    // Copied once; the copy is what is checked and sent.
+    const copied: unknown[] = Array.prototype.slice.call(items);
+    if (copied.length === 0 || copied.length > MAX_LINES) return invalid(`items must have 1 to ${MAX_LINES} lines`);
     const lines: Array<{ name: string; id?: number; unit: number; quantity: number }> = [];
     let total = 0;
-    for (const line of [...items]) {
+    for (const raw of copied) {
+      const line = raw as BeginCheckoutParams['items'][number];
       if (!line || typeof line !== 'object') return invalid('each item needs a name and a price');
       const { name, id, unitAmountMinor, quantity = 1 } = line;
       if (!isText(name)) return invalid('item.name is required');
@@ -190,7 +223,7 @@ export class SumitBilling {
     const answeredAt = Date.now();
     if (!r.ok) return r;
     const data = r.value;
-    const url = data instanceof JsonObject && unknownKeys(data, ['RedirectURL']).length === 0 ? httpsUrl(field(data, 'RedirectURL')) : null;
+    const url = data instanceof JsonObject && unknownKeys(data, ['RedirectURL']).length === 0 ? providerPageUrl(field(data, 'RedirectURL')) : null;
     if (!url) return providerError('unavailable', 'SUMIT beginredirect: Success without exactly an https Data.RedirectURL');
     return providerOk({ redirectUrl: url, amount: { amountMinor: total, currency }, expiresBy: new Date(answeredAt + expirationHours * 3_600_000) });
   }
@@ -228,7 +261,7 @@ export class SumitBilling {
    * (`/billing/payments/list/`, at most `maxPages` requests). Judge it with checkoutOutcome.
    */
   async findPaymentsByReference(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
-    if (!isText(reference)) return invalid('reference is required');
+    if (!isWellFormedReference(reference)) return invalid('reference must be a well-formed reference');
     if (!window || typeof window !== 'object') return invalid('the window is required');
     const { from, to, maxPages = 20 } = window;
     const fromMs = from instanceof Date ? from.getTime() : NaN;
@@ -239,32 +272,40 @@ export class SumitBilling {
 
     const listedFrom = new Date();
     const payments: SumitBillingPayment[] = [];
+    const seen = new Set<string>();
     let unreadable = 0;
     let complete = false;
     let offset = 0;
     for (let request = 0; request < maxPages; request++) {
       const r = await callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.LIST_PAYMENTS, { ...range, StartIndex: offset });
-      if (!r.ok) return r;
-      const data = r.value;
-      if (!(data instanceof JsonObject) || unknownKeys(data, ['Payments', 'HasNextPage']).length > 0) {
-        return providerError('unavailable', 'SUMIT payments/list: Data is not { Payments, HasNextPage }');
+      const page = r.ok ? listPage(r.value) : null;
+      if (!page) {
+        // Nothing read yet: the read failed. Otherwise what was read stays, as an incomplete
+        // listing: a valid attempt already seen is a fact checkoutOutcome must not lose.
+        if (request === 0) return r.ok ? providerError('unavailable', 'SUMIT payments/list: Data is not { Payments, HasNextPage }') : r;
+        break;
       }
-      const rows = field(data, 'Payments');
-      const next = field(data, 'HasNextPage');
-      if (!Array.isArray(rows) || typeof next !== 'boolean') return providerError('unavailable', 'SUMIT payments/list: Success without Payments and HasNextPage');
-      for (const raw of rows) {
+      let overlap = false;
+      for (const raw of page.rows) {
         const p = readPayment(raw);
-        if (p.ok) payments.push(p.payment);
-        else unreadable++;
+        if (!p.ok) unreadable++;
+        else if (seen.has(p.payment.paymentId)) overlap = true;
+        else {
+          seen.add(p.payment.paymentId);
+          payments.push(p.payment);
+        }
       }
-      if (!next) {
+      // swagger: a page holds at most 1000 rows ("Add 1000 to StartIndex to request the next
+      // page"). A longer page, or a payment listed twice (pages that overlap), breaks that
+      // contract: the listing is then not known to be whole.
+      if (page.rows.length > PAGE_ROWS || overlap) break;
+      if (!page.next) {
         complete = true;
         break;
       }
-      // swagger: "Add 1000 to StartIndex to request the next page"; a page promising more but
-      // shorter than that cannot be continued safely.
-      if (rows.length !== 1000) break;
-      offset += rows.length;
+      // A page promising more but shorter than a full one cannot be continued safely.
+      if (page.rows.length !== PAGE_ROWS) break;
+      offset += PAGE_ROWS;
     }
     return providerOk({ listedFrom, complete, unreadable, ...classifyCheckoutPayments(reference, payments) });
   }
@@ -279,7 +320,7 @@ export class SumitBilling {
   async subscribeOnSavedMethod(params: SubscribeOnSavedMethodParams): Promise<MutationResult<SubscribeOnSavedMethodValue>> {
     if (!params || typeof params !== 'object') return invalid('the subscription is required');
     const { reference, customerId, paymentMethodId, amount, item, dateStart } = params;
-    if (!isText(reference)) return invalid('reference is required');
+    if (!isWellFormedReference(reference)) return invalid('reference must be 1 to 1000 characters, with no surrounding spaces or control characters');
     if (!isId(customerId)) return invalid('customerId must be a positive integer id, as a string');
     if (!isId(paymentMethodId)) return invalid('paymentMethodId must be a positive integer id, as a string');
     const money = snapshotMoney(amount);
@@ -289,6 +330,8 @@ export class SumitBilling {
     if (!isText(name)) return invalid('item.name is required');
     if (id !== undefined && !isPositiveSafeInt(id)) return invalid('item.id must be a positive integer');
     if (dateStart !== undefined && !isDay(dateStart)) return invalid('dateStart must be a YYYY-MM-DD day');
+    // A later start charges nothing today, and the answer is judged so: it must be later.
+    if (dateStart !== undefined && dateStart <= latestToday(new Date())) return invalid('dateStart must be after today (UTC and Israel); omit it to charge today');
 
     const r = await callSumit(
       this.transport,
@@ -312,13 +355,12 @@ export class SumitBilling {
           },
         ],
         VATIncluded: true,
-      },
-      moneyEvidence
+      }
     );
     const lookup = 'findRecurringByReference';
     if (!r.ok) return r;
     const j = judgeRecurringCharge(r.value, { customerId, paymentMethodId, amount: money, startsLater: dateStart !== undefined });
-    const evidence = r.value === undefined ? {} : moneyEvidence(r.value).ids;
+    const evidence = r.value === undefined ? {} : answerEvidence(r.value, 'Data').ids;
     if (j.verdict === 'unclear') return lostAnswer('recurring/charge', j.why, lookup, evidence);
     if (j.verdict === 'rejected') {
       const p = j.payment;
@@ -345,7 +387,7 @@ export class SumitBilling {
     if (!r.ok) return r;
     const data = r.value;
     if (data === undefined || data === null || (data instanceof JsonObject && data.entries.size === 0)) return providerOk(undefined);
-    return lostAnswer('recurring/cancel', 'Success with data the swagger does not have', 'findRecurringByReference', {});
+    return lostAnswer('recurring/cancel', 'Success with data the swagger does not have', 'findRecurringByReference', answerEvidence(data, 'Data').ids);
   }
 
   /**

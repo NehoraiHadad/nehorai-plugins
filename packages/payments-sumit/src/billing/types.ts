@@ -10,6 +10,16 @@ export type SumitCurrency = 'ILS' | 'USD' | 'EUR';
 /** 100 000 000.00 in minor units: the largest amount this adapter sends or reads. */
 export const SUMIT_MAX_AMOUNT_MINOR = 10_000_000_000;
 
+/**
+ * An amount SUMIT reports: the currency is any `Accounting_Typed_DocumentCurrency` the swagger
+ * lists, as its ISO code, so a payment in a currency this adapter does not sell is still read (and
+ * judged a wrong amount), never mistaken for an unreadable row.
+ */
+export interface SumitReportedMoney {
+  amountMinor: number;
+  currency: string;
+}
+
 export interface SumitMoney {
   /** In the currency's minor unit (agorot, cents): a positive integer up to {@link SUMIT_MAX_AMOUNT_MINOR}. */
   amountMinor: number;
@@ -115,7 +125,7 @@ export interface SumitBillingPayment {
   customerId: string | null;
   /** `ValidPayment` true → succeeded, false → failed. */
   status: Exclude<ProviderPaymentStatus, 'unknown'>;
-  amount: SumitMoney;
+  amount: SumitReportedMoney;
   /** `Payment.ExternalIdentifier`: the checkout reference, for a payment made on our page. */
   reference: string | null;
   documentId: string | null;
@@ -134,8 +144,12 @@ export interface SumitBillingPayment {
 export interface CheckoutPayments {
   /** When reading the listing began. */
   listedFrom: Date;
-  /** Every page was read (`HasNextPage: false`) and every row could be read. */
+  /**
+   * Every page was read, ending in `HasNextPage: false`, with no page over 1000 rows and no payment
+   * listed twice. Says nothing of whether each row could be read: see `unreadable`.
+   */
   complete: boolean;
+  /** Rows that could not be read as a payment. */
   /** Rows that could not be read: each may be ours. */
   unreadable: number;
   /** Every payment carrying our reference, valid or not: every attempt on the page. */
@@ -188,7 +202,7 @@ export interface SubscribeOnSavedMethodParams {
 
 export interface SubscribeOnSavedMethodValue {
   recurringItemId: string;
-  customerId: string | null;
+  customerId: string;
   /** The charge made today: null when the first charge is on a later `dateStart`. */
   payment: SumitBillingPayment | null;
   documentId: string | null;

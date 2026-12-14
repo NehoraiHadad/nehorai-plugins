@@ -113,6 +113,11 @@ reading the response, for example with a proxy), then reconcile.
 
 ## 6. Declines and errors
 
+- [x] A decline's text (2026-12-14, codes 003 and 004): `Status` the issuer code,
+      `StatusDescription` ` (קוד <code>)`. Only this form is a clean decline today.
+- [ ] Other decline texts: record each code and description the test terminal produces (invalid
+      card, expired card, CVV, 3DS failure). Each unrecorded form is `unknown_outcome` until then.
+
 - [ ] Is a BusinessError ever returned after money moved, and which BusinessErrors on a money
       call prove nothing was applied? (Today every BusinessError on a money call is
       `unknown_outcome`; on a read it is `rejected`.)

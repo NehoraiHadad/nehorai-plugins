@@ -55,13 +55,9 @@ function recordingFetch() {
     const sentText = await new Response(init.body).text();
     const res = await fetch(url, { ...init, body: new Blob([sentText]).stream(), duplex: 'half' });
     const text = await res.clone().text();
-    let body;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = text.slice(0, 4000);
-    }
-    console.log(redact({ url: String(url), request: JSON.parse(sentText), status: res.status, body }));
+    // Printed as the exact text sent and received: JSON.parse would round int64 ids and keep only
+    // the last value of a key named twice, and the recordings must show neither.
+    console.log(redact(`${String(url)}\nrequest: ${sentText}\nHTTP ${res.status}\nbody: ${text}\n`));
     return res;
   };
 }
@@ -82,7 +78,7 @@ async function checkout(port, abandon, hours) {
   });
   console.log(redact({ result: r }));
   if (!r.ok) process.exit(1);
-  console.log(`\nReference: ${reference}\nCreated: ${new Date(now).toISOString()}\n${r.value.redirectUrl}\n`);
+  console.log(redact(`\nReference: ${reference}\nCreated: ${new Date(now).toISOString()}\n${r.value.redirectUrl}\n`));
   if (abandon) return;
   console.log(`Waiting on http://localhost:${port}/return ...`);
   const server = createServer(async (req, res) => {
@@ -132,16 +128,26 @@ const READ_PATHS = new Set([
   '/accounting/documents/list/',
 ]);
 
-/** One POST of a read, sent once (a one-shot body). */
-async function raw(path, json) {
+/**
+ * One POST of a read, sent once. The fields are sent as written (an int64 id past 2^53 is not
+ * rounded): the JSON object text is checked, then spliced after the credentials.
+ */
+async function raw(path, json = '{}') {
   if (!READ_PATHS.has(path)) {
     console.error(`raw is for read endpoints only: ${[...READ_PATHS].join(', ')}`);
     process.exit(2);
   }
+  const fields = json.trim();
+  const parsed = JSON.parse(fields);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('the fields are one JSON object');
+  if (Object.hasOwn(parsed, 'Credentials')) throw new Error('Credentials are added here');
+  const inner = fields.slice(1, -1).trim();
+  const body = `{"Credentials":${JSON.stringify({ CompanyID: companyId, APIKey: apiKey })}${inner ? `,${inner}` : ''}}`;
   await recordingFetch()(`${BASE}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: new Blob([JSON.stringify({ Credentials: { CompanyID: companyId, APIKey: apiKey }, ...JSON.parse(json ?? '{}') })]).stream(),
+    body: new Blob([body]).stream(),
+    duplex: 'half',
     redirect: 'manual',
   });
 }

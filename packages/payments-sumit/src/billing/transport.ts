@@ -24,14 +24,15 @@
  * stream: Node's fetch (undici) sends a buffered body again after some answers (HTTP 421, checked
  * on Node 22.19), and a stream cannot be replayed.
  *
- * Every failure of a mutation carries, as `evidence`, the ids its body named (the caller's
- * `evidenceOf`, over every occurrence of every `Data`), whatever made the answer unclear.
+ * Every failure of a mutation carries, as `evidence`, every id its body named anywhere
+ * (evidence.ts), whatever made the answer unclear.
  *
  * Reads: every failure but 401/403 and BusinessError is `unavailable`, since a read changes
  * nothing.
  */
 import { providerError, providerOk, type MutationErrorKind, type ProviderResult, type ReadErrorKind } from '@nehorai/payments';
-import { JsonNumber, JsonObject, field, parseStrict, unknownKeys, valuesAt, type JsonTree, type StrictJson } from './json.js';
+import { answerEvidence, type AnswerEvidence } from './evidence.js';
+import { JsonNumber, JsonObject, field, parseStrict, unknownKeys, type JsonTree, type StrictJson } from './json.js';
 
 export type CallKind = 'read' | 'mutation';
 
@@ -43,15 +44,6 @@ export interface SumitTransportConfig {
   fetch: typeof fetch;
 }
 
-/** What a mutation's answer body shows was done, for `evidence` and for 401/403. */
-export interface AnswerEvidence {
-  /** Ids the body names, keyed by where they were read. */
-  ids: Record<string, string>;
-  /** The body shows the call was carried out (a valid payment, an authorization, a document, a standing order), with or without a readable id. */
-  executed: boolean;
-}
-export type EvidenceOf = (data: JsonTree) => AnswerEvidence;
-const NO_EVIDENCE: EvidenceOf = () => ({ ids: {}, executed: false });
 
 /**
  * A request body. Ids are passed as {@link RawId}, written as their exact digits: an int64 past
@@ -105,9 +97,43 @@ const NOT_SENT: Readonly<Record<string, readonly string[]>> = Object.freeze({
 });
 const NOT_SENT_CODES: ReadonlySet<string> = new Set(Object.values(NOT_SENT).flat());
 
+/**
+ * An object the Error constructor made (it has the internal error slot), not one that only
+ * inherits from Error.prototype: `Object.prototype.toString` reads the slot when no
+ * `Symbol.toStringTag` is present to override it.
+ */
+function isRealError(e: unknown): e is object {
+  if (!e || typeof e !== 'object' || Symbol.toStringTag in e) return false;
+  return Object.prototype.toString.call(e) === '[object Error]';
+}
+
+/**
+ * An AggregateError as Node makes it. Node's sockets throw an internal subclass (checked live on
+ * Node 22.19: fetch to a refused localhost port, one attempt per address) whose prototype sits
+ * directly over AggregateError.prototype and has exactly two own keys: `constructor`, an
+ * accessor (never called here: reading it would run its code), and Node's `kIsNodeError`
+ * symbol. A plain AggregateError is accepted too; any other subclass is not.
+ */
+function isAggregate(e: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(e);
+  if (proto === AggregateError.prototype) return true;
+  if (!proto || typeof proto !== 'object' || Object.getPrototypeOf(proto) !== AggregateError.prototype) return false;
+  const keys = Reflect.ownKeys(proto);
+  const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor');
+  return (
+    keys.length === 2 &&
+    ctor !== undefined &&
+    typeof ctor.get === 'function' &&
+    keys.some((k) => typeof k === 'symbol' && k.description === 'kIsNodeError')
+  );
+}
+
+/** The message undici's fetch gives the TypeError it wraps a network failure in (Node 22.19). */
+const FETCH_FAILED = 'fetch failed';
+
 /** One socket error that names a not-sent code and system call, and nothing behind it. */
 function isNotSentAttempt(e: unknown): boolean {
-  if (!e || typeof e !== 'object' || hasOwn(e, 'errors') || own(e, 'cause') !== undefined) return false;
+  if (!isRealError(e) || hasOwn(e, 'errors') || own(e, 'cause') !== undefined) return false;
   const code = own(e, 'code');
   const syscall = own(e, 'syscall');
   return typeof code === 'string' && typeof syscall === 'string' && Object.hasOwn(NOT_SENT, syscall) && NOT_SENT[syscall]!.includes(code);
@@ -115,18 +141,18 @@ function isNotSentAttempt(e: unknown): boolean {
 
 /**
  * Whether the error proves the request never left. Only one shape does: fetch's own TypeError
- * (exactly TypeError, naming no code of its own) whose cause is either one not-sent socket error,
- * or a real AggregateError (by prototype, not a look-alike with an `errors` field) naming at most a
+ * (a real TypeError, exactly, with undici's message "fetch failed", naming no code of its own) whose cause is either one not-sent socket error,
+ * or a real AggregateError (see isAggregate; not a look-alike with an `errors` field) naming at most a
  * not-sent code and no system call, whose every attempt, at every index, is a not-sent socket
  * error. Fields are read as own data properties only. Anything else may have followed a sent
  * request: a timeout, an abort, a custom wrapper, a reset on any attempt.
  */
 export function provablyNotSent(e: unknown): boolean {
-  if (!e || typeof e !== 'object' || Object.getPrototypeOf(e) !== TypeError.prototype) return false;
+  if (!isRealError(e) || Object.getPrototypeOf(e) !== TypeError.prototype || own(e, 'message') !== FETCH_FAILED) return false;
   if (hasOwn(e, 'code') || hasOwn(e, 'syscall') || hasOwn(e, 'errors')) return false;
   const cause = own(e, 'cause');
   if (isNotSentAttempt(cause)) return true;
-  if (!cause || typeof cause !== 'object' || Object.getPrototypeOf(cause) !== AggregateError.prototype) return false;
+  if (!isRealError(cause) || !isAggregate(cause)) return false;
   if (hasOwn(cause, 'syscall') || own(cause, 'cause') !== undefined) return false;
   const code = own(cause, 'code');
   if (code !== undefined && !(typeof code === 'string' && NOT_SENT_CODES.has(code))) return false;
@@ -136,6 +162,19 @@ export function provablyNotSent(e: unknown): boolean {
     if (!Object.hasOwn(attempts, k) || !isNotSentAttempt(own(attempts, k))) return false;
   }
   return true;
+}
+
+/**
+ * A thrown value as text, for a message only. Never throws: a thrown value may be anything, and a
+ * sent mutation must still return its result.
+ */
+function describe(e: unknown): string {
+  try {
+    const m = e && typeof e === 'object' ? own(e, 'message') : undefined;
+    return typeof m === 'string' ? m : typeof e === 'string' ? e : Object.prototype.toString.call(e);
+  } catch {
+    return 'an error that cannot be described';
+  }
 }
 
 /** The first code in the cause chain, for the message only. */
@@ -170,18 +209,6 @@ function statusOf(v: JsonTree | undefined): 'success' | 'business' | 'technical'
 const isMessage = (v: JsonTree | undefined): v is string | null | undefined => v === undefined || v === null || typeof v === 'string';
 const says = (v: JsonTree | undefined): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
 
-function mergeEvidence(parts: readonly AnswerEvidence[]): AnswerEvidence {
-  const all = new Map<string, Set<string>>();
-  for (const p of parts) {
-    for (const [k, v] of Object.entries(p.ids)) {
-      const set = all.get(k) ?? new Set<string>();
-      for (const x of v.split(',')) set.add(x);
-      all.set(k, set);
-    }
-  }
-  return { ids: Object.fromEntries([...all].map(([k, vs]) => [k, [...vs].join(',')])), executed: parts.some((p) => p.executed) };
-}
-
 type Kind<C extends CallKind> = C extends 'read' ? ReadErrorKind : MutationErrorKind;
 
 /**
@@ -192,8 +219,7 @@ export async function callSumit<C extends CallKind>(
   config: SumitTransportConfig,
   kind: C,
   path: string,
-  body: Record<string, unknown>,
-  evidenceOf: EvidenceOf = NO_EVIDENCE
+  body: Record<string, unknown>
 ): Promise<ProviderResult<JsonTree | undefined, Kind<C>>> {
   const isRead = kind === 'read';
   let evidence: AnswerEvidence = { ids: {}, executed: false };
@@ -212,16 +238,25 @@ export async function callSumit<C extends CallKind>(
       signal: AbortSignal.timeout(config.timeoutMs),
     } as RequestInit;
   } catch (e) {
-    return providerError('invalid_request' as Kind<C>, `SUMIT ${path}: the request could not be built (${e instanceof Error ? e.message : String(e)})`);
+    return providerError('invalid_request' as Kind<C>, `SUMIT ${path}: the request could not be built (${describe(e)})`);
   }
 
   let res: Response;
   try {
     res = await config.fetch(`${config.baseUrl}${path}`, init);
   } catch (e) {
-    const code = errorCode(e);
-    const message = `SUMIT ${path}: ${e instanceof Error ? e.message : String(e)}${code ? ` (${code})` : ''}`;
-    if (provablyNotSent(e)) return providerError((isRead ? 'unavailable' : 'not_sent') as Kind<C>, message, { providerCode: code });
+    // Reading a thrown value runs its code (a getter, a Proxy trap): if that throws, it proves nothing.
+    let code: string | undefined;
+    let notSent = false;
+    try {
+      code = errorCode(e);
+      notSent = provablyNotSent(e);
+    } catch {
+      code = undefined;
+      notSent = false;
+    }
+    const message = `SUMIT ${path}: ${describe(e)}${code ? ` (${code})` : ''}`;
+    if (notSent) return providerError((isRead ? 'unavailable' : 'not_sent') as Kind<C>, message, { providerCode: code });
     return lost(message, code ? { providerCode: code } : {});
   }
 
@@ -233,9 +268,9 @@ export async function callSumit<C extends CallKind>(
   try {
     parsed = parseStrict(await res.text());
   } catch (e) {
-    parseError = e instanceof Error ? e.message : String(e);
+    parseError = describe(e);
   }
-  if (parsed && !isRead) evidence = mergeEvidence(valuesAt(parsed.tree, ['Data']).map(evidenceOf));
+  if (parsed && !isRead) evidence = answerEvidence(parsed.tree);
 
   if (httpStatus === 401 || httpStatus === 403) {
     if (isRead || (Object.keys(evidence.ids).length === 0 && !evidence.executed)) {

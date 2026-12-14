@@ -1,5 +1,5 @@
 export { SumitBilling, SUMIT_BILLING_ENDPOINTS } from './billing.js';
-export { checkoutOutcome, classifyCheckoutPayments } from './checkout.js';
+export { checkoutOutcome, classifyCheckoutPayments, isWellFormedReference } from './checkout.js';
 export { mapRecurringStatus } from './recurring.js';
 export { SUMIT_BILLING_CAPABILITIES, SUMIT_MAX_AMOUNT_MINOR } from './types.js';
 export type {
@@ -15,6 +15,7 @@ export type {
   SumitCheckoutItem,
   SumitCheckoutReturn,
   SumitCurrency,
+  SumitReportedMoney,
   SumitBillingCustomer,
   SumitCustomerRef,
   SumitMoney,

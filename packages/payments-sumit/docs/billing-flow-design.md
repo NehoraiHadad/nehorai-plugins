@@ -76,16 +76,29 @@ Transport and reading (all calls):
 - A key named twice, or a number whose text is not exactly the value read, makes the answer
   unclear. Ids are taken from their literal text (int64 beyond 2^53 kept as text), never from a
   rounded `Number`; amounts are compared as decimals.
-- Evidence: every id in every occurrence of every key, from the literal text, under any status;
-  a 401/403 body that shows execution (a valid payment, an authorization number, a document) is
-  `unknown_outcome` even without a readable id.
-- `not_sent` only for fetch's own `TypeError` wrapping a socket error, or a real `AggregateError`
-  (checked by prototype) whose every index is a not-sent connect or DNS failure.
+- Evidence: every id anywhere in the body (every key `ID`, `…ID` or `…IDs` but a citizen id,
+  at any depth, every occurrence), from the literal text, keyed by its path (`Data.Payment.ID`),
+  for every mutation and under any status; a 401/403 body that shows execution (a valid payment,
+  an authorization number, a document link, an id of something made) is `unknown_outcome` even
+  without a readable id. Strings of any length are read without a regular expression.
+- `not_sent` only for fetch's own error: a real `TypeError` (made by the constructor, not
+  inheriting from it) with undici's message "fetch failed", wrapping one not-sent socket error, or
+  a real `AggregateError` (plain, or Node's internal subclass, checked live) whose every index is
+  a not-sent connect or DNS failure. Reading a thrown value never throws out of a sent mutation.
 
 Judgement:
 - Closed and positive per endpoint, against the 2026-12-14 swagger; every field has a role.
-- Fields read by their documented form where they decide anything (dates, last digits, strings).
-- A decline whose `Status`/`StatusDescription` reads as approval is unclear.
+- Fields read by their documented form, each by its swagger type (dates with a real offset,
+  last digits, nullable numbers never `""`, the listed keys of the open `Typed.RecurringItem`);
+  payments in any currency the swagger lists (a currency we do not sell in is a wrong amount).
+- A decline is clean only in its recorded form: `Status` a three-digit issuer code other than
+  "000", and `StatusDescription` absent or ` (קוד <the same code>)`. Any other text is unclear.
+- A checkout attempt that is a contradicted decline, or a valid payment of a standing order,
+  keeps the outcome `unknown`. A valid payment whose reference is not one we could have sent
+  (surrounding spaces, another case) may be ours. A page over 1000 rows or a payment listed twice
+  makes the listing incomplete; a page that fails after the first keeps what was read, incomplete.
+- `subscribeOnSavedMethod`'s `dateStart` must be after today in both UTC and Israel; the answer
+  must name the customer sent (`CustomerID` is a non-nullable int64).
 
 Core (`lookupPermitsCreate`): own and inherited keys checked, `Date.prototype.getTime.call` on a
 copied time, a bound of 0 valid.

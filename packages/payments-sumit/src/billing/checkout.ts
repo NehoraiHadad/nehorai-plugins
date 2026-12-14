@@ -16,14 +16,39 @@
  * valid attempts are a double charge, reported as such. Granting, holding and refunding are the
  * app's policy, not this adapter's.
  */
-import type { CheckoutOutcome, CheckoutPayments, SumitMoney, SumitBillingPayment } from './types.js';
+import { declineContradiction } from './payment.js';
+import type { CheckoutOutcome, CheckoutPayments, SumitMoney, SumitBillingPayment, SumitReportedMoney } from './types.js';
+
+/**
+ * A reference this adapter sends: 1 to 1000 characters, no surrounding whitespace, no control
+ * characters. Only a payment carrying a well-formed reference other than ours is provably another
+ * checkout's.
+ */
+export function isWellFormedReference(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= 1000 && v === v.trim() && !/[\u0000-\u001f\u007f]/.test(v);
+}
+
+/** Another checkout's reference: well formed, and not ours even ignoring case and spacing. */
+const isOtherReference = (r: string | null, ours: string) =>
+  r !== null && isWellFormedReference(r) && r.trim().toLowerCase() !== ours.trim().toLowerCase();
 
 /** Sorts listed payments by what they say about the checkout `reference`. */
 export function classifyCheckoutPayments(reference: string, payments: readonly SumitBillingPayment[]): Pick<CheckoutPayments, 'attempts' | 'unattributed'> {
   return {
     attempts: payments.filter((p) => p.reference === reference),
-    unattributed: payments.filter((p) => p.reference === null && p.status === 'succeeded' && p.recurringItemIds.length === 0),
+    // A valid payment of no standing order that is not provably another checkout's may be ours.
+    unattributed: payments.filter(
+      (p) => p.reference !== reference && p.status === 'succeeded' && p.recurringItemIds.length === 0 && !isOtherReference(p.reference, reference)
+    ),
   };
+}
+
+/** Why an attempt on our page is not what a page payment can be, or undefined. */
+function attemptContradiction(p: SumitBillingPayment): string | undefined {
+  if (p.status === 'failed') return declineContradiction(p);
+  // A payment billed for a standing order is SUMIT's, not one made on our page.
+  if (p.recurringItemIds.length > 0) return `it belongs to standing order(s) ${p.recurringItemIds.join(', ')}`;
+  return undefined;
 }
 
 /** A real Date's own time, or null. */
@@ -36,17 +61,23 @@ function timeOf(d: unknown): number | null {
   }
 }
 
-const sameMoney = (a: SumitMoney, b: SumitMoney) => a.amountMinor === b.amountMinor && a.currency === b.currency;
+const sameMoney = (a: SumitReportedMoney, b: SumitMoney) => a.amountMinor === b.amountMinor && a.currency === b.currency;
 
 /** Judges a checkout's payments against the total its page asked for. */
 export function checkoutOutcome(listing: CheckoutPayments, expected: SumitMoney): CheckoutOutcome {
-  const valid = listing.attempts.filter((p) => p.status === 'succeeded');
-  const declined = listing.attempts.filter((p) => p.status === 'failed');
+  const contradicted = listing.attempts.filter((p) => attemptContradiction(p) !== undefined);
+  const clean = listing.attempts.filter((p) => attemptContradiction(p) === undefined);
+  const valid = clean.filter((p) => p.status === 'succeeded');
+  const declined = clean.filter((p) => p.status === 'failed');
   // A valid attempt is a fact whatever else the listing could not read.
   if (valid.length > 1) return { status: 'paid_more_than_once', payments: valid };
   const wrong = valid.filter((p) => !sameMoney(p.amount, expected));
   if (wrong.length > 0) return { status: 'paid_wrong_amount', payments: wrong };
-  const candidates = [...valid, ...listing.unattributed];
+  const candidates = [...valid, ...contradicted, ...listing.unattributed];
+  if (contradicted.length > 0) {
+    const p = contradicted[0]!;
+    return { status: 'unknown', reason: `payment ${p.paymentId} carries our reference, but ${attemptContradiction(p)}`, candidates };
+  }
   if (listing.unattributed.length > 0) {
     return { status: 'unknown', reason: `${listing.unattributed.length} valid payment(s) without a reference may be ours`, candidates };
   }
