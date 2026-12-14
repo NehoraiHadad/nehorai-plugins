@@ -47,6 +47,20 @@ test('a "none" bump for a package that does not exist is still an error', () => 
   assert.deepEqual(errors, ['.changeset/a.md names @nehorai/payments-typo, which is not a package in this repo.']);
 });
 
+test('an edited changeset must name existing packages too, but does not cover this PR', () => {
+  const errors = checkChangesetCoverage({
+    changedFiles: ['packages/payments/src/index.ts'],
+    packageDirs,
+    addedChangesets: {},
+    editedChangesets: { '.changeset/old.md': [{ name: '@nehorai/payments', type: 'patch' }, { name: '@nehorai/typo', type: 'none' }] },
+    versionOnly: new Set(),
+  });
+  assert.deepEqual(errors, [
+    '@nehorai/payments changed (packages/payments/src/index.ts) but no changeset added in this PR releases it. Run `pnpm changeset`.',
+    '.changeset/old.md names @nehorai/typo, which is not a package in this repo.',
+  ]);
+});
+
 test('parseNameStatusZ keeps non-ASCII and space paths verbatim', () => {
   const out = 'M\0packages/payments/src/ש ם.ts\0A\0.changeset/a.md\0D\0packages/payments/x.ts\0';
   assert.deepEqual(parseNameStatusZ(out), [

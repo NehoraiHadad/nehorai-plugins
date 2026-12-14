@@ -1,9 +1,22 @@
 // Read the manifest out of an npm tarball with npm's own tar library (node-tar 7, the major npm 11
 // depends on), so the path of every entry is the effective one npm sees: PAX ("x") and GNU ("L")
 // long-name records included. A hand-rolled reader trusted the raw header name.
+//
+// npm (pacote) extracts a tarball with strip: 1 and reads package.json from the result, so two
+// different entry paths can land on the same file ("package/./package.json", "other/package.json").
+// Every entry must therefore be canonical: under package/, with no empty, "." or ".." segment.
+// Then the effective path of each entry is unique, and "package/package.json" is the manifest.
 import { Parser } from 'tar';
 
 const MANIFEST = 'package/package.json';
+
+/** package/<segment>/..., each segment non-empty and not "." or "..". */
+function isCanonical(path, isDirectory) {
+  const p = isDirectory ? path.replace(/\/$/, '') : path;
+  if (isDirectory && p === 'package') return true;
+  const parts = p.split('/');
+  return parts.length >= 2 && parts[0] === 'package' && parts.slice(1).every((s) => s !== '' && s !== '.' && s !== '..');
+}
 
 /**
  * The text of package/package.json. The archive must parse completely and hold exactly one
@@ -19,7 +32,12 @@ export function readTarballManifest(tgz) {
       onwarn: (code, message) => reject(new Error(`unreadable tarball: ${code} ${message}`)),
     });
     parser.on('entry', (entry) => {
-      const path = entry.path.replace(/^\.\//, '').replace(/\/+$/, '');
+      const path = entry.path;
+      if (!isCanonical(path, entry.type === 'Directory')) {
+        reject(new Error(`tarball entry path is not canonical under package/: ${JSON.stringify(path)}`));
+        entry.resume();
+        return;
+      }
       if (path !== MANIFEST) {
         entry.resume();
         return;

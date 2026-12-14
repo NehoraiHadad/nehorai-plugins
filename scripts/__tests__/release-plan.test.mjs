@@ -194,3 +194,12 @@ test('readTarballManifest refuses an archive without a manifest, and a corrupt o
   await assert.rejects(readTarballManifest(makeTgz([['package/README.md', 'hi']])), /found 0/);
   await assert.rejects(readTarballManifest(Buffer.from('not a tarball')));
 });
+
+// npm (pacote) extracts with strip: 1 and reads package.json from the result, so any entry whose
+// path is not canonical under package/ could land on the manifest. Only canonical paths pass.
+test('readTarballManifest refuses any entry whose path is not canonical under package/', async () => {
+  for (const bad of ['package/./package.json', 'other/package.json', 'package//package.json', 'package/../package.json', './package/package.json', 'package', '/package/x']) {
+    const buf = makeTgz([['package/package.json', manifest('1.0.0')], [bad, manifest('2.0.0')]]);
+    await assert.rejects(readTarballManifest(buf), /not canonical/, bad);
+  }
+});

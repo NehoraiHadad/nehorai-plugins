@@ -39,11 +39,12 @@ export function parseNameStatusZ(out) {
  *   changedFiles: string[],                      // paths changed between the base and HEAD
  *   packageDirs: Record<string, string>,         // "packages/payments-sumit" -> "@nehorai/payments-sumit"
  *   addedChangesets: Record<string, { name: string, type: string }[]>,  // added .changeset file -> its releases
+ *   editedChangesets?: Record<string, { name: string, type: string }[]>, // edited ones: names checked, no coverage
  *   versionOnly: Set<string>,                    // packages whose package.json differs only in "version"
  * }} input
  * @returns {string[]} errors
  */
-export function checkChangesetCoverage({ changedFiles, packageDirs, addedChangesets, versionOnly }) {
+export function checkChangesetCoverage({ changedFiles, packageDirs, addedChangesets, editedChangesets = {}, versionOnly }) {
   // A "none" bump releases nothing, so it covers no shipped change; its name must still exist,
   // or `changeset version` fails.
   const covered = new Set(
@@ -75,6 +76,9 @@ export function checkChangesetCoverage({ changedFiles, packageDirs, addedChanges
     if (!releases.some((r) => r.type !== 'none')) {
       errors.push(`${file} releases no package. Remove it or name the packages it releases.`);
     }
+  }
+  // `changeset version` rejects a name it does not know, "none" included, in any changeset.
+  for (const [file, releases] of [...Object.entries(addedChangesets), ...Object.entries(editedChangesets)]) {
     for (const { name: n } of releases) {
       if (!Object.values(packageDirs).includes(n)) errors.push(`${file} names ${n}, which is not a package in this repo.`);
     }

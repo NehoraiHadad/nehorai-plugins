@@ -17,6 +17,7 @@ const changes = parseNameStatusZ(git('diff', '--name-status', '--no-renames', '-
 const packageDirs = Object.fromEntries(packagesAt('HEAD').map((p) => [p.dir, p.name]));
 
 const addedChangesets = {};
+const editedChangesets = {};
 const parseErrors = [];
 for (const { status, file } of changes) {
   if (status === 'D' || !/^\.changeset\/[^/]+\.md$/.test(file) || file === '.changeset/README.md') continue;
@@ -24,7 +25,7 @@ for (const { status, file } of changes) {
   // ones count as covering this PR's changes.
   try {
     const names = parseChangeset(git('show', `HEAD:${file}`));
-    if (status === 'A') addedChangesets[file] = names;
+    (status === 'A' ? addedChangesets : editedChangesets)[file] = names;
   } catch (e) {
     parseErrors.push(`${file}: ${e.message.split('\n')[0]} Quote scoped names: "@nehorai/payments": patch`);
   }
@@ -45,6 +46,7 @@ const errors = [...parseErrors, ...checkChangesetCoverage({
   changedFiles: changes.map((c) => c.file),
   packageDirs,
   addedChangesets,
+  editedChangesets,
   versionOnly,
 })];
 if (errors.length) {
