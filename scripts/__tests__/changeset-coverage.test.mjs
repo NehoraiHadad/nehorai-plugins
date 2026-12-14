@@ -7,12 +7,22 @@ const packageDirs = {
   'packages/payments-sumit': '@nehorai/payments-sumit',
   'packages/payments-paypal': '@nehorai/payments-paypal',
 };
+// Changesets given as package names are patch releases.
+const releases = (names) => names.map((n) => (typeof n === 'string' ? { name: n, type: 'patch' } : n));
 const check = (changedFiles, addedChangesets = {}, versionOnly = new Set()) =>
-  checkChangesetCoverage({ changedFiles, packageDirs, addedChangesets, versionOnly });
+  checkChangesetCoverage({
+    changedFiles,
+    packageDirs,
+    addedChangesets: Object.fromEntries(Object.entries(addedChangesets).map(([f, r]) => [f, releases(r)])),
+    versionOnly,
+  });
 
 test('parseChangeset reads single- and double-quoted names', () => {
   const text = '---\n"@nehorai/payments-sumit": minor\n\'@nehorai/payments\': patch\n---\n\nText.\n';
-  assert.deepEqual(parseChangeset(text), ['@nehorai/payments-sumit', '@nehorai/payments']);
+  assert.deepEqual(parseChangeset(text), [
+    { name: '@nehorai/payments-sumit', type: 'minor' },
+    { name: '@nehorai/payments', type: 'patch' },
+  ]);
   assert.deepEqual(parseChangeset('---\n---\n\nEmpty.\n'), []);
 });
 
@@ -23,10 +33,18 @@ test('parseChangeset rejects what changesets itself cannot parse', () => {
 });
 
 test('a "none" bump releases nothing, so it covers no change', () => {
-  assert.deepEqual(parseChangeset('---\n"@nehorai/payments": none\n---\n\nText.\n'), []);
-  assert.deepEqual(parseChangeset('---\n"@nehorai/payments": none\n"@nehorai/payments-sumit": patch\n---\n\nText.\n'), [
-    '@nehorai/payments-sumit',
-  ]);
+  const none = { name: '@nehorai/payments', type: 'none' };
+  assert.deepEqual(parseChangeset('---\n"@nehorai/payments": none\n---\n\nText.\n'), [none]);
+  const errors = check(['packages/payments/src/index.ts'], { '.changeset/a.md': [none] });
+  assert.match(errors.join('\n'), /@nehorai\/payments changed/);
+  assert.match(errors.join('\n'), /a\.md releases no package/);
+});
+
+test('a "none" bump for a package that does not exist is still an error', () => {
+  const errors = check(['packages/payments/src/index.ts'], {
+    '.changeset/a.md': ['@nehorai/payments', { name: '@nehorai/payments-typo', type: 'none' }],
+  });
+  assert.deepEqual(errors, ['.changeset/a.md names @nehorai/payments-typo, which is not a package in this repo.']);
 });
 
 test('parseNameStatusZ keeps non-ASCII and space paths verbatim', () => {

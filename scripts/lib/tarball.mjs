@@ -1,30 +1,43 @@
-// Read one file out of an npm tarball (.tgz: a gzipped ustar archive), with no dependency.
-import zlib from 'node:zlib';
+// Read the manifest out of an npm tarball with npm's own tar library (node-tar 7, the major npm 11
+// depends on), so the path of every entry is the effective one npm sees: PAX ("x") and GNU ("L")
+// long-name records included. A hand-rolled reader trusted the raw header name.
+import { Parser } from 'tar';
+
+const MANIFEST = 'package/package.json';
 
 /**
+ * The text of package/package.json. The archive must parse completely and hold exactly one
+ * regular file at that effective path.
  * @param {Buffer} tgz
- * @param {string} entry e.g. "package/package.json"
- * @returns {string | undefined} the entry's text, or undefined when the archive has no such entry
- * @throws when the archive is not gzip or a header is corrupt
+ * @returns {Promise<string>}
  */
-export function readTarEntry(tgz, entry) {
-  const tar = zlib.gunzipSync(tgz);
-  const field = (h, from, len) => h.subarray(from, from + len).toString('utf8').replace(/\0.*$/s, '');
-  for (let off = 0; off + 512 <= tar.length; ) {
-    const h = tar.subarray(off, off + 512);
-    if (h.every((b) => b === 0)) return undefined; // end of archive
-    let sum = 0;
-    for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : h[i];
-    if (parseInt(field(h, 148, 8).trim(), 8) !== sum) throw new Error(`corrupt tar header at offset ${off}`);
-    const size = parseInt(field(h, 124, 12).trim() || '0', 8);
-    if (!Number.isSafeInteger(size) || size < 0) throw new Error(`corrupt tar size at offset ${off}`);
-    const prefix = field(h, 345, 155);
-    const name = prefix ? `${prefix}/${field(h, 0, 100)}` : field(h, 0, 100);
-    const type = String.fromCharCode(h[156] || 48);
-    const start = off + 512;
-    if (start + size > tar.length) throw new Error(`truncated tar entry ${name}`);
-    if (name === entry && (type === '0' || type === '\0')) return tar.subarray(start, start + size).toString('utf8');
-    off = start + Math.ceil(size / 512) * 512;
-  }
-  throw new Error('tar archive has no end marker');
+export function readTarballManifest(tgz) {
+  return new Promise((resolve, reject) => {
+    const found = [];
+    const parser = new Parser({
+      strict: true,
+      onwarn: (code, message) => reject(new Error(`unreadable tarball: ${code} ${message}`)),
+    });
+    parser.on('entry', (entry) => {
+      const path = entry.path.replace(/^\.\//, '').replace(/\/+$/, '');
+      if (path !== MANIFEST) {
+        entry.resume();
+        return;
+      }
+      if (entry.type !== 'File' && entry.type !== 'OldFile') {
+        reject(new Error(`${MANIFEST} is a ${entry.type}, not a file`));
+        entry.resume();
+        return;
+      }
+      const chunks = [];
+      entry.on('data', (c) => chunks.push(c));
+      entry.on('end', () => found.push(Buffer.concat(chunks).toString('utf8')));
+    });
+    parser.on('error', reject);
+    parser.on('end', () => {
+      if (found.length === 1) resolve(found[0]);
+      else reject(new Error(`expected exactly one ${MANIFEST}, found ${found.length}`));
+    });
+    parser.end(tgz);
+  });
 }

@@ -7,18 +7,15 @@ import parseChangesetFile from '@changesets/parse';
 const NOT_SHIPPED = [/(^|\/)__tests__\//, /\.test\.[cm]?[jt]sx?$/, /(^|\/)vitest\.config\.[cm]?[jt]s$/, /(^|\/)CHANGELOG\.md$/];
 
 /**
- * The package names a changeset file releases, parsed by the same parser `changeset version`
- * uses, so a file that passes here cannot fail the release PR (an unquoted "@scope/name: patch"
- * is invalid YAML; an unknown bump type is rejected). A `none` bump releases nothing, so it is
- * left out: it cannot cover a shipped change.
+ * The releases a changeset file declares, parsed by the same parser `changeset version` uses,
+ * so a file that passes here cannot fail the release PR (an unquoted "@scope/name: patch" is
+ * invalid YAML; an unknown bump type is rejected).
  * @param {string} text the .changeset/*.md contents
- * @returns {string[]}
+ * @returns {{ name: string, type: 'major' | 'minor' | 'patch' | 'none' }[]}
  * @throws when changesets cannot parse the file
  */
 export function parseChangeset(text) {
-  return parseChangesetFile(text)
-    .releases.filter((r) => r.type !== 'none')
-    .map((r) => r.name);
+  return parseChangesetFile(text).releases.map((r) => ({ name: r.name, type: r.type }));
 }
 
 /**
@@ -41,13 +38,20 @@ export function parseNameStatusZ(out) {
  * @param {{
  *   changedFiles: string[],                      // paths changed between the base and HEAD
  *   packageDirs: Record<string, string>,         // "packages/payments-sumit" -> "@nehorai/payments-sumit"
- *   addedChangesets: Record<string, string[]>,   // added .changeset file -> package names it releases
+ *   addedChangesets: Record<string, { name: string, type: string }[]>,  // added .changeset file -> its releases
  *   versionOnly: Set<string>,                    // packages whose package.json differs only in "version"
  * }} input
  * @returns {string[]} errors
  */
 export function checkChangesetCoverage({ changedFiles, packageDirs, addedChangesets, versionOnly }) {
-  const covered = new Set(Object.values(addedChangesets).flat());
+  // A "none" bump releases nothing, so it covers no shipped change; its name must still exist,
+  // or `changeset version` fails.
+  const covered = new Set(
+    Object.values(addedChangesets)
+      .flat()
+      .filter((r) => r.type !== 'none')
+      .map((r) => r.name)
+  );
   const needs = new Map(); // package name -> first shipped file that changed
 
   for (const file of changedFiles) {
@@ -67,9 +71,11 @@ export function checkChangesetCoverage({ changedFiles, packageDirs, addedChanges
       errors.push(`${name} changed (${file}) but no changeset added in this PR releases it. Run \`pnpm changeset\`.`);
     }
   }
-  for (const [file, names] of Object.entries(addedChangesets)) {
-    if (names.length === 0) errors.push(`${file} releases no package. Remove it or name the packages it releases.`);
-    for (const n of names) {
+  for (const [file, releases] of Object.entries(addedChangesets)) {
+    if (!releases.some((r) => r.type !== 'none')) {
+      errors.push(`${file} releases no package. Remove it or name the packages it releases.`);
+    }
+    for (const { name: n } of releases) {
       if (!Object.values(packageDirs).includes(n)) errors.push(`${file} names ${n}, which is not a package in this repo.`);
     }
   }

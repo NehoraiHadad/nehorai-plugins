@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { git as gitRaw, listAt, packagesAt } from './lib/git-tree.mjs';
 import { checkPacked, planRelease, tagFor } from './lib/release-plan.mjs';
-import { readTarEntry } from './lib/tarball.mjs';
+import { readTarballManifest } from './lib/tarball.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NPM = 'npx -y npm@11.21.3';
@@ -118,16 +118,12 @@ try {
   }
   // Check what is on disk, not what the packer reported: every file in ./release, by the
   // package.json inside it.
-  const results = fs
-    .readdirSync(outDir)
-    .sort()
-    .map((file) => {
-      if (!file.endsWith('.tgz')) throw new Error(`Unexpected file in ./release: ${file}`);
-      const text = readTarEntry(fs.readFileSync(path.join(outDir, file)), 'package/package.json');
-      if (text === undefined) throw new Error(`${file} has no package/package.json`);
-      const { name, version } = JSON.parse(text);
-      return { file, name, version };
-    });
+  const results = [];
+  for (const file of fs.readdirSync(outDir).sort()) {
+    if (!file.endsWith('.tgz')) throw new Error(`Unexpected file in ./release: ${file}`);
+    const { name, version } = JSON.parse(await readTarballManifest(fs.readFileSync(path.join(outDir, file))));
+    results.push({ file, name, version });
+  }
   const mismatches = checkPacked(toPublish, results);
   if (mismatches.length) throw new Error('The tarballs are not the planned versions:\n- ' + mismatches.join('\n- '));
   packed = results;

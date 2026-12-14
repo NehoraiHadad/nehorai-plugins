@@ -16,9 +16,12 @@ export function showAt(rev, file, cwd) {
   return git(['show', `${rev}:${file}`], cwd);
 }
 
-/** Every packages/<dir>/package.json at `rev`, with its `dir`. Any read failure throws. */
+/**
+ * Every packages/<dir>/package.json at `rev`, with its `dir`. Any read failure throws.
+ * --full-tree: paths are from the repo root whatever the current directory.
+ */
 export function packagesAt(rev, cwd) {
-  return git(['ls-tree', '-r', '--name-only', '-z', rev, '--', 'packages'], cwd)
+  return git(['ls-tree', '-r', '--full-tree', '--name-only', '-z', rev, '--', 'packages'], cwd)
     .split('\0')
     .filter((f) => /^packages\/[^/]+\/package\.json$/.test(f))
     .map((f) => ({ ...JSON.parse(showAt(rev, f, cwd)), dir: f.slice(0, -'/package.json'.length) }));

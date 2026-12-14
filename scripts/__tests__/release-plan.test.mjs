@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkPacked, planRelease } from '../lib/release-plan.mjs';
-import { readTarEntry } from '../lib/tarball.mjs';
+import { readTarballManifest } from '../lib/tarball.mjs';
 import zlib from 'node:zlib';
 
 const pkg = (name, version, extra = {}) => ({ name, version, dir: `packages/${name}`, ...extra });
@@ -136,10 +136,10 @@ test('checkPacked refuses a missing, an extra or a duplicated tarball', () => {
   assert.match(checkPacked(plan, dup).join('\n'), /@nehorai\/payments is in 2 tarballs/);
 });
 
-/** A minimal ustar archive, gzipped, with the given files. */
-function makeTgz(files) {
+/** A ustar archive, gzipped. Each entry: [name, text, typeflag]; "x" is a PAX header. */
+function makeTgz(entries) {
   const blocks = [];
-  for (const [name, text] of Object.entries(files)) {
+  for (const [name, text, type = '0'] of entries) {
     const body = Buffer.from(text);
     const h = Buffer.alloc(512);
     h.write(name, 0, 100);
@@ -148,7 +148,7 @@ function makeTgz(files) {
     h.write('0000000\0', 116);
     h.write(body.length.toString(8).padStart(11, '0') + '\0', 124);
     h.write('00000000000\0', 136);
-    h.write('0', 156);
+    h.write(type, 156);
     h.write('ustar\0', 257);
     h.write('00', 263);
     h.fill(' ', 148, 156);
@@ -161,12 +161,36 @@ function makeTgz(files) {
   return zlib.gzipSync(Buffer.concat(blocks));
 }
 
-test('readTarEntry reads package/package.json out of a .tgz', () => {
-  const buf = makeTgz({ 'package/README.md': 'hi', 'package/package.json': '{"name":"@nehorai/payments","version":"0.3.1"}' });
-  assert.deepEqual(JSON.parse(readTarEntry(buf, 'package/package.json')), { name: '@nehorai/payments', version: '0.3.1' });
-  assert.equal(readTarEntry(buf, 'package/missing.json'), undefined);
+/** A PAX record "<len> path=<value>\n", where len counts the whole record. */
+function paxPath(value) {
+  const rest = ` path=${value}\n`;
+  let len = rest.length + 1;
+  while (String(len).length + rest.length !== len) len++;
+  return `${len}${rest}`;
+}
+
+const manifest = (version) => JSON.stringify({ name: '@nehorai/payments', version });
+
+test('readTarballManifest reads package/package.json out of a .tgz', async () => {
+  const buf = makeTgz([['package/README.md', 'hi'], ['package/package.json', manifest('0.3.1')]]);
+  assert.equal(JSON.parse(await readTarballManifest(buf)).version, '0.3.1');
 });
 
-test('readTarEntry refuses a corrupt archive', () => {
-  assert.throws(() => readTarEntry(Buffer.from('not a tarball'), 'package/package.json'));
+test('readTarballManifest uses the effective (PAX) path, as npm does', async () => {
+  const buf = makeTgz([['PaxHeader', paxPath('package/package.json'), 'x'], ['package/decoy.json', manifest('1.2.3')]]);
+  assert.equal(JSON.parse(await readTarballManifest(buf)).version, '1.2.3');
+});
+
+test('readTarballManifest refuses two manifests, whatever the first one says', async () => {
+  const buf = makeTgz([
+    ['package/package.json', manifest('7.7.2')],
+    ['PaxHeader', paxPath('package/package.json'), 'x'],
+    ['package/other.json', manifest('1.2.3')],
+  ]);
+  await assert.rejects(readTarballManifest(buf), /exactly one package\/package\.json, found 2/);
+});
+
+test('readTarballManifest refuses an archive without a manifest, and a corrupt one', async () => {
+  await assert.rejects(readTarballManifest(makeTgz([['package/README.md', 'hi']])), /found 0/);
+  await assert.rejects(readTarballManifest(Buffer.from('not a tarball')));
 });
