@@ -107,6 +107,31 @@ describe('lookupPermitsCreate', () => {
     expect(lookupPermitsCreate(absentAt(9_000_000), cap(0), fake, now)).toBe(false);
   });
 
+  it('a bound of zero permits a create from a listing read after the attempt ended', () => {
+    expect(lookupPermitsCreate(absentAt(1_000_000), cap(0), ended, now)).toBe(true);
+    expect(lookupPermitsCreate(absentAt(999_999), cap(0), ended, now)).toBe(false);
+  });
+
+  it('refuses a proven_absent with inherited or hidden fields, or a listedFrom that is a getter', () => {
+    const withProto = Object.assign(Object.create({ candidates: ['x'] }), { status: 'proven_absent', listedFrom: new Date(9_000_000) });
+    const hidden = Object.defineProperty({ status: 'proven_absent', listedFrom: new Date(9_000_000) }, 'value', { value: 'x', enumerable: false });
+    const sym = { status: 'proven_absent', listedFrom: new Date(9_000_000), [Symbol('x')]: 1 };
+    let reads = 0;
+    const getter = Object.defineProperty({ status: 'proven_absent' }, 'listedFrom', { enumerable: true, get: () => new Date(reads++ === 0 ? 9_000_000 : 0) });
+    for (const l of [withProto, hidden, sym, getter] as unknown as Lookup<string>[]) expect(lookupPermitsCreate(l, cap(0), ended, now)).toBe(false);
+  });
+
+  it('reads a Date by its own time, not by a getTime the object overrides, and only real Dates', () => {
+    const lying = new Date(0);
+    lying.getTime = () => 9_000_000;
+    expect(lookupPermitsCreate({ status: 'proven_absent', listedFrom: lying }, cap(0), ended, now)).toBe(false);
+    const forged = Object.setPrototypeOf({}, Date.prototype) as Date;
+    expect(lookupPermitsCreate({ status: 'proven_absent', listedFrom: forged }, cap(0), ended, now)).toBe(false);
+    const lyingNow = new Date(10_000_000);
+    lyingNow.getTime = () => 0;
+    expect(lookupPermitsCreate(absentAt(9_000_000), cap(60), ended, lyingNow)).toBe(true);
+  });
+
   it('is exported from the /types entry as well', () => {
     expect(typesEntry.lookupPermitsCreate).toBe(lookupPermitsCreate);
   });

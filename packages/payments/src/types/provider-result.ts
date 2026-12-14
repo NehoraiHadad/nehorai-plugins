@@ -194,11 +194,26 @@ export interface OperationCapability {
 
 export type OperationCapabilities<Op extends string> = Readonly<Record<Op, OperationCapability>>;
 
-/** A real, valid Date's time, or null. */
+const dateTime = Date.prototype.getTime;
+
+/**
+ * A real, valid Date's own time, or null. Read through Date.prototype.getTime, so a getTime the
+ * object overrides, or an object that only inherits from Date.prototype, cannot change it.
+ */
 function timeOf(d: unknown): number | null {
-  if (!(d instanceof Date)) return null;
-  const t = d.getTime();
+  let t: number;
+  try {
+    t = dateTime.call(d);
+  } catch {
+    return null;
+  }
   return Number.isFinite(t) ? t : null;
+}
+
+/** An own data property's value: never a getter's, never an inherited one. */
+function ownValue(o: object, key: string): unknown {
+  const d = Object.getOwnPropertyDescriptor(o, key);
+  return d && 'value' in d ? d.value : undefined;
 }
 
 /**
@@ -214,11 +229,16 @@ function timeOf(d: unknown): number | null {
  * that moment cannot be later; the adapter that declares the bound states it.
  */
 export function lookupPermitsCreate(lookup: Lookup<unknown>, capability: OperationCapability, attemptEndedAt: Date, now: Date = new Date()): boolean {
-  if (!lookup || lookup.status !== 'proven_absent') return false;
-  if (Object.keys(lookup).some((k) => k !== 'status' && k !== 'listedFrom')) return false;
+  // Exactly two own data properties on a plain object: nothing hidden, inherited or computed.
+  if (!lookup || typeof lookup !== 'object') return false;
+  const proto = Object.getPrototypeOf(lookup);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const keys = Reflect.ownKeys(lookup);
+  if (keys.length !== 2 || !keys.includes('status') || !keys.includes('listedFrom')) return false;
+  if (ownValue(lookup, 'status') !== 'proven_absent') return false;
   const bound = capability.visibilityBoundSeconds;
   if (bound === null || typeof bound !== 'number' || !Number.isFinite(bound) || bound < 0) return false;
-  const listed = timeOf(lookup.listedFrom);
+  const listed = timeOf(ownValue(lookup, 'listedFrom'));
   const ended = timeOf(attemptEndedAt);
   const current = timeOf(now);
   if (listed === null || ended === null || current === null || listed > current) return false;
