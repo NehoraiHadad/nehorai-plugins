@@ -40,13 +40,15 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "pnpm build"
+    "prepublishOnly": "pnpm build",
+    "test": "vitest run"
   },
   "devDependencies": {
     "@nehorai/payments": "workspace:*",
     "typescript": "^5.7.3",
     "tsup": "^8.0.0",
-    "@types/node": "^22.13.4"
+    "@types/node": "^22.13.4",
+    "vitest": "^3.0.5"
   },
   "license": "MIT",
   "author": "Nehorai Hadad",

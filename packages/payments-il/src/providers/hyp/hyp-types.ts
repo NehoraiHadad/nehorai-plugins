@@ -26,7 +26,10 @@ export interface HypConfig {
   user: string;
   /** API password */
   password: string;
-  /** Webhook secret for callback validation */
+  /**
+   * @deprecated Has no effect: Hyp callbacks are never accepted as verified
+   * (see HypProvider.validateWebhookSignature). Kept so existing configs compile.
+   */
   webhookSecret?: string;
   /** Environment shortcut - auto-selects the correct baseUrl */
   environment?: 'sandbox' | 'production';

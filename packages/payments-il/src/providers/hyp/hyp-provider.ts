@@ -463,9 +463,17 @@ export class HypProvider implements IPaymentProvider {
     }
   }
 
+  /**
+   * Always false: Hyp/CreditGuard callbacks cannot be verified offline by this package.
+   *
+   * The previous body returned `!!webhookSecret`, so any payload with any signature was accepted
+   * once a secret was configured. No consumer calls this (Podcasto constructs HypProvider but has
+   * no Hyp webhook route). A real check needs Hyp's server-side verification, which is not
+   * implemented; until it is, every callback is rejected and must be confirmed by querying the
+   * transaction instead.
+   */
   validateWebhookSignature(_payload: string, _signature: string): boolean {
-    if (!this.config.webhookSecret) return false;
-    return !!this.config.webhookSecret;
+    return false;
   }
 
   async getPaymentIntentStatus(
