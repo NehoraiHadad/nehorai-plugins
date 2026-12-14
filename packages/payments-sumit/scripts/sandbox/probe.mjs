@@ -17,9 +17,20 @@
 //                          records the return like `tokenize`.
 //   raw <path> <json>      one call to a read endpoint listed in READ_PATHS (Credentials added),
 //                          printed redacted. Any other path is refused: nothing here moves money.
-// Money calls are deliberately not commands: they go through the client with explicit flags
-// once the tokenize facts are recorded.
+//   charge <identifier> <MM/YYYY|none>
+//                          ONE payments/charge of exactly 1 ILS on the test organization, with
+//                          the token a hosted page returned for <identifier> (saved by the
+//                          listener, see SUMIT_PROBE_SECRETS_DIR), with that expiry or none.
+//                          Then reads the payment (payments/get) and the customer's payment
+//                          methods (paymentmethods/getforcustomer). Nothing else moves money.
+//
+// SUMIT_PROBE_SECRETS_DIR: a directory outside every repository where the listener saves a
+// returned token (<identifier>.token, mode 600) for `charge`. The token is never printed; only
+// its length and character set are. Unset: the token is not kept.
 import { createServer } from 'node:http';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { SumitTokenPayments } from '../../dist/index.js';
 
 const BASE = 'https://api.sumit.co.il';
@@ -30,13 +41,40 @@ if (!Number.isSafeInteger(companyId) || companyId <= 0 || !apiKey) {
   process.exit(2);
 }
 
+const REPO_ROOT = resolve(fileURLToPath(new URL('../../../..', import.meta.url)));
+const SECRETS_DIR = process.env.SUMIT_PROBE_SECRETS_DIR;
+if (SECRETS_DIR && (!isAbsolute(SECRETS_DIR) || !relative(REPO_ROOT, resolve(SECRETS_DIR)).startsWith('..'))) {
+  console.error('SUMIT_PROBE_SECRETS_DIR must be an absolute path outside this repository.');
+  process.exit(2);
+}
+const tokenFile = (identifier) => {
+  if (!/^probe-m\d-\d+$/.test(identifier)) throw new Error('not a probe identifier');
+  return join(SECRETS_DIR, `${identifier}.token`);
+};
+
+/** What a token looks like, without the token. */
+function tokenFormat(t) {
+  const charset = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t)
+    ? 'uuid'
+    : /^\d+$/.test(t)
+      ? 'digits'
+      : /^[0-9a-f]+$/i.test(t)
+        ? 'hex'
+        : /^[A-Za-z0-9]+$/.test(t)
+          ? 'alphanumeric'
+          : 'other';
+  return { length: t.length, charset };
+}
+
+/** Tokens read in this run: hidden wherever they appear in output. */
+const knownTokens = [];
+
 /** Replace the API key anywhere it appears, and any value of a key that names a secret. */
 function redact(value) {
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-  return text
-    .split(apiKey)
-    .join('<API_KEY>')
-    .replace(/("(?:APIKey|CreditCard_Token|Token|CreditCard_CVV)"\s*:\s*)"[^"]*"/gi, '$1"<redacted>"');
+  let out = text.split(apiKey).join('<API_KEY>');
+  for (const t of knownTokens) out = out.split(t).join('<TOKEN>');
+  return out.replace(/("(?:APIKey|CreditCard_Token|Token|CreditCard_CVV|CreditCard_Number|CreditCard_Track2)"\s*:\s*)"[^"]*"/gi, '$1"<redacted>"');
 }
 
 /** fetch that records each exchange (status, headers that matter, body) for the report. */
@@ -101,12 +139,20 @@ function awaitReturn(port, identifier, hostedUrl) {
       return;
     }
     const params = Object.fromEntries(url.searchParams);
+    const token = url.searchParams.get('token');
+    if (token) knownTokens.push(token);
+    let tokenSaved = false;
+    if (token && SECRETS_DIR) {
+      writeFileSync(tokenFile(identifier), token, { mode: 0o600 });
+      tokenSaved = true;
+    }
     console.log(
       redact({
         at: new Date().toISOString(),
         method: req.method,
         paramNames: [...url.searchParams.keys()],
         params,
+        ...(token ? { tokenFormat: tokenFormat(token), tokenSaved } : {}),
       })
     );
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end('Recorded. You can close this tab.');
@@ -153,10 +199,48 @@ async function post(path, fields) {
   return parsed;
 }
 
+/**
+ * ONE payments/charge of 1 ILS with a saved token (the test organization's test terminal), then
+ * the reads that show what it created. The body is the client's shape (purchaseBody in
+ * src/token/token-payments.ts), with the expiry optional so the probe can ask whether SUMIT
+ * needs it.
+ */
+async function charge(identifier, expiry) {
+  if (!SECRETS_DIR) {
+    console.error('Set SUMIT_PROBE_SECRETS_DIR (see the header).');
+    process.exit(2);
+  }
+  const m = /^(\d{2})\/(\d{4})$/.exec(expiry ?? '');
+  if (expiry !== 'none' && !m) {
+    console.error('Expiry is MM/YYYY or none.');
+    process.exit(2);
+  }
+  const token = readFileSync(tokenFile(identifier), 'utf8');
+  if (token.length < 4) throw new Error('the saved token is too short to be one');
+  knownTokens.push(token);
+  const reference = `probe-charge-${Date.now()}`;
+  console.log(redact({ reference, identifier, expiry, amount: '1 ILS', tokenFormat: tokenFormat(token) }));
+  const data = await post('/billing/payments/charge/', {
+    Customer: { ExternalIdentifier: `probe-${identifier}`, SearchMode: 2, Name: 'Probe customer' },
+    PaymentMethod: {
+      Type: 1,
+      CreditCard_Token: token,
+      ...(m ? { CreditCard_ExpirationMonth: Number(m[1]), CreditCard_ExpirationYear: Number(m[2]) } : {}),
+    },
+    Items: [{ Item: { Name: 'Sandbox probe' }, Quantity: 1, UnitPrice: 1, Currency: 'ILS', Description: reference }],
+    VATIncluded: true,
+  });
+  const paymentId = data?.Data?.Payment?.ID;
+  const customerId = data?.Data?.CustomerID ?? data?.Data?.Payment?.CustomerID;
+  if (paymentId) await post('/billing/payments/get/', { PaymentID: paymentId });
+  if (customerId) await post('/billing/paymentmethods/getforcustomer/', { Customer: { ID: customerId }, IncludeInactive: true });
+}
+
 const [command, ...args] = process.argv.slice(2);
 if (command === 'tokenize') await tokenize(Number(args[0] ?? 8787));
 else if (command === 'redirect') await redirect(Number(args[0]), Number(args[1] ?? 8789));
 else if (command === 'raw') await raw(args[0], args[1]);
+else if (command === 'charge') await charge(args[0], args[1]);
 else {
   console.error('Usage: probe.mjs tokenize [port] | redirect <0|2> [port] | raw </path/> [json]');
   process.exit(2);
