@@ -8,6 +8,7 @@
 
 import { createHmac, createHash, timingSafeEqual } from 'crypto'
 import type { PaymentProvider } from '../types/index.js'
+import { sharedState } from '../shared-state.js'
 
 // ============================================================================
 // Types
@@ -149,8 +150,6 @@ export function verifyHmacSha256Signature(
 // Verifier Registry
 // ============================================================================
 
-const verifierRegistry = new Map<string, SignatureVerifier>()
-
 /**
  * Register a custom signature verifier for a provider
  */
@@ -158,14 +157,14 @@ export function registerSignatureVerifier(
   provider: PaymentProvider,
   verifier: SignatureVerifier
 ): void {
-  verifierRegistry.set(provider, verifier)
+  sharedState().verifiers.set(provider, verifier)
 }
 
 /**
  * Get the registered verifier for a provider
  */
 export function getSignatureVerifier(provider: PaymentProvider): SignatureVerifier | undefined {
-  return verifierRegistry.get(provider)
+  return sharedState().verifiers.get(provider)
 }
 
 // ============================================================================
@@ -185,7 +184,7 @@ export function verifyWebhookSignature(
     return { valid: false, error: 'Missing signature or secret' }
   }
 
-  const verifier = verifierRegistry.get(provider)
+  const verifier = sharedState().verifiers.get(provider)
   if (verifier) {
     return verifier(payload, signature, secret, tolerance)
   }

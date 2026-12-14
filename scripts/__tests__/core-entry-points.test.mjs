@@ -45,3 +45,25 @@ test('ESM: /factory sees the services singleton created through the root', async
 test('CJS: /factory sees the services singleton created through the root', () => {
   servicesAreShared(cjs('index.cjs'), cjs('factory.cjs'));
 });
+
+// An app can load both builds: its own code imports the ESM build while a CommonJS dependency
+// (or a tool) requires the CJS build. Each build is a separate module instance, so state kept in
+// module scope would split in two (Node's "dual package hazard"). The state must be shared.
+test('ESM and CJS: a verifier registered through ESM is seen through CJS, and back', async () => {
+  const e = await esm('index.js');
+  const c = cjs('index.cjs');
+  e.registerSignatureVerifier('paypal', () => ({ valid: true }));
+  assert.equal(c.getSignatureVerifier('paypal')?.('', '', '', 0).valid, true, 'CJS does not see an ESM registration');
+  c.registerSignatureVerifier('stripe', () => ({ valid: true }));
+  assert.equal(e.getSignatureVerifier('stripe')?.('', '', '', 0).valid, true, 'ESM does not see a CJS registration');
+});
+
+test('ESM and CJS: one services singleton', async () => {
+  const e = await esm('index.js');
+  const c = cjs('factory.cjs');
+  e.resetPaymentServices();
+  const created = e.getPaymentServices({ providers: new Map([['sumit', { provider: 'sumit' }]]) });
+  assert.equal(c.getPaymentServices(), created, 'CJS does not see the services singleton created through ESM');
+  c.resetPaymentServices();
+  assert.throws(() => e.getPaymentServices(), /not initialized/, 'a CJS reset is not seen through ESM');
+});

@@ -20,6 +20,7 @@ import {
   createPartialConfig,
 } from '../config/payment-config.js'
 import { getCircuitBreaker, type CircuitBreaker } from './circuit-breaker.js'
+import { sharedState } from '../shared-state.js'
 
 // ============================================================================
 // Routing Rules Types
@@ -438,16 +439,13 @@ export class RoutingEngine implements IRoutingEngine {
 // Singleton Pattern (Backward Compatible)
 // ============================================================================
 
-let routingEngineInstance: RoutingEngine | null = null
-
 /**
  * Get or create singleton RoutingEngine instance
  */
 export function getRoutingEngine(): RoutingEngine {
-  if (!routingEngineInstance) {
-    routingEngineInstance = new RoutingEngine()
-  }
-  return routingEngineInstance
+  const state = sharedState()
+  state.routingEngine ??= new RoutingEngine()
+  return state.routingEngine
 }
 
 /**
@@ -461,5 +459,5 @@ export function createRoutingEngine(deps: RoutingEngineDeps = {}): RoutingEngine
  * Reset the singleton instance (useful for testing)
  */
 export function resetRoutingEngine(): void {
-  routingEngineInstance = null
+  sharedState().routingEngine = null
 }

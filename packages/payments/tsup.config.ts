@@ -15,8 +15,8 @@ export default defineConfig({
   dts: true,
   sourcemap: true,
   clean: true,
-  // Shared modules go into shared chunks, so every entry (root, /utils, /factory, ...) uses one
-  // instance of module state: the verifier registry and the services singleton. With
-  // splitting off, each entry bundled its own copy. tsup applies splitting to cjs as well.
+  // Shared modules go into shared chunks, so the entries (root, /utils, /factory, ...) of one
+  // format share one copy of the code and class identity. Process-wide state lives in
+  // src/shared-state.ts, which the ESM and CJS builds also share. tsup splits cjs too.
   splitting: true,
 });
