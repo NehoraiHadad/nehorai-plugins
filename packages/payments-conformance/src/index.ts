@@ -105,6 +105,47 @@ export const TRANSPORT_FAULTS: readonly Fault[] = Object.freeze([
   },
   { name: 'a connect that timed out', reply: { throws: socketError('ETIMEDOUT', 'connect') }, mutation: 'unknown_outcome', read: 'unavailable' },
   {
+    // An attempt list with a hole proves nothing about the missing attempt.
+    name: 'an attempt list with a hole',
+    reply: {
+      throws: () =>
+        Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new AggregateError([]), { errors: new Array(1) }) }),
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    name: 'a hole among refused connects',
+    reply: {
+      throws: () => {
+        const errors = [Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' })];
+        errors.length = 2;
+        return Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new AggregateError([]), { errors }) });
+      },
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    // Only fetch's own TypeError is a silent wrapper; a timeout around a refused connect may
+    // have followed a sent request on another attempt.
+    name: 'a timeout whose cause is a refused connect',
+    reply: {
+      throws: () =>
+        Object.assign(new DOMException('The operation was aborted due to timeout', 'TimeoutError'), {
+          cause: Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' }),
+        }),
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    name: 'a custom error whose cause is a refused connect',
+    reply: { throws: () => new Error('wrapped', { cause: Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' }) }) },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
     name: 'a read error that also lists refused connects',
     reply: {
       throws: () =>

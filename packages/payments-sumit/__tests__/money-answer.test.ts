@@ -5,6 +5,8 @@ import type { AddressInfo } from 'node:net';
 import { describe, it, expect } from 'vitest';
 import { SumitTokenPayments, type ChargeWithTokenParams } from '../src/index.js';
 import { hasDuplicateKeys } from '../src/token/transport.js';
+import { isExactNumber, parseStrict } from '../src/token/json.js';
+import { SUMIT_TOKEN_ENDPOINTS } from '../src/index.js';
 import {
   PURCHASE_AMOUNT,
   chargeData,
@@ -218,5 +220,257 @@ describe('the request is sent once, by the real fetch', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+// Review round 9: every field of the answer has a role (src/token/answer.ts). Each case below
+// once produced ok or rejected.
+const decline = (change: Record<string, unknown> = {}, data: Record<string, unknown> = {}) => ({ ...declinedChargeData(), ...data, Payment: { ...declinedPayment, ...change } });
+const declineSub = (change: Record<string, unknown> = {}, data: Record<string, unknown> = {}) => ({ ...declinedRecurringData([]), ...data, Payment: { ...declinedPayment, ...change } });
+const okCharge = (change: Record<string, unknown> = {}, data: Record<string, unknown> = {}) => ({ ...chargeData({ ...validPayment, ...change }), ...data });
+const okSub = (change: Record<string, unknown> = {}, data: Record<string, unknown> = {}) => ({ ...recurringChargeData({ ...validRecurringPayment, ...change }, [500000001]), ...data });
+
+describe('a field the endpoint does not return makes the answer unclear (additionalProperties: false)', () => {
+  it('a charge answer that names standing orders is unclear, valid or declined', async () => {
+    expect(kind(await charge(okCharge({}, { RecurringCustomerItemIDs: [7] })))).toBe('unknown_outcome');
+    expect(kind(await charge(decline({}, { RecurringCustomerItemIDs: [7] })))).toBe('unknown_outcome');
+    expect(kind(await charge(decline({}, { RecurringCustomerItemIDs: [] })))).toBe('unknown_outcome');
+  });
+
+  it('a standing-order answer that names a document number is unclear, valid or declined', async () => {
+    expect(kind(await subscribe(okSub({}, { DocumentNumber: 9 })))).toBe('unknown_outcome');
+    expect(kind(await subscribe(declineSub({}, { DocumentNumber: 9 })))).toBe('unknown_outcome');
+  });
+
+  it.each([
+    ['Data', (d: Record<string, unknown>) => ({ ...d, Extra: 1 })],
+    ['Payment', (d: Record<string, unknown>) => ({ ...d, Payment: { ...(d.Payment as object), Extra: 1 } })],
+    ['PaymentMethod', (d: Record<string, unknown>) => ({ ...d, Payment: { ...(d.Payment as object), PaymentMethod: { ...validPayment.PaymentMethod, Extra: 1 } } })],
+  ])('an unknown field in %s is unclear, valid or declined, on both calls', async (_w, add) => {
+    expect(kind(await charge(add(okCharge())))).toBe('unknown_outcome');
+    expect(kind(await charge(add(decline())))).toBe('unknown_outcome');
+    expect(kind(await subscribe(add(okSub())))).toBe('unknown_outcome');
+    expect(kind(await subscribe(add(declineSub())))).toBe('unknown_outcome');
+  });
+});
+
+describe('a valid payment must show a card payment of one customer', () => {
+  it('a payment with no customer and no payment method is unclear', async () => {
+    const minimal = { Payment: { ID: 1, ValidPayment: true, Amount: 49.9, Currency: 0 } };
+    expect(kind(await charge(minimal))).toBe('unknown_outcome');
+    expect(kind(await subscribe({ ...minimal, RecurringCustomerItemIDs: [58] }))).toBe('unknown_outcome');
+  });
+
+  it('a payment method without Type is unclear; with the card Type it is ok', async () => {
+    const { Type: _t, ...noType } = validPayment.PaymentMethod;
+    expect(kind(await charge(okCharge({ PaymentMethod: noType })))).toBe('unknown_outcome');
+    expect(kind(await subscribe(okSub({ PaymentMethod: noType })))).toBe('unknown_outcome');
+    expect(kind(await charge(okCharge()))).toBe('ok');
+    expect(kind(await subscribe(okSub()))).toBe('ok');
+  });
+
+  it('a valid payment whose only customer id is on the payment method is ok', async () => {
+    const r = await charge({ Payment: { ...validPayment, CustomerID: null }, DocumentID: 600000001 });
+    expect(r).toMatchObject({ ok: true, value: { customerId: '800000001' } });
+  });
+
+  it.each([
+    ['direct-debit details', { DirectDebit_Bank: 12, DirectDebit_Account: 33 }],
+    ['the direct-debit type', { Type: 2 }],
+    ['a card number', { CreditCard_Number: '4580000000000000' }],
+    ['a CVV', { CreditCard_CVV: '123' }],
+    ['another holder id', { CreditCard_CitizenID: '000000018' }],
+  ])('a payment method with %s is unclear, valid or declined, on both calls', async (_c, change) => {
+    const pm = { ...validPayment.PaymentMethod, ...change };
+    expect(kind(await charge(okCharge({ PaymentMethod: pm })))).toBe('unknown_outcome');
+    expect(kind(await charge(decline({ PaymentMethod: pm })))).toBe('unknown_outcome');
+    expect(kind(await subscribe(okSub({ PaymentMethod: pm })))).toBe('unknown_outcome');
+    expect(kind(await subscribe(declineSub({ PaymentMethod: pm })))).toBe('unknown_outcome');
+  });
+
+  it('the holder id sent may come back', async () => {
+    const r = await client(answering(json(envelope(okCharge({ PaymentMethod: { ...validPayment.PaymentMethod, CreditCard_CitizenID: '000000018' } })))).fetch)
+      .chargeWithToken({ ...purchase, card: { ...purchase.card, citizenId: '000000018' } });
+    expect(kind(r)).toBe('ok');
+  });
+
+  it.each([
+    ['another token', { CreditCard_Token: 'OTHER' }],
+    ['another expiry year', { CreditCard_ExpirationYear: 2027 }],
+    ['another expiry month', { CreditCard_ExpirationMonth: 8 }],
+  ])('a standing order whose payment names %s is unclear, valid or declined', async (_c, change) => {
+    const pm = { ...validPayment.PaymentMethod, ...change };
+    expect(kind(await subscribe(okSub({ PaymentMethod: pm })))).toBe('unknown_outcome');
+    expect(kind(await subscribe(declineSub({ PaymentMethod: pm })))).toBe('unknown_outcome');
+  });
+});
+
+describe('a clean decline approved and split nothing', () => {
+  it('a decline with an authorization number is unclear, on both calls', async () => {
+    expect(kind(await charge(decline({ AuthNumber: '0123456' })))).toBe('unknown_outcome');
+    expect(kind(await subscribe(declineSub({ AuthNumber: '0123456' })))).toBe('unknown_outcome');
+    expect(kind(await charge(decline()))).toBe('rejected');
+    expect(kind(await subscribe(declineSub()))).toBe('rejected');
+  });
+
+  it('a decline of the right amount in another currency is unclear', async () => {
+    expect(kind(await charge(decline({ Currency: 1 })))).toBe('unknown_outcome');
+    expect(kind(await subscribe(declineSub({ Currency: 1 })))).toBe('unknown_outcome');
+  });
+
+  it.each([
+    ['split in two', { FirstPaymentAmount: 20, NonFirstPaymentAmount: 29.9 }],
+    ['a later instalment only', { NonFirstPaymentAmount: 29.9 }],
+    ['a first instalment smaller than the amount', { FirstPaymentAmount: 20 }],
+    ['an unreadable first instalment', { FirstPaymentAmount: 'x' }],
+  ])('instalments (%s) are unclear, valid or declined, on both calls', async (_c, change) => {
+    expect(kind(await charge(okCharge(change)))).toBe('unknown_outcome');
+    expect(kind(await charge(decline(change)))).toBe('unknown_outcome');
+    expect(kind(await subscribe(okSub(change)))).toBe('unknown_outcome');
+    expect(kind(await subscribe(declineSub(change)))).toBe('unknown_outcome');
+  });
+
+  it('a first instalment equal to the whole amount is a single payment', async () => {
+    expect(kind(await charge(okCharge({ FirstPaymentAmount: 49.9 })))).toBe('ok');
+  });
+
+  it('a standing-order decline that names a standing order on its payment is unclear', async () => {
+    expect(kind(await subscribe(declineSub({ RecurringCustomerItemIDs: [7] })))).toBe('unknown_outcome');
+    expect(kind(await subscribe({ ...declinedRecurringData([7]), DocumentID: null }))).toBe('unknown_outcome');
+  });
+});
+
+describe('the answer is checked against what was sent, not the defaults', () => {
+  it.each([
+    ['USD', 1, 1250, 12.5],
+    ['EUR', 2, 99999, 999.99],
+  ] as const)('a %s purchase sends its own amount and currency, and is ok only on its own answer', async (currency, code, minor, major) => {
+    const sent: { body: Record<string, unknown> }[] = [];
+    const answer = okCharge({ Amount: major, Currency: code });
+    const f = (async (_u: string, init: RequestInit) => {
+      sent.push({ body: JSON.parse(await new Response(init.body).text()) });
+      return new Response(json(envelope(answer)));
+    }) as unknown as typeof fetch;
+    const r = await client(f).chargeWithToken({ ...purchase, amount: { amountMinor: minor, currency } });
+    expect(kind(r)).toBe('ok');
+    expect(sent[0].body.Items).toMatchObject([{ UnitPrice: major, Currency: currency }]);
+    expect(kind(await charge(answer))).toBe('unknown_outcome');
+  });
+
+  it('the purchase is read once: a getter that changes cannot send what was not checked', async () => {
+    const sent: { body: Record<string, unknown> }[] = [];
+    const f = (async (_u: string, init: RequestInit) => {
+      sent.push({ body: JSON.parse(await new Response(init.body).text()) });
+      return new Response(json(envelope(okCharge())));
+    }) as unknown as typeof fetch;
+    let reads = 0;
+    const p = { ...purchase, get amount() { return ++reads === 1 ? PURCHASE_AMOUNT : { amountMinor: 10 ** 12, currency: 'ILS' as const }; } };
+    const r = await client(f).chargeWithToken(p);
+    expect(reads).toBe(1);
+    expect(kind(r)).toBe('ok');
+    expect(sent[0].body.Items).toMatchObject([{ UnitPrice: 49.9, Currency: 'ILS' }]);
+  });
+
+  it('a change to the caller\'s card while the call is pending changes neither the request nor the judgement', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((res) => (release = res));
+    const sent: { body: Record<string, unknown> }[] = [];
+    const f = (async (_u: string, init: RequestInit) => {
+      sent.push({ body: JSON.parse(await new Response(init.body).text()) });
+      await gate;
+      return new Response(json(envelope(okCharge({ PaymentMethod: { ...validPayment.PaymentMethod, CreditCard_Token: 'tok-1', CreditCard_ExpirationYear: 2029 } }))));
+    }) as unknown as typeof fetch;
+    const card = { ...purchase.card };
+    const pending = client(f).chargeWithToken({ ...purchase, card });
+    card.token = 'CHANGED';
+    card.expirationYear = 2031;
+    release();
+    expect(kind(await pending)).toBe('ok');
+    expect(sent[0].body.PaymentMethod).toMatchObject({ CreditCard_Token: 'tok-1', CreditCard_ExpirationYear: 2029 });
+  });
+});
+
+describe('round 9 transport cases', () => {
+  it('a body that names a key twice is unclear even when every other field is a clean success', async () => {
+    const text = json(envelope(okCharge())).replace('"ValidPayment":true', '"ValidPayment":true,"ValidPayment":true');
+    expect(kind(await client(answering(text).fetch).chargeWithToken(purchase))).toBe('unknown_outcome');
+  });
+
+  it('an unreadable DocumentDownloadURL on a valid payment is unclear', async () => {
+    expect(kind(await charge(okCharge({}, { DocumentDownloadURL: 42 })))).toBe('unknown_outcome');
+  });
+
+  it('the evidence names every id of the answer, keyed by where it was read', async () => {
+    const r = await charge(okCharge({ AuthNumber: null }, { Extra: 1 }));
+    expect(r).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    if (r.ok) return;
+    expect(r.error.evidence).toEqual({
+      'Data.CustomerID': '800000001',
+      'Data.DocumentID': '600000001',
+      'Data.DocumentNumber': '40001',
+      'Payment.ID': '900000001',
+      'Payment.CustomerID': '800000001',
+      'Payment.PaymentMethod.CustomerID': '800000001',
+    });
+  });
+});
+
+describe('the body is read strictly (src/token/json.ts)', () => {
+  it.each([
+    ['49.9', true], ['49.90', true], ['4.99e1', true], ['0', true], ['-0', true], ['1e2', true], ['900000001', true],
+    ['9007199254740993', false], ['1.00000000000000001', false], ['1e-999', false], ['1e400', false], ['900000001.00000001', false],
+  ])('%s is exact: %s', (literal, exact) => {
+    expect(isExactNumber(literal)).toBe(exact);
+  });
+
+  it('keeps every occurrence of a key named twice, and says so', () => {
+    const p = parseStrict('{"a":{"ID":71},"a":{"ID":72},"b":[1,{"c":2}]}');
+    expect(p.duplicateKey).toBe(true);
+    expect(p.lossyNumber).toBe(false);
+    expect(p.value).toEqual(JSON.parse('{"a":{"ID":71},"a":{"ID":72},"b":[1,{"c":2}]}'));
+  });
+
+  it.each([
+    ['a payment id that is not the integer it rounds to', (t: string) => t.replace('"ID":900000001', '"ID":900000001.00000001')],
+    ['a Status that underflows to 0', (t: string) => t.replace('"Status":0', '"Status":1e-999')],
+    ['an amount with a digit past double precision', (t: string) => t.replace('"Amount":49.9', '"Amount":49.900000000000000001')],
+  ])('%s makes a success unclear', async (_c, edit) => {
+    const text = edit(json(envelope(okCharge())));
+    expect(text).not.toBe(json(envelope(okCharge())));
+    expect(kind(await client(answering(text).fetch).chargeWithToken(purchase))).toBe('unknown_outcome');
+  });
+
+  it('a body that names Payment twice keeps both payments as evidence', async () => {
+    const one = json(okCharge({ ID: 71 }).Payment);
+    const two = json(okCharge({ ID: 72 }).Payment);
+    const text = json(envelope(okCharge())).replace(/"Payment":\{.*?"RecurringCustomerItemIDs":null\}/, `"Payment":${one},"Payment":${two}`);
+    const r = await client(answering(text).fetch).chargeWithToken(purchase);
+    expect(r).toMatchObject({ ok: false, error: { kind: 'unknown_outcome', evidence: { 'Payment.ID': '71,72' } } });
+  });
+
+  it.each([401, 403])('HTTP %i naming a payment is unclear, with the evidence; naming none it is unauthorized', async (status) => {
+    const named = await client(answering(json(envelope(okCharge())), status).fetch).chargeWithToken(purchase);
+    expect(named).toMatchObject({ ok: false, error: { kind: 'unknown_outcome', httpStatus: status, evidence: { 'Payment.ID': '900000001', 'Data.DocumentID': '600000001' } } });
+    const bare = await client(answering('Unauthorized', status).fetch).chargeWithToken(purchase);
+    expect(bare).toMatchObject({ ok: false, error: { kind: 'unauthorized' } });
+    expect(await client(answering(json(envelope(okCharge())), status).fetch).findPaymentByReference('sc:x', { from: new Date(0), to: new Date(1) })).toMatchObject({ ok: false, error: { kind: 'unauthorized' } });
+  });
+});
+
+describe('the call itself', () => {
+  it('a request that never answers is given up at timeoutMs, as unclear', async () => {
+    const f = ((_u: string, init: RequestInit) =>
+      new Promise((_res, rej) => init.signal!.addEventListener('abort', () => rej(init.signal!.reason)))) as unknown as typeof fetch;
+    const started = Date.now();
+    const r = await new SumitTokenPayments({ companyId: 1, apiKey: 'k', fetch: f, timeoutMs: 30 }).chargeWithToken(purchase);
+    expect(kind(r)).toBe('unknown_outcome');
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('the endpoints cannot be changed at run time', () => {
+    expect(Object.isFrozen(SUMIT_TOKEN_ENDPOINTS)).toBe(true);
+    expect(() => {
+      (SUMIT_TOKEN_ENDPOINTS as { CHARGE: string }).CHARGE = SUMIT_TOKEN_ENDPOINTS.RECURRING_CHARGE;
+    }).toThrow(TypeError);
   });
 });

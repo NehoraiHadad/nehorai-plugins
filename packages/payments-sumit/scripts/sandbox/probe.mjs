@@ -15,7 +15,8 @@
 //   redirect <mode> [port] beginredirect in any ExternalTokenizeMode (0 TokenizeOnly,
 //                          2 ValidateCard; 4 Charge and 5 Authorize are refused here), then
 //                          records the return like `tokenize`.
-//   raw <path> <json>      one call to any read endpoint (Credentials added), printed redacted.
+//   raw <path> <json>      one call to a read endpoint listed in READ_PATHS (Credentials added),
+//                          printed redacted. Any other path is refused: nothing here moves money.
 // Money calls are deliberately not commands: they go through the client with explicit flags
 // once the tokenize facts are recorded.
 import { createServer } from 'node:http';
@@ -83,7 +84,7 @@ async function redirect(mode, port) {
   }
   const identifier = `probe-m${mode}-${Date.now()}`;
   const returnUrl = `http://localhost:${port}/return`;
-  const data = await raw('/creditguy/gateway/beginredirect/', JSON.stringify({ Mode: mode, Identifier: identifier, RedirectURL: returnUrl, Currency: 0 }));
+  const data = await post('/creditguy/gateway/beginredirect/', { Mode: mode, Identifier: identifier, RedirectURL: returnUrl, Currency: 0 });
   const url = data?.Data?.RedirectURL;
   if (typeof url !== 'string') process.exit(1);
   awaitReturn(port, identifier, url);
@@ -114,12 +115,31 @@ function awaitReturn(port, identifier, hostedUrl) {
   server.listen(port, '127.0.0.1');
 }
 
-async function raw(path, json) {
-  const body = { Credentials: { CompanyID: companyId, APIKey: apiKey }, ...JSON.parse(json ?? '{}') };
+/** Read endpoints only (swagger, June 2026): none of them changes anything at SUMIT. */
+const READ_PATHS = new Set([
+  '/billing/payments/list/',
+  '/billing/payments/get/',
+  '/billing/recurring/listforcustomer/',
+  '/billing/paymentmethods/getforcustomer/',
+  '/accounting/documents/list/',
+]);
+
+function raw(path, json) {
+  if (!READ_PATHS.has(path)) {
+    console.error(`raw is for read endpoints only: ${[...READ_PATHS].join(', ')}`);
+    process.exit(2);
+  }
+  return post(path, JSON.parse(json ?? '{}'));
+}
+
+/** One POST, sent once: the body is a one-shot stream, so fetch cannot send it again (see transport.ts). */
+async function post(path, fields) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ Credentials: { CompanyID: companyId, APIKey: apiKey }, ...fields }));
   const res = await fetch(`${BASE}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    body: new ReadableStream({ start: (c) => (c.enqueue(bytes), c.close()) }),
+    duplex: 'half',
     redirect: 'manual',
   });
   const text = await res.text();
@@ -136,7 +156,7 @@ async function raw(path, json) {
 const [command, ...args] = process.argv.slice(2);
 if (command === 'tokenize') await tokenize(Number(args[0] ?? 8787));
 else if (command === 'redirect') await redirect(Number(args[0]), Number(args[1] ?? 8789));
-else if (command === 'raw' && args[0]?.startsWith('/')) await raw(args[0], args[1]);
+else if (command === 'raw') await raw(args[0], args[1]);
 else {
   console.error('Usage: probe.mjs tokenize [port] | redirect <0|2> [port] | raw </path/> [json]');
   process.exit(2);

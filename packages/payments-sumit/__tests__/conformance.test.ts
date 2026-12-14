@@ -6,6 +6,8 @@ import {
   businessError,
   chargeData,
   envelope,
+  recurringChargeData,
+  validRecurringPayment,
   paymentsListData,
   recurringItem,
   recurringListData,
@@ -28,26 +30,21 @@ const window = { from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-0
  * SUMIT documents no status code that guarantees nothing was applied.
  */
 /**
- * Data that is a success for every method here (checked below): a valid payment of exactly the
- * purchase amount, one standing order, an empty complete listing. Only the envelope Status may
- * turn it into a failure.
+ * Data that is a success for one money call each (checked below): a valid payment of exactly the
+ * purchase amount, and for the standing order one created item. Each answer has only the fields
+ * its endpoint's schema has, so one body cannot be a success for both. Only the envelope
+ * (Status, HTTP status) may turn it into a failure.
  */
-const successLookingData = {
-  RedirectURL: 'https://pay.sumit.co.il/x',
-  Payment: validPayment,
-  CustomerID: 800000001,
-  RecurringCustomerItemIDs: [500000001],
-  Payments: [],
-  HasNextPage: false,
-  RecurringItems: [],
-};
+const successLooking = { 'a charge': chargeData(), 'a standing order': recurringChargeData(validRecurringPayment, [500000001]) };
+const forEachSuccess = (make: (label: string, data: unknown) => Fault[]): Fault[] =>
+  Object.entries(successLooking).flatMap(([label, data]) => make(label, data));
 
 const sumitFaults: Fault[] = [
-  { name: 'TechnicalError carrying success-looking Data', reply: reply({ ...technicalError(), Data: successLookingData }), mutation: 'unknown_outcome', read: 'unavailable' },
+  ...forEachSuccess((label, data) => [{ name: `TechnicalError carrying success-looking Data for ${label}`, reply: reply({ ...technicalError(), Data: data }), mutation: 'unknown_outcome', read: 'unavailable' }]),
   // SUMIT does not document that a BusinessError means nothing was applied: on a money call it is
   // unknown_outcome. A read changes nothing, so there it is the provider's refusal.
-  { name: 'BusinessError carrying success-looking Data', reply: reply({ ...businessError(), Data: successLookingData }), mutation: 'unknown_outcome', read: 'rejected' },
-  { name: 'unrecognized Status carrying success-looking Data', reply: reply({ Status: 'Pending', Data: successLookingData }), mutation: 'unknown_outcome', read: 'unavailable' },
+  ...forEachSuccess((label, data) => [{ name: `BusinessError carrying success-looking Data for ${label}`, reply: reply({ ...businessError(), Data: data }), mutation: 'unknown_outcome', read: 'rejected' }]),
+  ...forEachSuccess((label, data) => [{ name: `unrecognized Status carrying success-looking Data for ${label}`, reply: reply({ Status: 'Pending', Data: data }), mutation: 'unknown_outcome', read: 'unavailable' }]),
   { name: 'BusinessError', reply: reply(businessError()), mutation: 'unknown_outcome', read: 'rejected' },
   { name: 'BusinessError as a name', reply: reply({ ...businessError(), Status: 'BusinessError' }), mutation: 'unknown_outcome', read: 'rejected' },
   { name: 'BusinessError with empty Data', reply: reply({ ...businessError(), Data: {} }), mutation: 'unknown_outcome', read: 'rejected' },
@@ -58,10 +55,10 @@ const sumitFaults: Fault[] = [
   { name: 'HTTP 400', reply: reply('Bad Request', 400), mutation: 'unknown_outcome', read: 'unavailable' },
   // Only HTTP 200 is a final answer (the only response the swagger documents): a success body
   // under any other status decides nothing.
-  { name: 'HTTP 202 with a success body', reply: reply(envelope(successLookingData), 202), mutation: 'unknown_outcome', read: 'unavailable' },
-  { name: 'HTTP 206 with a success body', reply: reply(envelope(successLookingData), 206), mutation: 'unknown_outcome', read: 'unavailable' },
-  { name: 'HTTP 500 with a success body', reply: reply(envelope(successLookingData), 500), mutation: 'unknown_outcome', read: 'unavailable' },
-  { name: 'HTTP 404 with a success body', reply: reply(envelope(successLookingData), 404), mutation: 'unknown_outcome', read: 'unavailable' },
+  ...forEachSuccess((label, data) => [{ name: `HTTP 202 with a success body for ${label}`, reply: reply(envelope(data), 202), mutation: 'unknown_outcome', read: 'unavailable' }]),
+  ...forEachSuccess((label, data) => [{ name: `HTTP 206 with a success body for ${label}`, reply: reply(envelope(data), 206), mutation: 'unknown_outcome', read: 'unavailable' }]),
+  ...forEachSuccess((label, data) => [{ name: `HTTP 500 with a success body for ${label}`, reply: reply(envelope(data), 500), mutation: 'unknown_outcome', read: 'unavailable' }]),
+  ...forEachSuccess((label, data) => [{ name: `HTTP 404 with a success body for ${label}`, reply: reply(envelope(data), 404), mutation: 'unknown_outcome', read: 'unavailable' }]),
   { name: 'HTTP 404', reply: reply('Not Found', 404), mutation: 'unknown_outcome', read: 'unavailable' },
   { name: 'HTTP 429', reply: reply('Too Many Requests', 429), mutation: 'unknown_outcome', read: 'unavailable' },
 ];
@@ -227,11 +224,12 @@ runConformance(
 // The fixtures above must be successes when the envelope is fine, or a fault test could pass
 // for the wrong reason (a payment the adapter refuses anyway).
 describe('SUMIT conformance fixtures', () => {
-  it('success-looking Data is a success under Status 0, for both money calls', async () => {
-    const f = (async () => new Response(JSON.stringify(envelope(successLookingData)))) as unknown as typeof fetch;
-    expect(await client(f).chargeWithToken(purchase)).toMatchObject({ ok: true });
-    expect(await client(f).subscribeWithToken(purchase)).toMatchObject({ ok: true });
-    const g = (async () => new Response(JSON.stringify(envelope(chargeData())))) as unknown as typeof fetch;
-    expect(await client(g).chargeWithToken(purchase)).toMatchObject({ ok: true });
+  it('success-looking Data is a success under Status 0, each for its own money call', async () => {
+    const answer = (data: unknown) => (async () => new Response(JSON.stringify(envelope(data)))) as unknown as typeof fetch;
+    expect(await client(answer(successLooking['a charge'])).chargeWithToken(purchase)).toMatchObject({ ok: true });
+    expect(await client(answer(successLooking['a standing order'])).subscribeWithToken(purchase)).toMatchObject({ ok: true });
+    // Each body is a success only for its own endpoint: the other's schema does not have all its fields.
+    expect(await client(answer(successLooking['a charge'])).subscribeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    expect(await client(answer(successLooking['a standing order'])).chargeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
   });
 });

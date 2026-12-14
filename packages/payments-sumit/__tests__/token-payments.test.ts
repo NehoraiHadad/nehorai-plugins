@@ -362,7 +362,14 @@ describe('findPaymentByReference', () => {
     const { fetch, sent } = fakeFetch(
       { body: envelope(paymentsListData([], false)) },
     );
-    expect(await client(fetch).findPaymentByReference(ref, window)).toEqual({ ok: true, value: { status: 'proven_absent' } });
+    const before = Date.now();
+    const r = await client(fetch).findPaymentByReference(ref, window);
+    expect(r).toEqual({ ok: true, value: { status: 'proven_absent', listedFrom: expect.any(Date) } });
+    // listedFrom is when reading began: not before the call, and not after the reply.
+    if (r.ok && r.value.status === 'proven_absent') {
+      expect(r.value.listedFrom.getTime()).toBeGreaterThanOrEqual(before);
+      expect(r.value.listedFrom.getTime()).toBeLessThanOrEqual(Date.now());
+    }
     expect(sent[0].body).toMatchObject({ Date_From: '2026-12-14T00:00:00.000Z', Date_To: '2026-12-15T00:00:00.000Z', StartIndex: 0 });
   });
 
@@ -427,7 +434,7 @@ describe('findRecurringByReference', () => {
 
   it('by SUMIT customer id; no items is proven_absent', async () => {
     const { fetch, sent } = fakeFetch({ body: envelope(recurringListData([])) });
-    expect(await client(fetch).findRecurringByReference(ref, { id: '800000001' })).toEqual({ ok: true, value: { status: 'proven_absent' } });
+    expect(await client(fetch).findRecurringByReference(ref, { id: '800000001' })).toEqual({ ok: true, value: { status: 'proven_absent', listedFrom: expect.any(Date) } });
     expect(sent[0].body.Customer).toEqual({ ID: 800000001 });
   });
 
@@ -461,14 +468,26 @@ describe('findRecurringByReference', () => {
 
 describe('evidence', () => {
   it('decideLookup gives nothing stronger than the evidence', () => {
-    const done = { complete: true, unreadable: 0 };
-    expect(decideLookup(done, [], [])).toEqual({ status: 'proven_absent' });
+    const listedFrom = new Date('2026-12-14T00:00:00Z');
+    const done = { complete: true, unreadable: 0, listedFrom };
+    expect(decideLookup(done, [], [])).toEqual({ status: 'proven_absent', listedFrom });
     expect(decideLookup(done, ['a'], [])).toEqual({ status: 'found', value: 'a' });
     expect(decideLookup(done, ['a'], ['b'])).toMatchObject({ status: 'unknown', candidates: ['a', 'b'] });
     expect(decideLookup(done, ['a', 'b'], [])).toMatchObject({ status: 'unknown', candidates: ['a', 'b'] });
     expect(decideLookup(done, [], ['b'])).toMatchObject({ status: 'unknown', candidates: ['b'] });
-    expect(decideLookup({ complete: false, unreadable: 0 }, ['a'], [])).toMatchObject({ status: 'unknown', candidates: ['a'] });
-    expect(decideLookup({ complete: true, unreadable: 1 }, [], [])).toMatchObject({ status: 'unknown', candidates: [] });
+    expect(decideLookup({ ...done, complete: false }, ['a'], [])).toMatchObject({ status: 'unknown', candidates: ['a'] });
+    expect(decideLookup({ ...done, unreadable: 1 }, [], [])).toMatchObject({ status: 'unknown', candidates: [] });
+  });
+
+  it.each([
+    ['unreadable NaN', { unreadable: Number.NaN }],
+    ['unreadable negative', { unreadable: -1 }],
+    ['complete not a boolean', { complete: 'true' }],
+    ['no listing time', { listedFrom: undefined }],
+    ['an invalid listing time', { listedFrom: new Date(Number.NaN) }],
+  ])('decideLookup never proves absence from malformed coverage: %s', (_c, change) => {
+    const coverage = { complete: true, unreadable: 0, listedFrom: new Date(), ...change } as unknown as Parameters<typeof decideLookup>[0];
+    expect(decideLookup(coverage, [], [])).toMatchObject({ status: 'unknown', candidates: [] });
   });
 
   it('what one item shows never rules out another; only an exact echo proves', () => {
@@ -514,10 +533,10 @@ describe('rule N2 for SUMIT', () => {
   it('an empty, complete listing never permits charging again: SUMIT documents no visibility bound', async () => {
     const { fetch } = fakeFetch({ body: envelope(paymentsListData([], false)) });
     const r = await client(fetch).findPaymentByReference('sc:op-1', { from: new Date('2026-01-01'), to: new Date('2026-01-02') });
-    expect(r).toEqual({ ok: true, value: { status: 'proven_absent' } });
+    expect(r).toEqual({ ok: true, value: { status: 'proven_absent', listedFrom: expect.any(Date) } });
     if (!r.ok) return;
-    const timing = { attemptEndedAt: new Date(0), lookupStartedAt: new Date('2100-01-01') };
-    expect(lookupPermitsCreate(r.value, SUMIT_TOKEN_CAPABILITIES.chargeWithToken, timing)).toBe(false);
-    expect(lookupPermitsCreate(r.value, SUMIT_TOKEN_CAPABILITIES.subscribeWithToken, timing)).toBe(false);
+    // The attempt ended long before the listing, and still: no documented bound, no create.
+    expect(lookupPermitsCreate(r.value, SUMIT_TOKEN_CAPABILITIES.chargeWithToken, new Date(0))).toBe(false);
+    expect(lookupPermitsCreate(r.value, SUMIT_TOKEN_CAPABILITIES.subscribeWithToken, new Date(0))).toBe(false);
   });
 });

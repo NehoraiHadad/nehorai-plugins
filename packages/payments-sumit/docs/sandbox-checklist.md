@@ -29,12 +29,26 @@ and record the full return URL.
       `https://app.sumit.co.il/creditguy/external/tokenize/?companyid=<id>&apipublickey=<key>&redirectid=<uuid>`:
       SUMIT puts the organization's public API key in it, so the link is shareable with the
       buyer but names the organization. A new `redirectid` per call.
-- [x] The page (title "הצפנת כרטיס") first shows only a card-number field and a continue
-      button; further fields come after (2026-12-14).
-
-- [ ] Which query parameters carry the token, the expiration month and year, the citizen id,
-      and our `Identifier`? Exact names and formats.
-- [ ] Is `Identifier` returned exactly as sent (case, encoding)?
+- [x] The TokenizeOnly page (Mode 0, title "הצפנת כרטיס") asks for the card number only: no
+      expiry, no CVV, no holder id (2026-12-14). So a TokenizeOnly token comes with no expiry
+      from the buyer, and `chargeWithToken` requires one (open: design D18, below).
+- [x] The ValidateCard page (Mode 2, title "בדיקת כרטיס") asks for the card number, expiry
+      ("תוקף כרטיס"), CVV and holder id (2026-12-14). The swagger's other modes, 4 Charge and
+      5 Authorize, move money and are not probed.
+- [x] ValidateCard return (owner, SUMIT test card, 2026-12-14T20:25:26Z): a GET to the return
+      URL with exactly the parameters `valid` ("1"), `result` ("000"), `token`,
+      `identifier` (our `Identifier`, returned exactly), `id` (a number, 2756936689) and
+      `citizenid` (as typed). **No expiry is returned**: the expiry the buyer typed is not in
+      the return URL.
+- [ ] TokenizeOnly return: the same parameter names? (Pending: link 6780ba87 opened, not yet
+      submitted.)
+- [ ] What is the return's `id`: a payment-method id, a customer id, a validation record? Is
+      the token stored on a SUMIT customer (`paymentmethods/getforcustomer`)?
+- [ ] Does `payments/charge` accept the ValidateCard token without
+      `CreditCard_ExpirationMonth`/`Year`, or only with the expiry the buyer typed? (Needs a
+      money call on the test terminal: waits for the owner's go-ahead.)
+- [ ] Design D18 decision (owner): which hosted mode, and where the expiry for
+      `chargeWithToken` comes from, since neither page returns it.
 - [ ] Does the return carry anything that proves it came from SUMIT (a signature)? If not, the
       app treats every parameter as untrusted: it binds the token to the pending checkout by
       `Identifier`, for the user who owns that checkout, and consumes it once (D18).
@@ -63,8 +77,12 @@ each token once (D18), so reuse is never relied on.
 
 ## 4. Abandoned page
 
-- [ ] Does the hosted page's link expire? After how long, and what does the buyer see then?
-      (The swagger documents no expiry, so `beginTokenize` returns none: rule N32.)
+- [x] The hosted link expires on a timer, not on use (2026-12-14): link 31939906 (created
+      20:09:35Z, opened, never submitted) was valid at about 4 minutes and showed
+      "הקישור פג תוקף, לא ניתן להמשיך." at 20:26:26Z (about 17 minutes); link 5779bcf0 expired
+      the same way. The swagger documents no expiry, so rule N32 ("no hosted-link expiry")
+      does not hold: `beginTokenize` still returns no `expiresAt`, because the exact bound
+      is not documented (it is between 4 and 17 minutes). Open: the exact bound.
 - [ ] Is there a length limit on `RedirectURL` or `Identifier`? (None is documented.)
 - [ ] Open `beginTokenize`, then abandon the page. A day later, does SUMIT keep any record
       (customer, payment method, document)? Does anything appear in `payments/list`?
@@ -107,8 +125,20 @@ object ours, and only a field with verified meaning rules one out.
       `DocumentDownloadURL` null? (Today any document id, number or link on a decline makes it
       `unknown_outcome`: something was created.)
 - [ ] `Payment.PaymentMethod`: is `Type` 1 (CreditCard) for a token charge, as the number or the
-      name, and is its `CustomerID` the payment's customer? (Today another type or customer is
+      name, and is its `CustomerID` the payment's customer? (Today a valid payment must state
+      `Type` credit card and at least one customer id, all naming one customer; otherwise it is
       `unknown_outcome`.)
+- [ ] Does a valid charge carry `FirstPaymentAmount` / `NonFirstPaymentAmount`, and with what
+      values when no instalments were asked for? (Today a first instalment other than the whole
+      amount, or any later instalment, is `unknown_outcome`.)
+- [ ] Does a decline carry an `AuthNumber`? (Today a decline with one is `unknown_outcome`.)
+- [ ] Does a decline carry a positive `Payment.ID`, on both money calls? (Today a decline
+      without one is `unknown_outcome`.)
+- [ ] On a successful `recurring/charge`, is `Payment.RecurringCustomerItemIDs` absent, or
+      the one created id? (Today an explicit empty list there is `unknown_outcome`.)
+- [ ] Do the answers ever carry a field the swagger does not list? (Today any field outside the
+      endpoint's schema is `unknown_outcome`, since the schemas say `additionalProperties:
+      false`.)
 - [ ] Does SUMIT ever answer these calls with an HTTP status other than 200 and a body? (Today only
       200 is a final answer; any other status is `unknown_outcome` for a money call.)
 - [ ] Is the `PaymentMethod.CreditCard_Token` a charge returns the token sent, or a new one?

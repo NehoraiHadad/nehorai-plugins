@@ -33,19 +33,24 @@ export interface ListingCoverage {
   complete: boolean;
   /** Rows that could not be read: each may be ours. */
   unreadable: number;
+  /** When reading the listing began: the time `proven_absent` describes. */
+  listedFrom: Date;
 }
 
 /** The lookup result that the evidence supports, and nothing stronger. */
 export function decideLookup<T>(coverage: ListingCoverage, proven: readonly T[], possible: readonly T[]): Lookup<T> {
   const candidates = [...proven, ...possible];
   if (proven.length > 1) return { status: 'unknown', reason: `${proven.length} objects carry this reference`, candidates };
-  if (!coverage.complete) return { status: 'unknown', reason: 'the listing is incomplete', candidates };
-  if (coverage.unreadable > 0) return { status: 'unknown', reason: `${coverage.unreadable} row(s) could not be read`, candidates };
+  if (coverage.complete !== true) return { status: 'unknown', reason: 'the listing is incomplete', candidates };
+  if (coverage.unreadable !== 0) return { status: 'unknown', reason: `${String(coverage.unreadable)} row(s) could not be read`, candidates };
   if (possible.length > 0) {
     return { status: 'unknown', reason: `${possible.length} object(s) without proof either way may be ours`, candidates };
   }
   if (proven.length === 1) return { status: 'found', value: proven[0] };
-  return { status: 'proven_absent' };
+  if (!(coverage.listedFrom instanceof Date) || !Number.isFinite(coverage.listedFrom.getTime())) {
+    return { status: 'unknown', reason: 'the listing has no valid time', candidates };
+  }
+  return { status: 'proven_absent', listedFrom: new Date(coverage.listedFrom.getTime()) };
 }
 
 /** Payments: none can be proven ours or ruled out (see above), so every readable one is possible. */

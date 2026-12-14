@@ -34,7 +34,11 @@ async function failuresOf(target: ConformanceTarget): Promise<string[]> {
 /** Not sent: a DNS lookup or a connect failed, on every address tried. */
 function notSent(c: unknown): boolean {
   const { code, syscall, errors } = (c ?? {}) as { code?: string; syscall?: string; errors?: unknown[] };
-  if (syscall === undefined && Array.isArray(errors)) return errors.length > 0 && errors.every(notSent);
+  if (syscall === undefined && Array.isArray(errors)) {
+    if (errors.length === 0) return false;
+    for (let k = 0; k < errors.length; k++) if (!Object.hasOwn(errors, k) || !notSent(errors[k])) return false;
+    return true;
+  }
   if (errors !== undefined) return false;
   return (
     (syscall === 'getaddrinfo' && (code === 'ENOTFOUND' || code === 'EAI_AGAIN')) ||
@@ -47,7 +51,8 @@ async function classify(fetch: typeof globalThis.fetch, kind: 'read' | 'mutation
   try {
     res = await fetch('https://provider.test/x', { method: 'POST' });
   } catch (e) {
-    if (notSent((e as { cause?: unknown }).cause)) return providerError(kind === 'read' ? 'unavailable' : 'not_sent', 'not sent');
+    // Only fetch's own TypeError wraps a socket error silently.
+    if (e instanceof TypeError && e.constructor === TypeError && notSent((e as { cause?: unknown }).cause)) return providerError(kind === 'read' ? 'unavailable' : 'not_sent', 'not sent');
     return providerError(kind === 'read' ? 'unavailable' : 'unknown_outcome', 'lost');
   }
   if (res.status === 401 || res.status === 403) return providerError('unauthorized', 'auth');

@@ -10,7 +10,7 @@
  * - the request could not be built (our input)                        → `invalid_request`, nothing sent
  * - the connection was never made: a DNS lookup (`getaddrinfo`) or a connect (`connect`) failed
  *   with one of the codes below, both named on the same error           → `not_sent`
- * - HTTP 401 / 403                                                     → `unauthorized`
+ * - HTTP 401 / 403 whose body names no payment or document            → `unauthorized`
  * - anything else that is not a well-formed Success in an HTTP 200 (the only response the swagger
  *   documents for these operations): a timeout, a reset, a socket error in any other phase, a
  *   redirect, any other status (202, 206, 5xx, 429, 400, ...), a body that is not JSON or not an
@@ -29,11 +29,13 @@
  * bytes, so nothing about it is lost.
  *
  * A Success is final only when it is clean: HTTP 200, `Status` Success, no error message in
- * `UserErrorMessage` or `TechnicalErrorDetails`, and a body whose objects name no key twice
- * (`JSON.parse` keeps the last of two keys, which would hide one of two answers).
+ * `UserErrorMessage` or `TechnicalErrorDetails`, and a body read strictly (src/token/json.ts):
+ * no object names a key twice (`JSON.parse` keeps the last of two keys, which would hide one of
+ * two answers) and every number is exactly what its text says (`1e-999` is not 0).
  *
  * Every failure of a mutation carries, as `evidence`, the ids its body named (the caller's
- * `evidenceOf`), whatever made the answer unclear.
+ * `evidenceOf`, over every occurrence of every key), whatever made the answer unclear, a 401 or
+ * 403 included.
  *
  * Reads: every failure but 401/403 and BusinessError is `unavailable`, never `not_sent` or
  * `unknown_outcome`, since a read changes nothing.
@@ -45,6 +47,7 @@ import {
   type ProviderResult,
   type ReadErrorKind,
 } from '@nehorai/payments';
+import { mergeEvidence, parseStrict, valuesAt, type JsonTree, type StrictJson } from './json.js';
 
 export type CallKind = 'read' | 'mutation';
 
@@ -87,17 +90,23 @@ const NOT_SENT_CODES = new Set(Object.values(NOT_SENT).flat());
  * What one error in the chain says about sending, from its own fields only:
  * - 'not_sent': a not-sent pair (code and syscall), or an AggregateError (a not-sent code or
  *   none, no syscall) whose every attempt says 'not_sent';
- * - 'unclear': any other code, syscall or attempt list: the request may have left;
- * - 'silent': no code, no syscall, no attempt list (a wrapper such as fetch's TypeError).
+ * - 'unclear': any other code, syscall or attempt list (one with a hole included), and any error
+ *   that names none of them but is not a plain TypeError (a TimeoutError, an AbortError, a
+ *   custom error): the request may have left;
+ * - 'silent': fetch's own wrapper, a TypeError naming no code, syscall or attempt list.
  */
 function sendingFact(e: object, depth: number): 'not_sent' | 'unclear' | 'silent' {
   const { code, syscall, errors } = e as { code?: unknown; syscall?: unknown; errors?: unknown };
   if (errors !== undefined) {
     if (!Array.isArray(errors) || errors.length === 0 || syscall !== undefined) return 'unclear';
     if (code !== undefined && !(typeof code === 'string' && NOT_SENT_CODES.has(code))) return 'unclear';
-    return errors.every((x) => provablyNotSent(x, depth + 1)) ? 'not_sent' : 'unclear';
+    // Every index, holes included: `every` would skip a hole and prove nothing about it.
+    for (let k = 0; k < errors.length; k++) {
+      if (!Object.hasOwn(errors, k) || !provablyNotSent(errors[k], depth + 1)) return 'unclear';
+    }
+    return 'not_sent';
   }
-  if (code === undefined && syscall === undefined) return 'silent';
+  if (code === undefined && syscall === undefined) return e instanceof TypeError && e.constructor === TypeError ? 'silent' : 'unclear';
   return isNotSentPair(code, syscall) ? 'not_sent' : 'unclear';
 }
 
@@ -116,38 +125,9 @@ function provablyNotSent(e: unknown, depth = 0): boolean {
   return sawNotSent;
 }
 
-/**
- * Whether any object in the JSON text names a key twice. The text is already known to parse, so
- * this only tracks strings, object nesting and which strings are keys.
- */
+/** Whether any object in the JSON text names a key twice (the text must parse). */
 export function hasDuplicateKeys(text: string): boolean {
-  const stack: Array<Set<string> | null> = [];
-  let expectKey = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '"') {
-      let j = i + 1;
-      while (text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
-      const top = stack[stack.length - 1];
-      if (expectKey && top) {
-        const key = JSON.parse(text.slice(i, j + 1)) as string;
-        if (top.has(key)) return true;
-        top.add(key);
-        expectKey = false;
-      }
-      i = j;
-    } else if (c === '{') {
-      stack.push(new Set());
-      expectKey = true;
-    } else if (c === '[') {
-      stack.push(null);
-    } else if (c === '}' || c === ']') {
-      stack.pop();
-    } else if (c === ',') {
-      expectKey = stack[stack.length - 1] !== null && stack.length > 0;
-    }
-  }
-  return false;
+  return parseStrict(text).duplicateKey;
 }
 
 /** A body that fetch sends once: a stream cannot be replayed. */
@@ -184,7 +164,7 @@ export async function callSumit<C extends CallKind>(
   kind: C,
   path: string,
   body: Record<string, unknown>,
-  evidenceOf: (data: unknown) => Record<string, string> = () => ({})
+  evidenceOf: (data: JsonTree) => Record<string, string> = () => ({})
 ): Promise<ProviderResult<unknown, Kind<C>>> {
   const isRead = kind === 'read';
   let evidence: Record<string, string> = {};
@@ -219,29 +199,37 @@ export async function callSumit<C extends CallKind>(
     return lost(message, code ? { providerCode: code } : {});
   }
 
-  if (res.status === 401 || res.status === 403) {
-    return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${res.status}`, { httpStatus: res.status });
-  }
-
-  // The body is read and its ids kept as evidence before anything decides the answer is unclear.
-  let envelope: unknown;
-  let text: string;
+  // The body is read, and the ids of every `Data` in it kept as evidence (every occurrence of a
+  // key named twice included), before the HTTP status or anything else decides the answer.
+  const httpStatus = res.status;
+  const unauthorized = httpStatus === 401 || httpStatus === 403;
+  let parsed: StrictJson | undefined;
+  let parseError: string | undefined;
   try {
-    text = await res.text();
-    envelope = JSON.parse(text);
+    parsed = parseStrict(await res.text());
   } catch (e) {
-    return lost(`SUMIT ${path}: HTTP ${res.status}, the response is not JSON (${e instanceof Error ? e.message : String(e)})`, { httpStatus: res.status });
+    parseError = e instanceof Error ? e.message : String(e);
   }
+  if (parsed) evidence = mergeEvidence(valuesAt(parsed.tree, ['Data']).map((d) => evidenceOf(d)));
+  if (unauthorized) {
+    // Refused credentials apply nothing, unless the body itself names what was done.
+    if (isRead || Object.keys(evidence).length === 0) {
+      return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
+    }
+    return lost(`SUMIT ${path}: HTTP ${httpStatus}, and the body names a payment or document`, { httpStatus });
+  }
+  if (!parsed) return lost(`SUMIT ${path}: HTTP ${httpStatus}, the response is not JSON (${parseError})`, { httpStatus });
+  const envelope = parsed.value;
   const isEnvelope = !!envelope && typeof envelope === 'object' && !Array.isArray(envelope);
-  if (isEnvelope) evidence = evidenceOf((envelope as Record<string, unknown>).Data);
-  if (res.status !== 200) return lost(`SUMIT ${path}: HTTP ${res.status}`, { httpStatus: res.status });
-  if (!isEnvelope) return lost(`SUMIT ${path}: the response is not an envelope`, { httpStatus: res.status });
-  if (hasDuplicateKeys(text)) return lost(`SUMIT ${path}: the response names a key twice`, { httpStatus: res.status });
+  if (httpStatus !== 200) return lost(`SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
+  if (!isEnvelope) return lost(`SUMIT ${path}: the response is not an envelope`, { httpStatus });
+  if (parsed.duplicateKey) return lost(`SUMIT ${path}: the response names a key twice`, { httpStatus });
+  if (parsed.lossyNumber) return lost(`SUMIT ${path}: the response has a number that cannot be read exactly`, { httpStatus });
   const env = envelope as Record<string, unknown>;
   const status = statusOf(env.Status);
   const detail = str(env.UserErrorMessage) ?? str(env.TechnicalErrorDetails);
   const providerCode = typeof env.Status === 'number' || typeof env.Status === 'string' ? String(env.Status) : undefined;
-  const extra = { httpStatus: res.status, ...(providerCode !== undefined ? { providerCode } : {}) };
+  const extra = { httpStatus, ...(providerCode !== undefined ? { providerCode } : {}) };
 
   if (status === 'success') {
     if (detail === undefined && isBlank(env.UserErrorMessage) && isBlank(env.TechnicalErrorDetails)) return providerOk(env.Data);

@@ -34,6 +34,7 @@ import {
 } from '@nehorai/payments';
 import { SUMIT_API_BASE } from '../sumit-types.js';
 import { judgeMoneyAnswer, moneyEvidence, type MoneyEndpoint } from './answer.js';
+import { treeOf } from './json.js';
 import { classifyPayments, classifyRecurringItems, decideLookup } from './evidence.js';
 import {
   DOCUMENT_CURRENCY,
@@ -71,7 +72,7 @@ import {
   type SumitTokenRecurringItem,
 } from './types.js';
 
-export const SUMIT_TOKEN_ENDPOINTS = {
+export const SUMIT_TOKEN_ENDPOINTS = Object.freeze({
   /** swagger `CreditGuy_Gateway_BeginRedirect_Request` → Data.RedirectURL */
   BEGIN_TOKENIZE: '/creditguy/gateway/beginredirect/',
   /** swagger `Payments_Charge_Request` → Data.Payment, CustomerID, DocumentID, DocumentNumber, DocumentDownloadURL */
@@ -82,7 +83,7 @@ export const SUMIT_TOKEN_ENDPOINTS = {
   PAYMENTS_LIST: '/billing/payments/list/',
   /** swagger `Recurring_ListForCustomer_Request` → Data.RecurringItems */
   RECURRING_LIST: '/billing/recurring/listforcustomer/',
-} as const;
+} as const);
 
 /** swagger `OfficeGuy.Apps.CreditGuy.Typed.ExternalTokenizeMode`: TokenizeOnly (0). */
 const TOKENIZE_ONLY = 0;
@@ -121,38 +122,50 @@ interface Purchase {
   description?: string;
 }
 
-function snapshotPurchase(p: ChargeWithTokenParams | SubscribeWithTokenParams): Purchase | string {
-  if (!p || !isNonEmpty(p.reference)) return 'reference is required';
-  const c = p.customer;
-  if (!c || !isNonEmpty(c.externalIdentifier)) return 'customer.externalIdentifier is required';
-  if (!isNonEmpty(c.name)) return 'customer.name is required';
-  const k = p.card;
-  if (!k || !isNonEmpty(k.token)) return 'card.token is required';
-  if (!Number.isInteger(k.expirationMonth) || k.expirationMonth < 1 || k.expirationMonth > 12) return 'card.expirationMonth must be 1-12';
-  if (!Number.isInteger(k.expirationYear) || k.expirationYear < 2000 || k.expirationYear > 2100) return 'card.expirationYear must be a four-digit year';
-  const i = p.item;
-  if (!i || !isNonEmpty(i.name)) return 'item.name is required';
-  if (i.id !== undefined && !isPositiveSafeInt(i.id)) return 'item.id must be a positive integer';
-  const bad = checkMoney(p.amount, 'amount');
-  if (bad) return bad;
-  const description = 'description' in p ? p.description : undefined;
+/**
+ * Copies every value of the purchase exactly once, then checks the copy: what is checked is what
+ * is sent and what the answer is judged against, whatever the caller's objects do meanwhile
+ * (getters, later changes).
+ */
+function snapshotPurchase(params: ChargeWithTokenParams | SubscribeWithTokenParams): Purchase | string {
+  if (!params || typeof params !== 'object') return 'the purchase is required';
+  const { reference, customer: c, card: k, amount: m, item: i } = params;
+  const description = 'description' in params ? params.description : undefined;
+  if (!c || typeof c !== 'object') return 'customer.externalIdentifier is required';
+  if (!k || typeof k !== 'object') return 'card.token is required';
+  if (!i || typeof i !== 'object') return 'item.name is required';
+  const { externalIdentifier, name, email, phone } = c;
+  const { token, expirationMonth, expirationYear, citizenId, cvv } = k;
+  const { name: itemName, id: itemId } = i;
+  const amount = m && typeof m === 'object' ? { amountMinor: m.amountMinor, currency: m.currency } : undefined;
+
+  if (!isNonEmpty(reference)) return 'reference is required';
+  if (!isNonEmpty(externalIdentifier)) return 'customer.externalIdentifier is required';
+  if (!isNonEmpty(name)) return 'customer.name is required';
+  if (!isNonEmpty(token)) return 'card.token is required';
+  if (!Number.isInteger(expirationMonth) || expirationMonth < 1 || expirationMonth > 12) return 'card.expirationMonth must be 1-12';
+  if (!Number.isInteger(expirationYear) || expirationYear < 2000 || expirationYear > 2100) return 'card.expirationYear must be a four-digit year';
+  if (!isNonEmpty(itemName)) return 'item.name is required';
+  if (itemId !== undefined && !isPositiveSafeInt(itemId)) return 'item.id must be a positive integer';
+  const bad = checkMoney(amount, 'amount');
+  if (bad || !amount) return bad ?? 'amount is required';
   return {
-    reference: p.reference,
+    reference,
     customer: {
-      externalIdentifier: c.externalIdentifier,
-      name: c.name,
-      ...(c.email ? { email: c.email } : {}),
-      ...(c.phone ? { phone: c.phone } : {}),
+      externalIdentifier,
+      name,
+      ...(typeof email === 'string' && email !== '' ? { email } : {}),
+      ...(typeof phone === 'string' && phone !== '' ? { phone } : {}),
     },
     card: {
-      token: k.token,
-      expirationMonth: k.expirationMonth,
-      expirationYear: k.expirationYear,
-      ...(k.citizenId ? { citizenId: k.citizenId } : {}),
-      ...(k.cvv ? { cvv: k.cvv } : {}),
+      token,
+      expirationMonth,
+      expirationYear,
+      ...(typeof citizenId === 'string' && citizenId !== '' ? { citizenId } : {}),
+      ...(typeof cvv === 'string' && cvv !== '' ? { cvv } : {}),
     },
-    amount: { amountMinor: p.amount.amountMinor, currency: p.amount.currency },
-    item: { name: i.name, ...(i.id !== undefined ? { id: i.id } : {}) },
+    amount,
+    item: { name: itemName, ...(itemId !== undefined ? { id: itemId } : {}) },
     ...(typeof description === 'string' && description !== '' ? { description } : {}),
   };
 }
@@ -385,7 +398,7 @@ export class SumitTokenPayments {
   ): MutationResult<ChargeWithTokenValue | SubscribeWithTokenValue> {
     if (!r.ok) return r;
     const j = judgeMoneyAnswer(r.value, endpoint, { amount: p.amount, card: p.card });
-    const evidence = moneyEvidence(r.value);
+    const evidence = moneyEvidence(treeOf(r.value));
     if (j.verdict === 'unclear') return unclear(what, j.why, lookup, evidence);
     const payment = parseSumitPayment(isObject(r.value) ? r.value.Payment : undefined);
     if (!payment) return unclear(what, 'the payment could not be read', lookup, evidence);
@@ -413,6 +426,7 @@ export class SumitTokenPayments {
     if (!Number.isInteger(maxPages) || maxPages < 1) return invalid('maxPages must be a positive integer');
     const window = { Date_From: params.from.toISOString(), Date_To: params.to.toISOString() };
 
+    const listedFrom = new Date();
     const payments: SumitTokenPayment[] = [];
     let unreadable = 0;
     let complete = false;
@@ -438,7 +452,7 @@ export class SumitTokenPayments {
       offset += rows.length;
     }
     const { proven, possible } = classifyPayments(payments);
-    return providerOk(decideLookup({ complete, unreadable }, proven, possible));
+    return providerOk(decideLookup({ complete, unreadable, listedFrom }, proven, possible));
   }
 
   /**
@@ -456,6 +470,7 @@ export class SumitTokenPayments {
     const ref = customerRefBody(customer);
     if (!ref) return invalid('customer needs a positive integer id (as a string) or an externalIdentifier');
 
+    const listedFrom = new Date();
     const r = await callSumit(this.transport, 'read', SUMIT_TOKEN_ENDPOINTS.RECURRING_LIST, { Customer: ref, IncludeInactive: true });
     if (!r.ok) return r;
     const rows = isObject(r.value) ? r.value.RecurringItems : undefined;
@@ -468,6 +483,6 @@ export class SumitTokenPayments {
       else unreadable++;
     }
     const { proven, possible } = classifyRecurringItems(reference, items);
-    return providerOk(decideLookup({ complete: true, unreadable }, proven, possible));
+    return providerOk(decideLookup({ complete: true, unreadable, listedFrom }, proven, possible));
   }
 }
