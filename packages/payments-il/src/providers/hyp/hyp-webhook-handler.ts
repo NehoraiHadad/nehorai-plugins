@@ -174,36 +174,18 @@ export class HypWebhookHandler implements IWebhookHandler {
   // Webhook Validation
   // ==========================================================================
 
+  /**
+   * Always false: see HypProvider.validateWebhookSignature.
+   *
+   * The previous body accepted any callback that had a result code and a transaction id, and with
+   * a secret it accepted any non-empty signature (the "HMAC" check returned `!!signature`).
+   */
   validateSignature(
-    payload: Record<string, unknown>,
-    signature?: string,
-    secret?: string
-  ): boolean {
-    const hasRequiredParams =
-      payload.resultCode !== undefined &&
-      (payload.transactionId !== undefined || payload.uniqueid !== undefined);
-
-    if (!hasRequiredParams) {
-      return false;
-    }
-
-    if (secret && signature) {
-      return this.validateHMAC(payload, signature, secret);
-    }
-
-    return hasRequiredParams;
-  }
-
-  private validateHMAC(
     _payload: Record<string, unknown>,
-    signature: string,
-    _secret: string
+    _signature?: string,
+    _secret?: string
   ): boolean {
-    try {
-      return !!signature;
-    } catch {
-      return false;
-    }
+    return false;
   }
 
   // ==========================================================================
