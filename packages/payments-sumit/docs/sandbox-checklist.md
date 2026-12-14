@@ -2,7 +2,9 @@
 
 The token client (`SumitTokenPayments`, design D18) is built from the official swagger
 (https://api.sumit.co.il/swagger/v1/swagger.json) and tested against **synthetic** fixtures
-(`__tests__/fixtures/sumit-token.ts`). No live SUMIT call was made. Before any of it reaches
+(`__tests__/fixtures/sumit-token.ts`). Live answers recorded so far are marked [x] with their
+date; the harness is `scripts/sandbox/probe.mjs` (credentials from the environment only,
+output redacted). Before any of it reaches
 production, the owner runs each item below once in the SUMIT **test organization**, records
 the raw request and response, and replaces the matching synthetic fixture with the recording.
 
@@ -20,6 +22,15 @@ Rules for the run:
 
 Call `beginTokenize({ identifier, redirectUrl })`, complete the hosted page with a test card,
 and record the full return URL.
+
+- [x] beginredirect in TokenizeOnly works on the test organization (2026-12-14, its trial had
+      ended): HTTP 200, `Status: 0`, `UserErrorMessage` and `TechnicalErrorDetails` null,
+      `Data` holds only `RedirectURL`, as the swagger says. The hosted link has the form
+      `https://app.sumit.co.il/creditguy/external/tokenize/?companyid=<id>&apipublickey=<key>&redirectid=<uuid>`:
+      SUMIT puts the organization's public API key in it, so the link is shareable with the
+      buyer but names the organization. A new `redirectid` per call.
+- [x] The page (title "הצפנת כרטיס") first shows only a card-number field and a continue
+      button; further fields come after (2026-12-14).
 
 - [ ] Which query parameters carry the token, the expiration month and year, the citizen id,
       and our `Identifier`? Exact names and formats.
@@ -57,6 +68,8 @@ each token once (D18), so reuse is never relied on.
 - [ ] Is there a length limit on `RedirectURL` or `Identifier`? (None is documented.)
 - [ ] Open `beginTokenize`, then abandon the page. A day later, does SUMIT keep any record
       (customer, payment method, document)? Does anything appear in `payments/list`?
+      Started 2026-12-14T20:09Z: redirectid 31939906-973a-4e20-8d68-a0767f7fbb23 opened and left
+      at the card-number step. `payments/list` for 2026-12-01..16 was empty before it.
 
 Assumed today: `beginTokenize` moves no money and is safe to repeat (`idempotency: 'none'`).
 
@@ -98,6 +111,14 @@ object ours, and only a field with verified meaning rules one out.
       `unknown_outcome`.)
 - [ ] Does SUMIT ever answer these calls with an HTTP status other than 200 and a body? (Today only
       200 is a final answer; any other status is `unknown_outcome` for a money call.)
+- [ ] Is the `PaymentMethod.CreditCard_Token` a charge returns the token sent, or a new one?
+      (Today another token, or another expiry, is `unknown_outcome`: if SUMIT returns a new
+      token, every charge becomes an operator hold until this rule changes.)
+- [ ] Does a declined payment report its `Amount` and `Currency`? (Today a decline is
+      `rejected` only when both equal what was sent; otherwise `unknown_outcome`.)
+- [x] The request body is a one-shot stream (sent chunked), so Node's fetch cannot send it twice
+      (it replays a buffered body after HTTP 421). SUMIT accepts it: beginredirect answered
+      HTTP 200, Status 0 (2026-12-14).
 - [ ] Which payment fields can rule a payment out once their meaning is recorded here: the
       amount with `VATIncluded: true` (section 8), the currency, `CustomerID` for a customer
       matched by `ExternalIdentifier` (always the same customer, or sometimes a new one)?
@@ -108,8 +129,8 @@ object ours, and only a field with verified meaning rules one out.
 - [ ] `recurring/charge`: is our reference (`ChargeRecurringItem.Description`) returned unchanged
       as the item's `Description` by `listforcustomer`, for every item? (Today an item with
       another description is never ruled out: one echo does not prove another item kept its
-      description. Once verified, set `SUMIT_VERIFIED.recurringDescriptionKept` in
-      `src/token/evidence.ts` with a test.)
+      description. Once verified, the rule in `src/token/evidence.ts` may change, with a test
+      that fails on the old rule.)
 - [ ] How long after the call do the payment and the standing order appear in the listings?
       (No bound is documented, rule N2.)
 - [ ] What does `listforcustomer` return for an `ExternalIdentifier` that has no customer

@@ -197,7 +197,7 @@ export type SumitTokenOperation = 'beginTokenize' | 'chargeWithToken' | 'subscri
  * show a lost call's result does not prove it was not applied.
  */
 export const SUMIT_TOKEN_CAPABILITIES: OperationCapabilities<SumitTokenOperation> = Object.freeze({
-  beginTokenize: { idempotency: 'none', visibilityBoundDocumented: false, movesMoney: false },
-  chargeWithToken: { idempotency: 'reference_lookup', visibilityBoundDocumented: false, movesMoney: true },
-  subscribeWithToken: { idempotency: 'reference_lookup', visibilityBoundDocumented: false, movesMoney: true },
-});
+  beginTokenize: Object.freeze({ idempotency: 'none', visibilityBoundSeconds: null, movesMoney: false }),
+  chargeWithToken: Object.freeze({ idempotency: 'reference_lookup', visibilityBoundSeconds: null, movesMoney: true }),
+  subscribeWithToken: Object.freeze({ idempotency: 'reference_lookup', visibilityBoundSeconds: null, movesMoney: true }),
+} as const);

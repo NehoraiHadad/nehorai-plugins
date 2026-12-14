@@ -31,7 +31,7 @@ type Reply = { status?: number; body: unknown } | Error;
 function fakeFetch(...replies: Reply[]) {
   const sent: { url: string; body: Record<string, unknown>; init: RequestInit }[] = [];
   const fn = vi.fn(async (url: string, init: RequestInit) => {
-    sent.push({ url, body: JSON.parse(String(init.body)), init });
+    sent.push({ url, body: JSON.parse(await new Response(init.body).text()), init });
     const r = replies.shift();
     if (!r) throw new Error('unexpected call');
     if (r instanceof Error) throw r;
@@ -159,7 +159,10 @@ describe('chargeWithToken', () => {
     const { fetch } = fakeFetch({ body: envelope(chargeData({ ...validPayment, Amount: 59.9 })) });
     expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({
       ok: false,
-      error: { kind: 'unknown_outcome', evidence: { paymentId: '900000001', customerId: '800000001', documentId: '600000001' } },
+      error: {
+        kind: 'unknown_outcome',
+        evidence: { 'Payment.ID': '900000001', 'Payment.CustomerID': '800000001', 'Data.CustomerID': '800000001', 'Data.DocumentID': '600000001' },
+      },
     });
   });
 
@@ -319,7 +322,7 @@ describe('subscribeWithToken', () => {
     const { fetch } = fakeFetch({ body: envelope(recurringChargeData(validPayment, [])) });
     expect(await client(fetch).subscribeWithToken(purchase)).toMatchObject({
       ok: false,
-      error: { kind: 'unknown_outcome', evidence: { paymentId: '900000001', customerId: '800000001', documentId: '600000001' } },
+      error: { kind: 'unknown_outcome', evidence: { 'Payment.ID': '900000001', 'Data.CustomerID': '800000001', 'Data.DocumentID': '600000001' } },
     });
   });
 
@@ -468,14 +471,14 @@ describe('evidence', () => {
     expect(decideLookup({ complete: true, unreadable: 1 }, [], [])).toMatchObject({ status: 'unknown', candidates: [] });
   });
 
-  it('what one item shows never rules out another; only verified behaviour can', () => {
+  it('what one item shows never rules out another; only an exact echo proves', () => {
     const item = (description: string | null) => ({ description });
     expect(classifyRecurringItems('r', [item('x')])).toEqual({ proven: [], possible: [item('x')] });
     expect(classifyRecurringItems('r', [item('r'), item('x')])).toEqual({ proven: [item('r')], possible: [item('x')] });
     expect(classifyRecurringItems('r', [item('r'), item(null)])).toEqual({ proven: [item('r')], possible: [item(null)] });
-    // Once the sandbox verifies that SUMIT keeps descriptions, another description rules out.
-    const kept = { recurringDescriptionKept: true };
-    expect(classifyRecurringItems('r', [item('r'), item('x'), item(null), item(' ')], kept)).toEqual({ proven: [item('r')], possible: [item(null), item(' ')] });
+    for (const near of ['op-10', 'op-1 ', ' op-1', 'OP-1', 'op-']) {
+      expect(classifyRecurringItems('op-1', [item(near)]), near).toEqual({ proven: [], possible: [item(near)] });
+    }
   });
 
 });
@@ -496,9 +499,14 @@ describe('parsing and capabilities', () => {
   });
 
   it('money calls rely on reference lookup; SUMIT documents no visibility bound', () => {
-    expect(SUMIT_TOKEN_CAPABILITIES.chargeWithToken).toEqual({ idempotency: 'reference_lookup', visibilityBoundDocumented: false, movesMoney: true });
-    expect(SUMIT_TOKEN_CAPABILITIES.subscribeWithToken.movesMoney).toBe(true);
-    expect(SUMIT_TOKEN_CAPABILITIES.beginTokenize).toEqual({ idempotency: 'none', visibilityBoundDocumented: false, movesMoney: false });
+    expect(SUMIT_TOKEN_CAPABILITIES.chargeWithToken).toEqual({ idempotency: 'reference_lookup', visibilityBoundSeconds: null, movesMoney: true });
+    expect(SUMIT_TOKEN_CAPABILITIES.subscribeWithToken).toEqual({ idempotency: 'reference_lookup', visibilityBoundSeconds: null, movesMoney: true });
+    expect(SUMIT_TOKEN_CAPABILITIES.beginTokenize).toEqual({ idempotency: 'none', visibilityBoundSeconds: null, movesMoney: false });
+  });
+
+  it('the capabilities cannot be changed at run time, at any level', () => {
+    expect(Object.isFrozen(SUMIT_TOKEN_CAPABILITIES)).toBe(true);
+    for (const c of Object.values(SUMIT_TOKEN_CAPABILITIES)) expect(Object.isFrozen(c)).toBe(true);
   });
 });
 
@@ -508,7 +516,8 @@ describe('rule N2 for SUMIT', () => {
     const r = await client(fetch).findPaymentByReference('sc:op-1', { from: new Date('2026-01-01'), to: new Date('2026-01-02') });
     expect(r).toEqual({ ok: true, value: { status: 'proven_absent' } });
     if (!r.ok) return;
-    expect(lookupPermitsCreate(r.value, SUMIT_TOKEN_CAPABILITIES.chargeWithToken)).toBe(false);
-    expect(lookupPermitsCreate(r.value, SUMIT_TOKEN_CAPABILITIES.subscribeWithToken)).toBe(false);
+    const timing = { attemptEndedAt: new Date(0), lookupStartedAt: new Date('2100-01-01') };
+    expect(lookupPermitsCreate(r.value, SUMIT_TOKEN_CAPABILITIES.chargeWithToken, timing)).toBe(false);
+    expect(lookupPermitsCreate(r.value, SUMIT_TOKEN_CAPABILITIES.subscribeWithToken, timing)).toBe(false);
   });
 });

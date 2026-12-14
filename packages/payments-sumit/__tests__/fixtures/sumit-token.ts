@@ -68,8 +68,9 @@ export const declinedPayment = {
 };
 
 /**
- * Payments_Charge_Response.Data of a clean decline: the swagger types DocumentID, DocumentNumber
- * and CustomerID as non-nullable int64, so "none" arrives as 0.
+ * Payments_Charge_Response.Data of a clean decline. The swagger types DocumentID, DocumentNumber
+ * and CustomerID as nullable int64; whether SUMIT sends null, 0 or nothing for "none" is
+ * UNVERIFIED, so the decline fixture uses 0 and the tests cover null and absent too.
  */
 export const declinedChargeData = () => ({
   Payment: declinedPayment,

@@ -22,7 +22,18 @@
  * not document that it means nothing was applied (UNVERIFIED, docs/sandbox-checklist.md). A
  * declined card is a Success whose payment has `ValidPayment: false`, decided by the caller.
  *
- * Redirects are not followed (`redirect: 'manual'`): following one would send the POST again.
+ * The request is sent exactly once. Redirects are not followed (`redirect: 'manual'`), and the
+ * body is a one-shot stream: Node's fetch (undici) silently sends a buffered body again after
+ * some answers (HTTP 421 Misdirected Request, checked on Node 22.19: two POSTs, the caller sees
+ * only the second answer), and a stream cannot be replayed. The body is a single chunk of known
+ * bytes, so nothing about it is lost.
+ *
+ * A Success is final only when it is clean: HTTP 200, `Status` Success, no error message in
+ * `UserErrorMessage` or `TechnicalErrorDetails`, and a body whose objects name no key twice
+ * (`JSON.parse` keeps the last of two keys, which would hide one of two answers).
+ *
+ * Every failure of a mutation carries, as `evidence`, the ids its body named (the caller's
+ * `evidenceOf`), whatever made the answer unclear.
  *
  * Reads: every failure but 401/403 and BusinessError is `unavailable`, never `not_sent` or
  * `unknown_outcome`, since a read changes nothing.
@@ -73,24 +84,86 @@ const isNotSentPair = (code: unknown, syscall: unknown) =>
 const NOT_SENT_CODES = new Set(Object.values(NOT_SENT).flat());
 
 /**
- * Whether the error proves the request never left: see NOT_SENT. Every fact on the way must agree:
- * an error with a system call must be a not-sent pair; an AggregateError (which carries its first
- * attempt's code and no system call) must carry a not-sent code, and every attempt in it must be
- * provably not sent.
+ * What one error in the chain says about sending, from its own fields only:
+ * - 'not_sent': a not-sent pair (code and syscall), or an AggregateError (a not-sent code or
+ *   none, no syscall) whose every attempt says 'not_sent';
+ * - 'unclear': any other code, syscall or attempt list: the request may have left;
+ * - 'silent': no code, no syscall, no attempt list (a wrapper such as fetch's TypeError).
+ */
+function sendingFact(e: object, depth: number): 'not_sent' | 'unclear' | 'silent' {
+  const { code, syscall, errors } = e as { code?: unknown; syscall?: unknown; errors?: unknown };
+  if (errors !== undefined) {
+    if (!Array.isArray(errors) || errors.length === 0 || syscall !== undefined) return 'unclear';
+    if (code !== undefined && !(typeof code === 'string' && NOT_SENT_CODES.has(code))) return 'unclear';
+    return errors.every((x) => provablyNotSent(x, depth + 1)) ? 'not_sent' : 'unclear';
+  }
+  if (code === undefined && syscall === undefined) return 'silent';
+  return isNotSentPair(code, syscall) ? 'not_sent' : 'unclear';
+}
+
+/**
+ * Whether the error proves the request never left: see NOT_SENT. Every error in the `cause`
+ * chain is checked and all must agree: at least one says 'not_sent' and none says 'unclear'.
  */
 function provablyNotSent(e: unknown, depth = 0): boolean {
-  if (!e || typeof e !== 'object' || depth > 5) return false;
-  const { code, syscall, errors, cause } = e as { code?: unknown; syscall?: unknown; errors?: unknown; cause?: unknown };
-  if (syscall !== undefined) return isNotSentPair(code, syscall) && errors === undefined;
-  if (Array.isArray(errors)) {
-    if (code !== undefined && !(typeof code === 'string' && NOT_SENT_CODES.has(code))) return false;
-    return errors.length > 0 && errors.every((x) => provablyNotSent(x, depth + 1));
+  let sawNotSent = false;
+  for (let x: unknown = e; x !== undefined && x !== null; x = (x as { cause?: unknown }).cause, depth++) {
+    if (typeof x !== 'object' || depth > 5) return false;
+    const fact = sendingFact(x, depth);
+    if (fact === 'unclear') return false;
+    if (fact === 'not_sent') sawNotSent = true;
   }
-  if (code !== undefined) return false;
-  return provablyNotSent(cause, depth + 1);
+  return sawNotSent;
+}
+
+/**
+ * Whether any object in the JSON text names a key twice. The text is already known to parse, so
+ * this only tracks strings, object nesting and which strings are keys.
+ */
+export function hasDuplicateKeys(text: string): boolean {
+  const stack: Array<Set<string> | null> = [];
+  let expectKey = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      const top = stack[stack.length - 1];
+      if (expectKey && top) {
+        const key = JSON.parse(text.slice(i, j + 1)) as string;
+        if (top.has(key)) return true;
+        top.add(key);
+        expectKey = false;
+      }
+      i = j;
+    } else if (c === '{') {
+      stack.push(new Set());
+      expectKey = true;
+    } else if (c === '[') {
+      stack.push(null);
+    } else if (c === '}' || c === ']') {
+      stack.pop();
+    } else if (c === ',') {
+      expectKey = stack[stack.length - 1] !== null && stack.length > 0;
+    }
+  }
+  return false;
+}
+
+/** A body that fetch sends once: a stream cannot be replayed. */
+function oneShotBody(text: string): ReadableStream<Uint8Array> {
+  const bytes = new TextEncoder().encode(text);
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  });
 }
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
+/** An error field that says nothing: absent, null or empty. */
+const isBlank = (v: unknown) => v === undefined || v === null || v === '';
 
 function statusOf(v: unknown): 'success' | 'business' | 'technical' | undefined {
   if (v === 0 || v === 'Success') return 'success';
@@ -102,18 +175,21 @@ function statusOf(v: unknown): 'success' | 'business' | 'technical' | undefined 
 type Kind<C extends CallKind> = C extends 'read' ? ReadErrorKind : MutationErrorKind;
 
 /**
- * POST `body` (plus Credentials) to `path` and return `Data` of a Success envelope.
- * `Data` is returned as `unknown`: the caller validates its shape.
+ * POST `body` (plus Credentials) to `path` and return `Data` of a clean Success envelope.
+ * `Data` is returned as `unknown`: the caller validates its shape. `evidenceOf` names the ids
+ * in a body's `Data`; it is applied to the body of every unclear answer.
  */
 export async function callSumit<C extends CallKind>(
   config: SumitTransportConfig,
   kind: C,
   path: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  evidenceOf: (data: unknown) => Record<string, string> = () => ({})
 ): Promise<ProviderResult<unknown, Kind<C>>> {
   const isRead = kind === 'read';
+  let evidence: Record<string, string> = {};
   const lost = (message: string, extra: { httpStatus?: number; providerCode?: string } = {}) =>
-    providerError((isRead ? 'unavailable' : 'unknown_outcome') as Kind<C>, message, extra);
+    providerError((isRead ? 'unavailable' : 'unknown_outcome') as Kind<C>, message, { ...extra, ...(isRead ? {} : { evidence }) });
 
   // Everything that can fail before sending is done here, outside the network try: such a
   // failure is ours, and nothing reached SUMIT.
@@ -123,9 +199,10 @@ export async function callSumit<C extends CallKind>(
       method: 'POST',
       redirect: 'manual',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ Credentials: { CompanyID: config.companyId, APIKey: config.apiKey }, ...body }),
+      body: oneShotBody(JSON.stringify({ Credentials: { CompanyID: config.companyId, APIKey: config.apiKey }, ...body })),
+      duplex: 'half',
       signal: AbortSignal.timeout(config.timeoutMs),
-    };
+    } as RequestInit;
   } catch (e) {
     return providerError('invalid_request' as Kind<C>, `SUMIT ${path}: the request could not be built (${e instanceof Error ? e.message : String(e)})`);
   }
@@ -145,24 +222,31 @@ export async function callSumit<C extends CallKind>(
   if (res.status === 401 || res.status === 403) {
     return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${res.status}`, { httpStatus: res.status });
   }
-  if (res.status !== 200) return lost(`SUMIT ${path}: HTTP ${res.status}`, { httpStatus: res.status });
 
+  // The body is read and its ids kept as evidence before anything decides the answer is unclear.
   let envelope: unknown;
+  let text: string;
   try {
-    envelope = JSON.parse(await res.text());
+    text = await res.text();
+    envelope = JSON.parse(text);
   } catch (e) {
-    return lost(`SUMIT ${path}: the response is not JSON (${e instanceof Error ? e.message : String(e)})`, { httpStatus: res.status });
+    return lost(`SUMIT ${path}: HTTP ${res.status}, the response is not JSON (${e instanceof Error ? e.message : String(e)})`, { httpStatus: res.status });
   }
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
-    return lost(`SUMIT ${path}: the response is not an envelope`, { httpStatus: res.status });
-  }
+  const isEnvelope = !!envelope && typeof envelope === 'object' && !Array.isArray(envelope);
+  if (isEnvelope) evidence = evidenceOf((envelope as Record<string, unknown>).Data);
+  if (res.status !== 200) return lost(`SUMIT ${path}: HTTP ${res.status}`, { httpStatus: res.status });
+  if (!isEnvelope) return lost(`SUMIT ${path}: the response is not an envelope`, { httpStatus: res.status });
+  if (hasDuplicateKeys(text)) return lost(`SUMIT ${path}: the response names a key twice`, { httpStatus: res.status });
   const env = envelope as Record<string, unknown>;
   const status = statusOf(env.Status);
   const detail = str(env.UserErrorMessage) ?? str(env.TechnicalErrorDetails);
   const providerCode = typeof env.Status === 'number' || typeof env.Status === 'string' ? String(env.Status) : undefined;
   const extra = { httpStatus: res.status, ...(providerCode !== undefined ? { providerCode } : {}) };
 
-  if (status === 'success') return providerOk(env.Data);
+  if (status === 'success') {
+    if (detail === undefined && isBlank(env.UserErrorMessage) && isBlank(env.TechnicalErrorDetails)) return providerOk(env.Data);
+    return lost(`SUMIT ${path}: Success with an error message${detail ? ` (${detail})` : ''}`, extra);
+  }
   if (status === 'business' && isRead) {
     return providerError('rejected' as Kind<C>, `SUMIT ${path}: ${detail ?? 'BusinessError'}`, extra);
   }

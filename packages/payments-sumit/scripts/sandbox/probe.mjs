@@ -38,11 +38,14 @@ function redact(value) {
 /** fetch that records each exchange (status, headers that matter, body) for the report. */
 function recordingFetch(log) {
   return async (url, init) => {
-    const res = await fetch(url, init);
+    // The client sends a one-shot stream; read it, then send the same bytes as a stream again,
+    // so SUMIT sees the request exactly as the client shapes it (chunked, sent once).
+    const sentText = await new Response(init.body).text();
+    const res = await fetch(url, { ...init, body: new Blob([sentText]).stream(), duplex: 'half' });
     const text = await res.clone().text();
     log.push({
       url: String(url),
-      request: JSON.parse(init.body),
+      request: JSON.parse(sentText),
       status: res.status,
       contentType: res.headers.get('content-type'),
       location: res.headers.get('location'),
