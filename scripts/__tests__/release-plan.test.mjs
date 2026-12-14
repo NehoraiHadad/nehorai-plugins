@@ -232,6 +232,11 @@ test('readTarballManifest refuses a file whose path is also a directory, in eith
     [m, ['package/dist/foo.js', 'y'], ['package/dist', 'x']],
     [m, ['package/DIST', 'x'], ['package/dist/foo.js', 'y']],
     [['package/package.json/x.js', 'y'], m],
+    // a file that is an ancestor further up than the parent
+    [m, ['package/dist', 'x'], ['package/dist/a/b.js', 'y']],
+    [m, ['package/dist/a/b.js', 'y'], ['package/dist', 'x']],
+    // a file whose name folds to a directory of another entry
+    [m, ['package/\u1e9e', 'x'], ['package/ss/sub.js', 'y']],
   ]) {
     await assert.rejects(readTarballManifest(makeTgz(entries)), /both a file and a directory/, JSON.stringify(entries.map((e) => e[0])));
   }
@@ -244,6 +249,12 @@ test('readTarballManifest refuses names equal under full Unicode case folding', 
   for (const [a, b] of [
     ['package/\u03c3.js', 'package/\u03c2.js'],
     ['package/\u03a3.js', 'package/\u03c2.js'],
+    // capital sharp s, sharp s and "ss" fold to one name
+    ['package/\u1e9e.js', 'package/\u00df.js'],
+    ['package/\u1e9e.js', 'package/ss.js'],
+    ['package/\u00df.js', 'package/SS.js'],
+    // the ligature "ﬀ" folds to "ff"
+    ['package/\ufb00.js', 'package/ff.js'],
   ]) {
     const buf = makeTgz([['package/package.json', manifest('1.0.0')], [a, 'a'], [b, 'b']]);
     await assert.rejects(readTarballManifest(buf), /collide/, a + ' ' + b);

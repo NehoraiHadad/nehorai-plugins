@@ -18,17 +18,25 @@ import { Parser } from 'tar';
 const MANIFEST = 'package/package.json';
 
 /**
- * The path an entry lands on where names fold case and normalization and lose a trailing dot or
- * space. Upper then lower case folds pairs that lower case alone keeps apart (final and medial
- * sigma); being stricter than a file system only refuses an archive npm pack would not make.
+ * One path segment as a file system that folds case and normalization might store it: NFC, then
+ * upper and lower case repeated until nothing changes, then without trailing dots and spaces.
+ * One pass of upper-then-lower already joins pairs lower case alone keeps apart (final and
+ * medial sigma); repeating it joins chains such as "ẞ" → "ß" → "ss". The result joins every
+ * pair that Unicode full case folding joins, and some it keeps apart (dotless "ı" and "i"):
+ * this is deliberately stricter than any one file system, and a stricter rule only refuses an
+ * archive npm pack would not make. The mappings are the runtime's (its ICU Unicode version).
  */
-const folded = (path) =>
-  path
-    .replace(/\/$/, '')
-    .normalize('NFC')
-    .split('/')
-    .map((s) => s.toUpperCase().toLowerCase().replace(/[. ]+$/, ''))
-    .join('/');
+function foldSegment(segment) {
+  let s = segment.normalize('NFC');
+  for (let prev = ''; prev !== s; ) {
+    prev = s;
+    s = s.toUpperCase().toLowerCase().normalize('NFC');
+  }
+  return s.replace(/[. ]+$/, '');
+}
+
+/** The path an entry lands on where names fold as in foldSegment. */
+const folded = (path) => path.replace(/\/$/, '').split('/').map(foldSegment).join('/');
 
 /** Every proper parent of a folded path: "a/b/c" -> ["a", "a/b"]. */
 const parentsOf = (key) => key.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'));
