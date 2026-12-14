@@ -4,7 +4,7 @@
  */
 import type { RecurringStatus } from '@nehorai/payments';
 import { JsonNumber, JsonObject, field, unknownKeys, type JsonTree } from './json.js';
-import { paymentContradiction, readPayment } from './payment.js';
+import { judgedStatus, paymentContradiction, readPayment } from './payment.js';
 import { DOCUMENT_CURRENCY, datedWithin, is, isAbsent, readAmount, readDate, readEnum, readId, readIdList, readInt, readObject, readString, valueOrNull } from './read.js';
 import type { SumitMoney, SumitBillingPayment, SumitStandingOrder } from './types.js';
 
@@ -191,15 +191,19 @@ export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecur
   if (!payment) return unclear('a charge today was asked for, but the answer has no payment');
   const contradiction = paymentContradiction(payment);
   if (contradiction) return unclear(`payment ${payment.paymentId}: ${contradiction}`);
-  if (payment.status === 'failed') {
+  if (judgedStatus(payment) === 'failed') {
     const nothingCreated = created.state === 'value' && created.value.length === 0;
     if (!nothingCreated || !isAbsent(document) || !isAbsent(url)) return unclear(`payment ${payment.paymentId} is declined, but the answer shows a standing order or a document`);
     return { verdict: 'rejected', payment };
   }
-  if (payment.status !== 'succeeded') return unclear(`payment ${payment.paymentId} is ${payment.status}`);
+  if (judgedStatus(payment) !== 'succeeded') return unclear(`payment ${payment.paymentId} is ${payment.status}`);
   if (created.state !== 'value' || created.value.length !== 1) return unclear(`standing orders created: ${created.state === 'value' ? created.value.length : 'not stated'}`);
   const one = created.value[0]!;
-  if (payment.recurringItemIds.length > 0 && !(payment.recurringItemIds.length === 1 && payment.recurringItemIds[0] === one)) {
+  // The payment's own list: absent (null or missing), or exactly the one created. An explicit empty
+  // list says the payment belongs to no standing order, against the answer.
+  const listed = rawPayment instanceof JsonObject ? field(rawPayment, 'RecurringCustomerItemIDs') : undefined;
+  const statesNone = Array.isArray(listed) && listed.length === 0;
+  if (statesNone || (payment.recurringItemIds.length > 0 && !(payment.recurringItemIds.length === 1 && payment.recurringItemIds[0] === one))) {
     return unclear(`payment ${payment.paymentId} belongs to other standing orders than ${one}`);
   }
   return { verdict: 'ok', recurringItemId: one, customerId: sent.customerId, payment, documentId: valueOrNull(document) ?? payment.documentId };

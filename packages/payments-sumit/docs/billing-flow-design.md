@@ -41,7 +41,7 @@ getPayment(paymentId)
   : Promise<ReadResult<SumitBillingPayment>>            // the whole payment, read closed
 findPaymentsByReference(reference, { from, to, maxPages? })
   : Promise<ReadResult<CheckoutPayments>>               // every attempt with our reference, judged
-checkoutOutcome(listing, expected: SumitMoney)          // pure
+checkoutOutcome(listing, expected: SumitMoney, { customerId? })   // pure, on a plain copy
   : paid | paid_more_than_once | paid_wrong_amount | not_paid { listedFrom, declined } | unknown
 subscribeOnSavedMethod({ reference, customerId, paymentMethodId, amount, item, dateStart? })
   : Promise<MutationResult<{ recurringItemId: string; customerId: string; payment: SumitBillingPayment | null; documentId: string | null }>>
@@ -82,9 +82,12 @@ Transport and reading (all calls):
   never read alike), for every mutation and under any status. Strings of any length are read
   without a regular expression.
 - A mutation's 401/403 is `unauthorized` only when the body says nothing of a call carried out:
-  it cannot be JSON (empty, a gateway's page or text), or it is a whole envelope, every field in
-  form, stating an error with `Data` null. A body that says Success, is cut short, cannot be read, or shows execution is
-  `unknown_outcome`. A response whose status or body cannot be read is `unknown_outcome`.
+  it cannot be JSON and holds none (empty, or a gateway's text with no `{`), or it is a whole
+  envelope, all four fields present and in form, stating an error with `Data` null. Anything
+  else (Success, cut short, unreadable, data, execution) is `unknown_outcome`, as is a response
+  whose status or body cannot be read (its body's evidence is still kept).
+- Error messages are for logs: every form of the API key is removed from them, and a body that
+  does not parse is described by its length, never quoted.
 - `not_sent` only for fetch's own error: a real `TypeError` (made by the constructor, not
   inheriting from it) with undici's message "fetch failed", wrapping one not-sent socket error, or
   a real `AggregateError` (plain, or Node's internal subclass, checked live) whose every index,
@@ -118,10 +121,14 @@ Judgement:
   currency whose amount is not a whole number of hundredths is unreadable.
 - A charge today (`subscribeOnSavedMethod` without `dateStart`) is an approval dated between
   sending and the answer (5 minutes of clock difference allowed, UNVERIFIED), carrying our
-  reference or none.
-- Values from the caller or a custom fetch are read without running their code: own data
-  properties, arrays by index up to their own length, and no Proxy where the runtime can tell
-  (`util.types.isProxy`); `not_sent` needs that proof, so without it an aggregate proves nothing.
+  reference or none, and listing the standing order created (or no list at all).
+- A date with no offset names no instant: it is never inside a window (SUMIT writes `+02:00`).
+- Judges re-derive a payment's status from SUMIT's fields; a fact whose stated `status`
+  disagrees is `unknown`. Two versions of one payment id that differ keep the outcome open.
+- Caller values (checkout items, the listing `checkoutOutcome` judges) are judged on a plain copy
+  (`structuredClone`): a Proxy, a function or a class instance cannot be copied and is refused.
+- `not_sent` needs every object in the error chain shown not to be a Proxy
+  (`util.types.isProxy`); where the runtime cannot tell, it proves nothing.
 - `subscribeOnSavedMethod`'s `dateStart` must be after today in both UTC and Israel; the answer
   must name the customer sent (`CustomerID` is a non-nullable int64).
 

@@ -18,7 +18,7 @@ import { SUMIT_API_BASE } from '../sumit-types.js';
 import { classifyCheckoutPayments, isWellFormedReference } from './checkout.js';
 import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
-import { arrayElements } from './plain.js';
+import { snapshot } from './plain.js';
 import { readPayment } from './payment.js';
 import { CURRENCY_CODE } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
@@ -192,11 +192,11 @@ export class SumitBilling {
     if (cancel === null) return invalid('cancelUrl must be an https URL');
     if (!Number.isInteger(expirationHours) || expirationHours < 1 || expirationHours > 240) return invalid('expirationHours must be 1 to 240 (swagger)');
     if (typeof saveCard !== 'boolean') return invalid('saveCard must be true or false');
-    // Read once, by index up to the own length (see arrayElements): the copy is what is checked,
-    // sent and reported, so the total reported is the total asked for.
-    const copied = Array.isArray(items) && Object.getOwnPropertyDescriptor(items, 'length')?.value <= MAX_LINES ? arrayElements(items, 'input') : null;
-    if (copied === null) return invalid(`items must be a plain list of 1 to ${MAX_LINES} lines`);
-    if (copied.length === 0) return invalid(`items must have 1 to ${MAX_LINES} lines`);
+    // A plain copy (see snapshot): the copy is what is checked, sent and reported, so the total
+    // reported is the total asked for; a Proxy or anything not plain data is refused.
+    const copied: unknown = Array.isArray(items) ? snapshot(items) : null;
+    if (!Array.isArray(copied)) return invalid(`items must be a plain list of 1 to ${MAX_LINES} lines`);
+    if (copied.length === 0 || copied.length > MAX_LINES) return invalid(`items must have 1 to ${MAX_LINES} lines`);
     const lines: Array<{ name: string; id?: number; unit: number; quantity: number }> = [];
     let total = 0;
     for (const raw of copied) {

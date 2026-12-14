@@ -148,17 +148,15 @@ export function instantOf(date: string): { ms: number; pastMs: boolean; zoneless
   return { ms, pastMs: /[1-9]/.test(fraction.slice(3)), zoneless };
 }
 
-/** Any offset is at most 14 hours from UTC. */
-export const ZONE_SLACK_MS = 14 * 3_600_000;
-
-/** Whether a date can lie within [from, to] (ms, inclusive), whatever zone a zoneless date means. */
+/**
+ * Whether a date lies within [from, to] (ms, inclusive, to the digit). A date that names no offset
+ * names no instant, so it is never shown within (SUMIT writes its offset: `+02:00`, recorded).
+ */
 export function datedWithin(date: string | null, from: number, to: number): boolean {
   if (date === null) return false;
   const t = instantOf(date);
-  if (t === null) return false;
-  const slack = t.zoneless ? ZONE_SLACK_MS : 0;
-  const late = t.ms - slack;
-  return t.ms + slack >= from && (late < to || (late === to && !t.pastMs));
+  if (t === null || t.zoneless) return false;
+  return t.ms >= from && (t.ms < to || (t.ms === to && !t.pastMs));
 }
 
 /** The last four digits of a card. */

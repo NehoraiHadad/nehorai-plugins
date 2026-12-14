@@ -20,7 +20,8 @@
  * valid attempts are a double charge, reported as such. Granting, holding and refunding are the
  * app's policy, not this adapter's.
  */
-import { paymentContradiction } from './payment.js';
+import { judgedStatus, paymentContradiction } from './payment.js';
+import { snapshot } from './plain.js';
 import { datedWithin } from './read.js';
 import type { CheckoutOutcome, CheckoutPayments, SumitMoney, SumitBillingPayment, SumitReportedMoney } from './types.js';
 
@@ -37,13 +38,14 @@ export function isWellFormedReference(v: unknown): v is string {
 const isOtherReference = (r: string | null, ours: string) => r !== null && isWellFormedReference(r) && r.toLowerCase() !== ours.toLowerCase();
 
 /** Why a payment proves nothing either way, or undefined. Checked on SUMIT's own fields, whoever built the fact. */
-const unclearWhy = (p: SumitBillingPayment) => paymentContradiction(p) ?? (p.status === 'unknown' ? 'its status is unknown' : undefined);
+const unclearWhy = (p: SumitBillingPayment) => paymentContradiction(p) ?? (judgedStatus(p) === 'unknown' ? `its status ${p.status} is not what its fields prove` : undefined);
 
 /** A payment SUMIT billed for a standing order, saying nothing against itself. */
 const isCleanStandingOrderPayment = (p: SumitBillingPayment) => p.recurringItemIds.length > 0 && p.reference === null && unclearWhy(p) === undefined;
 
-/** Sorts listed payments by what they say about the checkout `reference`. */
+/** Sorts listed payments by what they say about the checkout `reference` (well formed: the caller checks). */
 export function classifyCheckoutPayments(reference: string, payments: readonly SumitBillingPayment[]): Pick<CheckoutPayments, 'attempts' | 'unattributed'> {
+  if (!isWellFormedReference(reference)) return { attempts: [], unattributed: [...payments] };
   return {
     attempts: payments.filter((p) => p.reference === reference),
     unattributed: payments.filter(
@@ -51,7 +53,7 @@ export function classifyCheckoutPayments(reference: string, payments: readonly S
         p.reference !== reference &&
         !isOtherReference(p.reference, reference) &&
         !isCleanStandingOrderPayment(p) &&
-        (p.validPayment || p.status !== 'failed' || unclearWhy(p) !== undefined)
+        (p.validPayment || judgedStatus(p) !== 'failed')
     ),
   };
 }
@@ -67,7 +69,8 @@ function timeOf(d: unknown): number | null {
 }
 
 /** Why an attempt on our page is not what a page payment can be, or undefined. */
-function attemptContradiction(p: SumitBillingPayment, from: number, to: number, customer: string | undefined): string | undefined {
+function attemptContradiction(p: SumitBillingPayment, from: number, to: number, customer: string | undefined, differ: Set<string>): string | undefined {
+  if (differ.has(p.paymentId)) return 'it is listed twice, and the versions differ';
   const own = unclearWhy(p);
   if (own) return own;
   // A payment billed for a standing order is SUMIT's, not one made on our page.
@@ -79,15 +82,37 @@ function attemptContradiction(p: SumitBillingPayment, from: number, to: number, 
 
 const sameMoney = (a: SumitReportedMoney, b: SumitMoney) => a.amountMinor === b.amountMinor && a.currency === b.currency;
 
-/** One entry per payment id, first version kept (every version stays among the attempts). */
-const byId = (ps: readonly SumitBillingPayment[]) => [...new Map(ps.map((p) => [p.paymentId, p] as const)).values()];
+/** One entry per payment id, the first version (versions that differ are contradicted first). */
+function byId(ps: readonly SumitBillingPayment[]): SumitBillingPayment[] {
+  const first = new Map<string, SumitBillingPayment>();
+  for (const p of ps) if (!first.has(p.paymentId)) first.set(p.paymentId, p);
+  return [...first.values()];
+}
+
+/** Ids listed more than once in versions that differ: which one is true is not known. */
+function differingIds(ps: readonly SumitBillingPayment[]): Set<string> {
+  const seen = new Map<string, string>();
+  const differ = new Set<string>();
+  for (const p of ps) {
+    const text = JSON.stringify(p);
+    const before = seen.get(p.paymentId);
+    if (before === undefined) seen.set(p.paymentId, text);
+    else if (before !== text) differ.add(p.paymentId);
+  }
+  return differ;
+}
 
 /**
  * Judges a checkout's payments against the total its page asked for. `customerId`: the SUMIT
  * customer the page was opened for, when the app knows it (one customer per user); without it,
  * attempts must still agree on one customer.
  */
-export function checkoutOutcome(listing: CheckoutPayments, expected: SumitMoney, options: { customerId?: string } = {}): CheckoutOutcome {
+export function checkoutOutcome(given: CheckoutPayments, expected: SumitMoney, options: { customerId?: string } = {}): CheckoutOutcome {
+  // Judged on a plain copy: no getter, Proxy or overridden method of the caller's decides it.
+  const listing = snapshot(given);
+  if (listing === null || !Array.isArray(listing.attempts) || !Array.isArray(listing.unattributed)) {
+    return { status: 'unknown', reason: 'the listing is not plain data', candidates: [] };
+  }
   const from = timeOf(listing.window?.from);
   const to = timeOf(listing.window?.to);
   const listedFrom = timeOf(listing.listedFrom);
@@ -95,12 +120,13 @@ export function checkoutOutcome(listing: CheckoutPayments, expected: SumitMoney,
   if (from === null || to === null || listedFrom === null) return { status: 'unknown', reason: 'the listing has no valid times', candidates: everything };
   const customers = new Set(listing.attempts.map((p) => p.customerId));
   if (customers.size > 1) return { status: 'unknown', reason: `attempts on one page name customers ${[...customers].join(', ')}`, candidates: everything };
-  const why = (p: SumitBillingPayment) => attemptContradiction(p, from, to, options.customerId);
+  const differ = differingIds(listing.attempts);
+  const why = (p: SumitBillingPayment) => attemptContradiction(p, from, to, options.customerId, differ);
   const contradicted = listing.attempts.filter((p) => why(p) !== undefined);
   const clean = listing.attempts.filter((p) => why(p) === undefined);
   // A payment listed twice is one payment: judged once.
-  const valid = byId(clean.filter((p) => p.status === 'succeeded'));
-  const declined = byId(clean.filter((p) => p.status === 'failed'));
+  const valid = byId(clean.filter((p) => judgedStatus(p) === 'succeeded'));
+  const declined = byId(clean.filter((p) => judgedStatus(p) === 'failed'));
   // Valid attempts are facts whatever else the listing could not read.
   if (valid.length > 1) return { status: 'paid_more_than_once', payments: valid };
   const wrong = valid.filter((p) => !sameMoney(p.amount, expected));

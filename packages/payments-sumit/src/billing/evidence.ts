@@ -33,7 +33,7 @@ const EXISTS_BEFORE = /(?:CustomerID|PaymentMethod\.ID)$/;
 
 /** `prefix`: the path `tree` was read at (`Data` for a Data tree), so keys read the same either way. */
 export function answerEvidence(tree: JsonTree, prefix = ''): AnswerEvidence {
-  const ids = new Map<string, Set<string>>();
+  const ids = new Map<string, string[]>();
   let executed = false;
   const stack: Array<{ node: JsonTree; path: string; idKey: boolean }> = [{ node: tree, path: prefix, idKey: false }];
   while (stack.length > 0) {
@@ -61,12 +61,12 @@ export function answerEvidence(tree: JsonTree, prefix = ''): AnswerEvidence {
     } else if (idKey && node instanceof JsonNumber) {
       const id = idText(node);
       if (id !== null) {
-        const set = ids.get(path) ?? new Set<string>();
-        set.add(id);
-        ids.set(path, set);
+        const list = ids.get(path) ?? [];
+        list.push(id);
+        ids.set(path, list);
         if (!EXISTS_BEFORE.test(path)) executed = true;
       }
     }
   }
-  return { ids: Object.fromEntries([...ids].map(([k, v]) => [k, [...v].join(',')])), executed };
+  return { ids: Object.fromEntries([...ids].map(([k, v]) => [k, v.join(',')])), executed };
 }

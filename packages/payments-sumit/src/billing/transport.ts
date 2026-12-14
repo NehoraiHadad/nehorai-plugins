@@ -33,7 +33,7 @@
 import { providerError, providerOk, type MutationErrorKind, type ProviderResult, type ReadErrorKind } from '@nehorai/payments';
 import { answerEvidence, type AnswerEvidence } from './evidence.js';
 import { JsonNumber, JsonObject, field, parseStrict, unknownKeys, type JsonTree, type StrictJson } from './json.js';
-import { arrayElements, hasOwn, own } from './plain.js';
+import { arrayElements, hasOwn, own, provenNotProxy } from './plain.js';
 
 export type CallKind = 'read' | 'mutation';
 
@@ -128,7 +128,7 @@ const FETCH_FAILED = 'fetch failed';
 
 /** One socket error that names a not-sent code and system call, and nothing behind it. */
 function isNotSentAttempt(e: unknown): boolean {
-  if (!isRealError(e) || hasOwn(e, 'errors') || hasOwn(e, 'cause')) return false;
+  if (!isRealError(e) || !provenNotProxy(e) || hasOwn(e, 'errors') || hasOwn(e, 'cause')) return false;
   const code = own(e, 'code');
   const syscall = own(e, 'syscall');
   return typeof code === 'string' && typeof syscall === 'string' && Object.hasOwn(NOT_SENT, syscall) && NOT_SENT[syscall]!.includes(code);
@@ -144,15 +144,17 @@ function isNotSentAttempt(e: unknown): boolean {
  * request: a timeout, an abort, a custom wrapper, a reset on any attempt.
  */
 export function provablyNotSent(e: unknown): boolean {
-  if (!isRealError(e) || Object.getPrototypeOf(e) !== TypeError.prototype || own(e, 'message') !== FETCH_FAILED) return false;
+  // Every object in the chain must be shown not to be a Proxy: a trap can show any field, prototype
+  // or attempt list. Where the runtime cannot tell (no util.types.isProxy), nothing is proven.
+  if (!isRealError(e) || !provenNotProxy(e) || Object.getPrototypeOf(e) !== TypeError.prototype || own(e, 'message') !== FETCH_FAILED) return false;
   if (hasOwn(e, 'code') || hasOwn(e, 'syscall') || hasOwn(e, 'errors')) return false;
   const cause = own(e, 'cause');
   if (isNotSentAttempt(cause)) return true;
-  if (!isRealError(cause) || !isAggregate(cause)) return false;
+  if (!isRealError(cause) || !provenNotProxy(cause) || !isAggregate(cause)) return false;
   if (hasOwn(cause, 'syscall') || hasOwn(cause, 'cause')) return false;
   const code = own(cause, 'code');
   if (code !== undefined && !(typeof code === 'string' && NOT_SENT_CODES.has(code))) return false;
-  const attempts = arrayElements(own(cause, 'errors'), 'proof');
+  const attempts = arrayElements(own(cause, 'errors'));
   return attempts !== null && attempts.length > 0 && attempts.every(isNotSentAttempt);
 }
 
@@ -208,6 +210,25 @@ type Kind<C extends CallKind> = C extends 'read' ? ReadErrorKind : MutationError
  * tree; undefined when the envelope has no `Data`. The caller judges its shape.
  */
 export async function callSumit<C extends CallKind>(
+  config: SumitTransportConfig,
+  kind: C,
+  path: string,
+  body: Record<string, unknown>
+): Promise<ProviderResult<JsonTree | undefined, Kind<C>>> {
+  const r = await call(config, kind, path, body);
+  if (r.ok) return r;
+  // A message is for logs: SUMIT's own error text, or a custom fetch's, may echo the key we sent.
+  return { ok: false, error: { ...r.error, message: withoutSecret(r.error.message, config.apiKey) } };
+}
+
+/** `text` with every form of the key we send (as written, and as JSON writes it) removed. */
+function withoutSecret(text: string, apiKey: string): string {
+  let out = text;
+  for (const form of new Set([apiKey, JSON.stringify(apiKey).slice(1, -1)])) if (form !== '') out = out.split(form).join('<API key>');
+  return out;
+}
+
+async function call<C extends CallKind>(
   config: SumitTransportConfig,
   kind: C,
   path: string,
@@ -282,25 +303,27 @@ export async function callSumit<C extends CallKind>(
   if (httpStatus === 401 || httpStatus === 403) {
     if (isRead) return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
     // A mutation's refusal is proven only by a body that says nothing of a call carried out:
-    // - one that cannot be JSON at all (empty, a gateway's page or text): the request was refused
-    //   before SUMIT answered it;
-    // - a whole envelope, every field in its form, stating an error with `Data` null.
+    // - one that cannot be JSON and holds none (empty, or a gateway's text with no `{`): the
+    //   request was refused before SUMIT answered it;
+    // - a whole envelope, every field present and in its form, stating an error with `Data` null.
     // A body that cannot be read, JSON cut short (it starts like JSON), any other JSON value, or an
     // envelope saying Success or carrying data contradicts it.
-    const notJson = text !== undefined && parsed === undefined && !/^\s*[-{["0-9tfn]/.test(text);
+    const notJson = text !== undefined && parsed === undefined && !/^\s*[-["0-9tfn]/.test(text) && !text.includes('{');
     const env = parsed && !parsed.duplicateKey && parsed.tree instanceof JsonObject && unknownKeys(parsed.tree, ENVELOPE).length === 0 ? parsed.tree : undefined;
     const said = env ? statusOf(field(env, 'Status')) : undefined;
     const data = env ? field(env, 'Data') : undefined;
     const statedError =
       env !== undefined &&
       (said === 'business' || said === 'technical') &&
-      (data === undefined || data === null) &&
+      data === null &&
+      ENVELOPE.every((k) => field(env, k) !== undefined) &&
       isMessage(field(env, 'UserErrorMessage')) &&
       isMessage(field(env, 'TechnicalErrorDetails'));
     if (notJson || statedError) return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
     return lost(`SUMIT ${path}: HTTP ${httpStatus}, and the body does not state a refusal with nothing done`, { httpStatus });
   }
-  if (!parsed) return lost(`SUMIT ${path}: HTTP ${httpStatus}, the response is not JSON (${parseError})`, { httpStatus });
+  // The parser's message quotes the body; the length says enough for a log.
+  if (!parsed) return lost(`SUMIT ${path}: HTTP ${httpStatus}, the response is not JSON (${text === undefined ? `unreadable: ${parseError}` : `${text.length} characters`})`, { httpStatus });
   if (httpStatus !== 200) return lost(`SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
   const env = parsed.tree;
   if (!(env instanceof JsonObject)) return lost(`SUMIT ${path}: the response is not an envelope`, { httpStatus });

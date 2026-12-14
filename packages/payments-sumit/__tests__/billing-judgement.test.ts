@@ -304,11 +304,12 @@ describe('round 2: every variant of a contradiction keeps the outcome open', () 
     expect(await client().billing.findPaymentsByReference(`${REFERENCE}\u0085`, window)).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
   });
 
-  it('a payment listed twice keeps both versions', async () => {
+  it('a payment listed twice keeps both versions, and differing versions keep the outcome open', async () => {
     const declined = pagePayment({ ID: 1 });
     const { listing, outcome: o } = await outcome(page([declined, validPagePayment({ ID: 2 }), ...filler(10, 998)], true), page([validPagePayment({ ID: 1 })]));
     expect(listing.attempts.filter((p) => p.paymentId === '1').map((p) => p.status)).toEqual(['failed', 'succeeded']);
-    expect(o.status).toBe('paid_more_than_once');
+    expect(o).toMatchObject({ status: 'unknown', reason: expect.stringContaining('versions differ') });
+    expect((o as { candidates: Array<{ paymentId: string }> }).candidates.map((p) => p.paymentId)).toEqual(['2', '1', '1']);
   });
 
   it('a window Date whose getTime is overridden is read by its real time', async () => {
@@ -514,5 +515,80 @@ describe('round 3: what a custom fetch hands back', () => {
   it('ids inside a list keep their element', async () => {
     const res = await client('{"Status":2,"UserErrorMessage":"x","TechnicalErrorDetails":null,"Data":{"X":[{"ID":1},{"ID":2}],"RecurringCustomerItemIDs":[3,4]}}').billing.cancelRecurring(cancel);
     expect(res).toMatchObject({ ok: false, error: { evidence: { 'Data.X[0].ID': '1', 'Data.X[1].ID': '2', 'Data.RecurringCustomerItemIDs': '3,4' } } });
+  });
+});
+
+describe('round 4: facts, values and messages', () => {
+  it('a Proxy over the fetch error itself proves nothing', () => {
+    const agg = new AggregateError([refused(), Object.assign(new Error('read'), { code: 'ECONNRESET', syscall: 'read' })]);
+    const shownErrors = [refused()];
+    // Looks like Node's own aggregate to every check that reads it: the tag says Error, `in` hides it.
+    const shown = new Proxy(agg, {
+      get: (t, k) => (k === Symbol.toStringTag ? 'Error' : k === 'errors' ? shownErrors : Reflect.get(t, k)),
+      has: (t, k) => (k === Symbol.toStringTag ? false : Reflect.has(t, k)),
+      getOwnPropertyDescriptor: (t, k) => (k === 'errors' ? { value: shownErrors, writable: true, enumerable: false, configurable: true } : Reflect.getOwnPropertyDescriptor(t, k)),
+    });
+    expect(Object.prototype.toString.call(shown)).toBe('[object Error]');
+    expect(provablyNotSent(new TypeError('fetch failed', { cause: shown }))).toBe(false);
+  });
+
+  it('a fact whose status disagrees with its fields is not judged on it', async () => {
+    const { listing } = await outcome(page([pagePayment()]));
+    const lying = { ...listing, attempts: [{ ...listing.attempts[0]!, status: 'succeeded' as const }] };
+    expect(checkoutOutcome(lying, AMOUNT).status).toBe('unknown');
+    const { listing: paid } = await outcome(page([validPagePayment()]));
+    expect(checkoutOutcome({ ...paid, attempts: [{ ...paid.attempts[0]!, status: 'failed' as const }] }, AMOUNT).status).toBe('unknown');
+  });
+
+  it('a listing that is not plain data is not judged', async () => {
+    const { listing } = await outcome(page([validPagePayment({ ID: 1 }), validPagePayment({ ID: 2 })]));
+    const attempts = new Proxy(listing.attempts, { get: (t, k) => (k === 'length' ? 1 : Reflect.get(t, k)) });
+    expect(checkoutOutcome({ ...listing, attempts }, AMOUNT).status).toBe('unknown');
+    const filtered = Object.assign([...listing.attempts], { filter: () => [] });
+    expect(checkoutOutcome({ ...listing, attempts: filtered }, AMOUNT).status).toBe('unknown');
+    expect(checkoutOutcome(listing, AMOUNT).status).toBe('paid_more_than_once');
+  });
+
+  it('a date with no offset names no instant', async () => {
+    const zoneless = new Date(Date.now() + 12 * 3_600_000).toISOString().slice(0, 19);
+    expect(await client(envelope(todayData(2756991001, { Date: zoneless }))).billing.subscribeOnSavedMethod(subscription())).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    expect((await outcome(page([validPagePayment({ Date: '2026-12-15T10:00:00' })]))).outcome.status).toBe('unknown');
+  });
+
+  it('a charge whose payment lists no standing order is not the one created', async () => {
+    const res = await client(envelope(todayData(7, { RecurringCustomerItemIDs: [] }))).billing.subscribeOnSavedMethod(subscription());
+    expect(res).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('the key never reaches a message', async () => {
+    const key = 'sk-"secret\\key';
+    const billing = (body: string) => new SumitBilling({ companyId: 7, apiKey: key, fetch: (async () => new Response(body)) as unknown as typeof fetch });
+    const escaped = JSON.stringify(key).slice(1, -1);
+    for (const body of [`{"Status":2,"UserErrorMessage":null,"TechnicalErrorDetails":"APIKey=${escaped}","Data":null}`, `${key}?`]) {
+      const res = await billing(body).cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' });
+      expect(res.ok).toBe(false);
+      expect(JSON.stringify(res)).not.toContain('secret');
+    }
+  });
+
+  it('a 403 refusal needs the whole envelope, and gateway text holding JSON is not one', async () => {
+    const cancel = { customerId: CUSTOMER_ID, recurringItemId: '1' };
+    for (const body of ['{"Status":2}', 'gateway: {"Status":0,"Data":{"Payment":{"ID":7}}}']) {
+      expect(await client({ status: 403, body }).billing.cancelRecurring(cancel), body).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    }
+    expect(await client({ status: 403, body: '{"Status":2,"UserErrorMessage":"bad key","TechnicalErrorDetails":null,"Data":null}' }).billing.cancelRecurring(cancel)).toMatchObject({ ok: false, error: { kind: 'unauthorized' } });
+  });
+
+  it('items whose length cannot be read are refused before anything is sent', async () => {
+    const items = new Proxy([{ name: 'a', unitAmountMinor: 1 }], { getOwnPropertyDescriptor: () => { throw new Error('no'); }, get: () => { throw new Error('no'); } });
+    const c = client(liveBeginRedirect);
+    const res = await c.billing.beginCheckout({ reference: REFERENCE, customer: { externalIdentifier: 'u', name: 'Dana' }, items, currency: 'ILS', redirectUrl: 'https://app.test/r', expirationHours: 1, saveCard: false });
+    expect(res).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
+    expect(c.sent).toHaveLength(0);
+  });
+
+  it('evidence keeps every occurrence in order', async () => {
+    const res = await client('{"Status":2,"UserErrorMessage":"x","TechnicalErrorDetails":null,"Data":{"RecurringCustomerItemIDs":[7,7,8]}}').billing.cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' });
+    expect(res).toMatchObject({ ok: false, error: { evidence: { 'Data.RecurringCustomerItemIDs': '7,7,8' } } });
   });
 });

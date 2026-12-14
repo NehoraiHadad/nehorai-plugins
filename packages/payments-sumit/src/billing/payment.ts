@@ -162,7 +162,7 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
       providerStatus: valueOrNull(status),
       providerStatusDescription: valueOrNull(description),
   };
-  payment.status = paymentContradiction(payment) !== undefined ? 'unknown' : valid.value ? 'succeeded' : 'failed';
+  payment.status = derivedStatus(payment);
   return { ok: true, payment };
 }
 
@@ -173,6 +173,20 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
  * approval included, so it is not a clean decline until its form is recorded here.
  */
 const DECLINE_DESCRIPTION = /^ ?\(קוד (\d{3})\)$/;
+
+/** The status SUMIT's own fields prove (see SumitBillingPayment.status). */
+function derivedStatus(p: SumitBillingPayment): SumitBillingPayment['status'] {
+  return paymentContradiction(p) !== undefined ? 'unknown' : p.validPayment ? 'succeeded' : 'failed';
+}
+
+/**
+ * The status a judge may act on: re-derived from SUMIT's own fields, and `unknown` when the
+ * stated `status` disagrees (a fact built or changed by hand says two things).
+ */
+export function judgedStatus(p: SumitBillingPayment): SumitBillingPayment['status'] {
+  const derived = derivedStatus(p);
+  return derived === p.status ? derived : 'unknown';
+}
 
 /** An authorization number: printable ASCII, no spaces. */
 const AUTH_NUMBER = /^[\x21-\x7e]+$/;
