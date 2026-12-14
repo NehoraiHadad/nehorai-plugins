@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// Sandbox probes for docs/sandbox-checklist.md, against a SUMIT TEST organization only.
+//
+// Credentials come from the environment and nowhere else:
+//   SUMIT_TEST_COMPANY_ID, SUMIT_TEST_API_KEY
+// Load them from a file outside any repository, for example (bash):
+//   set -a; . ~/.config/sumit-test.env; set +a; node scripts/sandbox/probe.mjs tokenize
+// The key is never printed: every request and response printed here goes through redact().
+// Card data is never typed here: the owner enters a SUMIT test card on the hosted page.
+//
+// Commands:
+//   tokenize [returnPort]  beginredirect in Mode=TokenizeOnly; prints the hosted URL, then
+//                          listens on http://localhost:<returnPort>/return (default 8787) and
+//                          prints the return URL's parameters when the browser comes back.
+//   raw <path> <json>      one call to any read endpoint (Credentials added), printed redacted.
+// Money calls are deliberately not commands: they go through the client with explicit flags
+// once the tokenize facts are recorded.
+import { createServer } from 'node:http';
+import { SumitTokenPayments } from '../../dist/index.js';
+
+const BASE = 'https://api.sumit.co.il';
+const companyId = Number(process.env.SUMIT_TEST_COMPANY_ID);
+const apiKey = process.env.SUMIT_TEST_API_KEY;
+if (!Number.isSafeInteger(companyId) || companyId <= 0 || !apiKey) {
+  console.error('Set SUMIT_TEST_COMPANY_ID and SUMIT_TEST_API_KEY (see the header of this file).');
+  process.exit(2);
+}
+
+/** Replace the API key anywhere it appears, and any value of a key that names a secret. */
+function redact(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  return text
+    .split(apiKey)
+    .join('<API_KEY>')
+    .replace(/("(?:APIKey|CreditCard_Token|Token|CreditCard_CVV)"\s*:\s*)"[^"]*"/gi, '$1"<redacted>"');
+}
+
+/** fetch that records each exchange (status, headers that matter, body) for the report. */
+function recordingFetch(log) {
+  return async (url, init) => {
+    const res = await fetch(url, init);
+    const text = await res.clone().text();
+    log.push({
+      url: String(url),
+      request: JSON.parse(init.body),
+      status: res.status,
+      contentType: res.headers.get('content-type'),
+      location: res.headers.get('location'),
+      body: (() => {
+        try {
+          return JSON.parse(text);
+        } catch {
+          return text.slice(0, 2000);
+        }
+      })(),
+    });
+    return res;
+  };
+}
+
+async function tokenize(port) {
+  const log = [];
+  const client = new SumitTokenPayments({ companyId, apiKey, fetch: recordingFetch(log) });
+  const identifier = `probe-${Date.now()}`;
+  const returnUrl = `http://localhost:${port}/return`;
+  const r = await client.beginTokenize({ identifier, redirectUrl: returnUrl, currency: 'ILS' });
+  console.log(redact({ exchange: log, result: r }));
+  if (!r.ok) process.exit(1);
+
+  console.log(`\nIdentifier: ${identifier}\nOpen this hosted page and enter a SUMIT test card:\n${r.value.redirectUrl}\n`);
+  console.log(`Waiting on ${returnUrl} ...`);
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, `http://localhost:${port}`);
+    if (url.pathname !== '/return') {
+      res.writeHead(404).end();
+      return;
+    }
+    const params = Object.fromEntries(url.searchParams);
+    console.log(
+      redact({
+        at: new Date().toISOString(),
+        method: req.method,
+        paramNames: [...url.searchParams.keys()],
+        params,
+      })
+    );
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end('Recorded. You can close this tab.');
+    server.close();
+  });
+  server.listen(port, '127.0.0.1');
+}
+
+async function raw(path, json) {
+  const body = { Credentials: { CompanyID: companyId, APIKey: apiKey }, ...JSON.parse(json ?? '{}') };
+  const res = await fetch(`${BASE}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    redirect: 'manual',
+  });
+  const text = await res.text();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = text.slice(0, 4000);
+  }
+  console.log(redact({ path, status: res.status, body: parsed }));
+}
+
+const [command, ...args] = process.argv.slice(2);
+if (command === 'tokenize') await tokenize(Number(args[0] ?? 8787));
+else if (command === 'raw' && args[0]?.startsWith('/')) await raw(args[0], args[1]);
+else {
+  console.error('Usage: probe.mjs tokenize [port] | raw </path/> [json]');
+  process.exit(2);
+}
