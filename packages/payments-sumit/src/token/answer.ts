@@ -54,9 +54,11 @@ const DATA_FIELDS: Readonly<Record<MoneyEndpoint, readonly string[]>> = Object.f
   recurring: Object.freeze(['Payment', 'DocumentID', 'CustomerID', 'DocumentDownloadURL', 'RecurringCustomerItemIDs']),
 });
 /**
- * swagger `Typed.Payment` (June 2026), plus the two fields SUMIT's live answer carries that
- * the swagger copy lacks: `ExternalIdentifier` and `DocumentID` (test organization,
- * payments/charge and payments/get, 2026-12-14; fixtures/sumit-live.ts).
+ * swagger `Typed.Payment` as published on 2026-12-14, which added `ExternalIdentifier`
+ * ("Caller-supplied identifier associated with the payment, when available") and `DocumentID`
+ * ("... or zero when no linked document is available") to the June 2026 copy. SUMIT's live
+ * answers carry both (test organization, 2026-12-14; fixtures/sumit-live.ts). The other lists
+ * here are unchanged in that swagger.
  */
 const PAYMENT_FIELDS: readonly string[] = Object.freeze([
   'ID', 'CustomerID', 'Date', 'ValidPayment', 'Status', 'StatusDescription', 'Amount', 'Currency',

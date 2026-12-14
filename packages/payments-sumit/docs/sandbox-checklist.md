@@ -68,10 +68,14 @@ and record the full return URL.
       payment method (same token, last digits, expiry). Inside the charge answer
       `PaymentMethod.CustomerID` is null. (swagger `CardTokenNotNeeded`: saving is the default.)
 - [x] Live answers carry two `Typed.Payment` fields the June 2026 swagger copy lacks:
-      `ExternalIdentifier` (null) and `DocumentID` (0). Both are now read
-      (`src/token/answer.ts`); any other unlisted field still makes an answer unclear.
-- [ ] Can a charge set `Payment.ExternalIdentifier`? (No request field in the June swagger.)
-      If so, it could prove a payment ours by reference (section 6).
+      `ExternalIdentifier` (null) and `DocumentID` (0); the swagger published on 2026-12-14
+      lists both. Both are now read (`src/token/answer.ts`); any other unlisted field still
+      makes an answer unclear. The other schemas the judgement uses are unchanged there.
+- [x] `payments/charge` has no request field that sets `Payment.ExternalIdentifier` (swagger
+      2026-12-14); the hosted billing page (`/billing/payments/beginredirect/`) takes an
+      `ExternalIdentifier` and returns it as `OG-ExternalIdentifier`.
+- [x] The swagger published 2026-12-14 says of `CreditCard_Token`: "expiration is still
+      required", as the live refusal above shows.
 - [ ] Why did the issuer decline (code 004): the card typed, or the test terminal? Record an
       approved test charge.
 - [ ] Design D18 decision (owner): which hosted mode, and where the expiry for
