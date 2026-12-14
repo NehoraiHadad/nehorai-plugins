@@ -1,0 +1,173 @@
+/**
+ * Types of the SUMIT token flow (design D18): a hosted tokenize page, then one server call.
+ */
+import type { OperationCapabilities, ProviderPaymentStatus, RecurringStatus } from '@nehorai/payments';
+
+export type SumitTokenCurrency = 'ILS' | 'USD' | 'EUR';
+
+export interface SumitMoney {
+  /** In the currency's minor unit (agorot, cents). A positive safe integer. */
+  amountMinor: number;
+  currency: SumitTokenCurrency;
+}
+
+export interface SumitTokenPaymentsConfig {
+  companyId: number;
+  apiKey: string;
+  /** Defaults to https://api.sumit.co.il */
+  baseUrl?: string;
+  /**
+   * Per-call timeout. A mutation that times out is `unknown_outcome`, so prefer a long one.
+   * Defaults to 60 000 ms.
+   */
+  timeoutMs?: number;
+  /** Defaults to the global fetch. */
+  fetch?: typeof fetch;
+}
+
+/** The customer a charge is billed to, matched by our id (`Customer.SearchMode` = ExternalIdentifier). */
+export interface SumitTokenCustomer {
+  /** Our stable user id. SUMIT reuses the customer with this ExternalIdentifier. */
+  externalIdentifier: string;
+  name: string;
+  email?: string;
+  phone?: string;
+}
+
+/**
+ * The card as the hosted tokenize page returned it. swagger `Typed.PaymentMethod`:
+ * `CreditCard_Token` is "Reusable SUMIT card token in GUID format… expiration is still required".
+ * UNVERIFIED: which return-URL parameters carry these values (sandbox checklist).
+ */
+export interface SumitCardToken {
+  token: string;
+  expirationMonth: number;
+  expirationYear: number;
+  citizenId?: string;
+  cvv?: string;
+}
+
+/** The line being sold. `id` is a SUMIT income item id; without it SUMIT uses `name`. */
+export interface SumitTokenItem {
+  name: string;
+  id?: number;
+}
+
+export interface BeginTokenizeParams {
+  /**
+   * Our reference for this checkout. SUMIT returns it on the redirect (`Identifier`), which is
+   * how the token is bound to our pending checkout.
+   */
+  identifier: string;
+  /** Where SUMIT sends the buyer back. At most 255 characters (swagger). */
+  redirectUrl: string;
+  currency?: SumitTokenCurrency;
+  merchantNumber?: string;
+}
+
+export interface BeginTokenizeValue {
+  /** The hosted page to send the buyer to. */
+  redirectUrl: string;
+  /** SUMIT documents that the redirect record expires after 15 minutes. */
+  expiresAt: Date;
+}
+
+export interface ChargeWithTokenParams {
+  /**
+   * Our operation key for this charge (rules N9, N38: app-prefixed). Stamped on the document
+   * line (`Items[].Description`). Look it up with findPaymentByReference before any new attempt.
+   */
+  reference: string;
+  customer: SumitTokenCustomer;
+  card: SumitCardToken;
+  amount: SumitMoney;
+  item: SumitTokenItem;
+  /** Whether `amount` includes VAT. SUMIT's own default is false (VAT added on top). */
+  vatIncluded: boolean;
+  /** The document's description. */
+  description?: string;
+}
+
+export interface SubscribeWithTokenParams {
+  /**
+   * Our operation key for this subscription. Stamped on the standing order
+   * (`ChargeRecurringItem.Description`), which findRecurringByReference matches.
+   */
+  reference: string;
+  customer: SumitTokenCustomer;
+  card: SumitCardToken;
+  /** The price of each monthly charge, the first one included. */
+  amount: SumitMoney;
+  item: SumitTokenItem;
+  vatIncluded: boolean;
+}
+
+/** swagger `Typed.Payment`, normalized. Ids are strings (SUMIT ids are int64). */
+export interface SumitTokenPayment {
+  paymentId: string;
+  customerId: string | null;
+  status: ProviderPaymentStatus;
+  /** null when SUMIT's amount or currency is missing or unrecognized. */
+  amount: SumitMoney | null;
+  /** swagger: "Caller-supplied identifier associated with the payment, when available". */
+  externalIdentifier: string | null;
+  authNumber: string | null;
+  documentId: string | null;
+  /** As SUMIT sent it. */
+  date: string | null;
+  /** SUMIT's free-text `Status` / `StatusDescription`, for logs only. */
+  providerStatus: string | null;
+  providerStatusDescription: string | null;
+}
+
+export interface SubscribeWithTokenValue {
+  recurringItemId: string;
+  /** The first charge. */
+  payment: SumitTokenPayment;
+  customerId: string | null;
+  documentId: string | null;
+}
+
+/** swagger `RecurringCustomerItem`, normalized. */
+export interface SumitRecurringItem {
+  recurringItemId: string;
+  status: RecurringStatus;
+  /** SUMIT's status as sent, for logs. */
+  providerStatus: string | null;
+  /** Our reference when we created it. */
+  description: string | null;
+  /** The unit price (major units) and quantity as SUMIT sent them. */
+  unitPrice: number | null;
+  quantity: number | null;
+  dateStart: string | null;
+  dateNextBilling: string | null;
+}
+
+export type SumitCustomerRef = { id: string } | { externalIdentifier: string };
+
+export interface FindPaymentByReferenceParams {
+  /** The window to list (`Date_From` / `Date_To`). It must cover the attempt. */
+  from: Date;
+  to: Date;
+  /**
+   * What an unreferenced payment must match to count as a possible match. Without it every
+   * unreferenced payment in the window is a candidate, so absence is never proven.
+   */
+  binding?: { amount: SumitMoney; customerId?: string };
+  /** At most this many pages of 1000 (default 20). Beyond it the listing is incomplete. */
+  maxPages?: number;
+}
+
+export type SumitTokenOperation = 'beginTokenize' | 'chargeWithToken' | 'subscribeWithToken';
+
+/**
+ * SUMIT takes no idempotency key on these calls. A repeat of a money call is made safe only by
+ * looking up our reference first (`reference_lookup`), and SUMIT documents no bound on when a
+ * payment or standing order becomes visible in its listings (rule N2): a listing that does not
+ * show a lost call's result does not prove it was not applied.
+ */
+export const SUMIT_TOKEN_CAPABILITIES: OperationCapabilities<SumitTokenOperation> = Object.freeze({
+  beginTokenize: { idempotency: 'none', visibilityBoundDocumented: false, movesMoney: false },
+  chargeWithToken: { idempotency: 'reference_lookup', visibilityBoundDocumented: false, movesMoney: true },
+  subscribeWithToken: { idempotency: 'reference_lookup', visibilityBoundDocumented: false, movesMoney: true },
+});

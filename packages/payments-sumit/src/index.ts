@@ -117,3 +117,6 @@ export {
   mapEventToTransactionStatus,
   mapSumitError,
 } from './sumit-types.js';
+
+// Token payments (design D18): hosted TokenizeOnly page, then one typed server call.
+export * from './token/index.js';

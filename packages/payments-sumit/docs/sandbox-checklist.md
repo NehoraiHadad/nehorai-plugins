@@ -1,0 +1,106 @@
+# SUMIT token flow: sandbox checklist
+
+The token client (`SumitTokenPayments`, design D18) is built from the official swagger
+(https://api.sumit.co.il/swagger/v1/swagger.json) and tested against **synthetic** fixtures
+(`__tests__/fixtures/sumit-token.ts`). No live SUMIT call was made. Before any of it reaches
+production, the owner runs each item below once in the SUMIT **test organization**, records
+the raw request and response, and replaces the matching synthetic fixture with the recording.
+
+Every item names what the code assumes today, and what changes if the answer differs.
+
+Rules for the run:
+
+- Test organization only, test cards only. Never the production company.
+- Record full responses (status, body) with the API key removed. Keep each recording under
+  `__tests__/fixtures/` with the date, and update the comment at the top of the fixture file.
+- An answer that contradicts an assumption is a code change in this package, with a test that
+  fails on the old code. It is never patched in an app.
+
+## 1. Tokenize return parameters
+
+Call `beginTokenize({ identifier, redirectUrl })`, complete the hosted page with a test card,
+and record the full return URL.
+
+- [ ] Which query parameters carry the token, the expiration month and year, the citizen id,
+      and our `Identifier`? Exact names and formats.
+- [ ] Is `Identifier` returned exactly as sent (case, encoding)?
+- [ ] Does the return carry anything that proves it came from SUMIT (a signature)? If not, the
+      app treats every parameter as untrusted: it binds the token to the pending checkout by
+      `Identifier`, for the user who owns that checkout, and consumes it once (D18).
+
+Assumed today: nothing. `chargeWithToken` takes `card.{token, expirationMonth, expirationYear,
+citizenId?}` from the caller; no return-URL parser exists, and none is written before this item.
+
+## 2. 3-D Secure
+
+- [ ] Does the hosted `TokenizeOnly` page perform 3-D Secure (with a 3DS test card)?
+- [ ] Does a later `payments/charge` or `recurring/charge` with the token need 3DS again, or
+      fail for a card that requires it?
+
+Assumed today: unknown. D18 condition (a) blocks go-live until this is shown.
+
+## 3. Token lifetime and reuse
+
+- [ ] Can one token be charged twice (two `payments/charge` calls)? Record both responses.
+- [ ] Does a token expire? After how long? What does a charge with an expired token return
+      (Status, `UserErrorMessage`, `Payment.ValidPayment`)?
+- [ ] After `recurring/charge`, are the renewals charged by SUMIT from its own stored card,
+      with no further token from us?
+
+Assumed today: the swagger's "Reusable SUMIT card token". The app must still consume each
+token once (D18), so reuse is never relied on.
+
+## 4. Abandoned page
+
+- [ ] Open `beginTokenize`, then abandon the page. After 15 minutes, does SUMIT keep any record
+      (customer, payment method, document)? Does anything appear in `payments/list`?
+
+Assumed today: `beginTokenize` moves no money and is safe to repeat (`idempotency: 'none'`).
+
+## 5. Status enums
+
+- [ ] `recurring/listforcustomer`: is `Status` serialized as the number or the name?
+      Record one item in each reachable state: 0 Active, 1 Cancelled, 3
+      DisabledFailedBillingPayment, 11 GracePeriod, 12 PendingForFirstPayment, 13
+      CancelledByCustomer, 14 PendingRetry (9 FinishedExpired if reachable).
+- [ ] Is a canceled item listed when `IncludeInactive` is true? (A live check without it,
+      2026-06-17, showed canceled items dropped.)
+- [ ] `Payment.Currency` and the envelope `Status`: number or name?
+
+Assumed today: both forms are accepted; any other value maps to `unknown`
+(`src/token/status.ts`). If canceled items are not listed even with `IncludeInactive`,
+`findRecurringByReference` cannot tell "canceled" from "never created", which matters only for
+an item that is already canceled.
+
+## 6. Lost-response reconciliation
+
+For each money call, simulate a lost response (send the call, drop the connection before
+reading the response, for example with a proxy), then reconcile.
+
+- [ ] `payments/charge`: does `Payment.ExternalIdentifier` carry anything we sent (it has no
+      request field of that name)? Is the reference visible in `payments/list` at all? If not,
+      `findPaymentByReference` can only return `unknown` with candidates (amount, currency,
+      customer) for a lost charge, and every lost charge becomes an operator hold.
+- [ ] `recurring/charge`: is our reference (`ChargeRecurringItem.Description`) returned as the
+      item's `Description` by `listforcustomer`?
+- [ ] How long after the call do the payment and the standing order appear in the listings?
+      (No bound is documented, rule N2.)
+- [ ] What does `listforcustomer` return for an `ExternalIdentifier` that has no customer
+      (BusinessError text)? Today that is `rejected`, never absence.
+
+## 7. Declines and errors
+
+- [ ] A declined card on `payments/charge`: is it `Status` Success with `ValidPayment: false`,
+      or a BusinessError? Record both if both occur.
+- [ ] A declined first payment on `recurring/charge`: does it still create a standing order
+      (`RecurringCustomerItemIDs` non-empty, or an item in `listforcustomer`)?
+- [ ] Is a BusinessError ever returned after money moved? (Today BusinessError is `rejected`:
+      nothing applied.)
+- [ ] Invalid credentials: HTTP 401/403, or a 200 with BusinessError/TechnicalError?
+
+## 8. Amounts and VAT
+
+- [ ] With `VATIncluded: true`, is `Payment.Amount` the amount charged (the `UnitPrice` sent)?
+- [ ] USD and EUR: `UnitPrice` and `Currency` as sent, and `Payment.Currency` as returned.
+
+Recording each answer here, with the date, closes the item.
