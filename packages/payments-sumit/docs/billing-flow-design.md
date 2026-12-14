@@ -70,10 +70,24 @@ Judgement:
 Core (`lookupPermitsCreate`): own and inherited keys checked, `Date.prototype.getTime.call` on a
 copied time, a bound of 0 valid.
 
+## Live facts (test organization, 2026-12-14)
+
+- A declined attempt on the billing page (issuer code 003) leaves a payment with
+  `ValidPayment: false`, `DocumentID` 0, and **`ExternalIdentifier` = our reference**: the page
+  carries our reference onto the payment, so `payments/list` finds it by reference even when the
+  buyer never returns. A card refused on the page as invalid leaves no payment.
+- The customer is created, and the declined card is saved on it as its active payment method.
+  A saved card is therefore no proof of a payment.
+- The page stays payable after a decline, so one reference can carry several attempts.
+  Confirmation judges every payment with our reference: at most one valid payment of the exact
+  amount and currency; declined ones are expected.
+- A declined attempt does not reach `RedirectURL`.
+
 ## Open, from the live probes
 
-- Does the billing page set `Payment.ExternalIdentifier` to our reference? If so,
-  `findPaymentByReference` can return `found` (today: never).
+- Does the page stay payable after a successful payment (a second charge on one reference)?
+- Can `findPaymentByReference` return `found` on an exact `Payment.ExternalIdentifier` echo?
+  (A billing-page payment echoes it; a token charge does not.)
 - `payments/get` after a paid page: `ValidPayment`, document, customer, saved card and expiry.
 - `recurring/charge` with `PaymentMethod` omitted and `Date_Start` ahead: charged today or not,
   the item's status, the answer's shape (`Payment` null?).

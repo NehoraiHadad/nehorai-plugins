@@ -87,6 +87,23 @@ and record the full return URL.
 Assumed today: nothing. `chargeWithToken` takes `card.{token, expirationMonth, expirationYear,
 citizenId?}` from the caller; no return-URL parser exists, and none is written before this item.
 
+## 1b. Hosted billing page (D18 option B)
+
+- [x] `/billing/payments/beginredirect/` answers HTTP 200, Status 0, `Data` = `{ RedirectURL }`;
+      the link is `https://pay.sumit.co.il/<org>/a/redirectpayment/?redirectid=<uuid>` (no key in
+      it). The page shows a test-terminal banner, the amount, the item with our reference, the
+      customer and a card field (2026-12-14).
+- [x] A declined attempt (code 003) leaves a payment with `ValidPayment: false`, `DocumentID` 0
+      and `ExternalIdentifier` equal to our reference; it is listed by `payments/list`. A card
+      refused on the page as invalid leaves no payment. The customer is created and the declined
+      card saved on it. The page stays payable after a decline, and the decline does not reach
+      `RedirectURL` (2026-12-14). See docs/billing-flow-design.md.
+- [ ] An approved payment on the page: the return parameters, `payments/get`, the document, the
+      saved card; does the page stay payable after it?
+- [ ] Which test cards the test terminal approves: entries 2 (Mastercard ****0772, code 004),
+      7 (Visa ****1341, invalid on the page) and 8 (Visa ****4982, code 003) of SUMIT's
+      published list all failed (2026-12-14). Asked SUMIT; does the ended trial block approvals?
+
 ## 2. 3-D Secure
 
 - [ ] Does the hosted `TokenizeOnly` page perform 3-D Secure (with a 3DS test card)?
