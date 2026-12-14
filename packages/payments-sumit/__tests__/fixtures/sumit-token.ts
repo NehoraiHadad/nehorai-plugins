@@ -2,7 +2,8 @@
  * SUMIT token-flow fixtures.
  *
  * SYNTHETIC: shaped field by field from the official swagger
- * (https://api.sumit.co.il/swagger/v1/swagger.json, schemas named per fixture), NOT recorded.
+ * (https://api.sumit.co.il/swagger/v1/swagger.json, the June 2026 copy; schemas named per
+ * fixture), NOT recorded. Every field is one that schema has.
  * No live SUMIT call was made. Replace each one with a recording from the test organization
  * when the sandbox checklist (docs/sandbox-checklist.md) is run; keep the export names.
  */
@@ -34,7 +35,7 @@ export const beginRedirectData = {
   RedirectURL: 'https://pay.sumit.co.il/creditguy/gateway/redirect/?id=SYNTHETIC',
 };
 
-/** Typed.Payment */
+/** Typed.Payment, of 49.90 ILS: the amount of `PURCHASE_AMOUNT`. */
 export const validPayment = {
   ID: 900000001,
   CustomerID: 800000001,
@@ -49,9 +50,13 @@ export const validPayment = {
   FirstPaymentAmount: null,
   NonFirstPaymentAmount: null,
   RecurringCustomerItemIDs: null,
-  ExternalIdentifier: null,
-  DocumentID: 600000001,
 };
+
+/** What the tests buy: exactly the amount of `validPayment`, so only a broken envelope can fail it. */
+export const PURCHASE_AMOUNT = { amountMinor: 4990, currency: 'ILS' as const };
+
+/** The first payment of a standing order: `validPayment` naming the order it belongs to. */
+export const validRecurringPayment = { ...validPayment, RecurringCustomerItemIDs: [500000001] };
 
 export const declinedPayment = {
   ...validPayment,
@@ -60,10 +65,9 @@ export const declinedPayment = {
   Status: '033',
   StatusDescription: 'Card declined',
   AuthNumber: null,
-  DocumentID: null,
 };
 
-/** Billing_Payments_Charge_Response.Data */
+/** Payments_Charge_Response.Data */
 export const chargeData = (payment: unknown = validPayment) => ({
   Payment: payment,
   DocumentID: 600000001,
@@ -72,16 +76,19 @@ export const chargeData = (payment: unknown = validPayment) => ({
   DocumentDownloadURL: 'https://app.sumit.co.il/SYNTHETIC',
 });
 
-/** Billing_Recurring_Charge_Response.Data */
-export const recurringChargeData = (payment: unknown = validPayment, ids: unknown = [500000001]) => ({
+/**
+ * Recurring_Charge_Response.Data. Both arguments are required: `ids` is what the response says,
+ * and `'absent'` leaves the field out entirely.
+ */
+export const recurringChargeData = (payment: unknown, ids: unknown) => ({
   Payment: payment,
   DocumentID: 600000001,
   CustomerID: 800000001,
   DocumentDownloadURL: 'https://app.sumit.co.il/SYNTHETIC',
-  RecurringCustomerItemIDs: ids,
+  ...(ids === 'absent' ? {} : { RecurringCustomerItemIDs: ids }),
 });
 
-/** Billing_Payments_List_Response.Data */
+/** Payments_List_Response.Data */
 export const paymentsListData = (Payments: unknown[], HasNextPage: unknown = false) => ({ Payments, HasNextPage });
 
 /** RecurringCustomerItem */
@@ -99,5 +106,5 @@ export const recurringItem = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-/** Billing_Recurring_ListForCustomer_Response.Data */
+/** Recurring_ListForCustomer_Response.Data */
 export const recurringListData = (RecurringItems: unknown[]) => ({ RecurringItems });

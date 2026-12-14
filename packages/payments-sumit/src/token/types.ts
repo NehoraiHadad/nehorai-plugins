@@ -41,9 +41,10 @@ export interface SumitTokenCustomer {
 }
 
 /**
- * The card as the hosted tokenize page returned it. swagger `Typed.PaymentMethod`:
- * `CreditCard_Token` is "Reusable SUMIT card token in GUID format… expiration is still required".
- * UNVERIFIED: which return-URL parameters carry these values (sandbox checklist).
+ * The card as the hosted tokenize page returned it, sent as swagger `Typed.PaymentMethod`
+ * (`CreditCard_Token`, `CreditCard_ExpirationMonth` / `_ExpirationYear`, both "Required for
+ * credit card"). UNVERIFIED: which return-URL parameters carry these values, and whether the
+ * token can be used more than once (sandbox checklist).
  */
 export interface SumitCardToken {
   token: string;
@@ -81,7 +82,8 @@ export interface BeginTokenizeValue {
 export interface ChargeWithTokenParams {
   /**
    * Our operation key for this charge (rules N9, N38: app-prefixed). Stamped on the document
-   * line (`Items[].Description`). Look it up with findPaymentByReference before any new attempt.
+   * line (`Items[].Description`). No payment field returns it (swagger `Typed.Payment`), so after
+   * an `unknown_outcome` findPaymentByReference can prove only that nothing was charged.
    */
   reference: string;
   customer: SumitTokenCustomer;
@@ -106,17 +108,17 @@ export interface SubscribeWithTokenParams {
   item: SumitTokenItem;
 }
 
-/** swagger `Typed.Payment`, normalized. Ids are strings (SUMIT ids are int64). */
+/**
+ * swagger `Typed.Payment`, normalized. Ids are strings (SUMIT ids are int64), and only positive
+ * integers we hold exactly; anything else is null.
+ */
 export interface SumitTokenPayment {
   paymentId: string;
   customerId: string | null;
   status: ProviderPaymentStatus;
   /** null when SUMIT's amount or currency is missing or unrecognized. */
   amount: SumitMoney | null;
-  /** swagger: "Caller-supplied identifier associated with the payment, when available". */
-  externalIdentifier: string | null;
   authNumber: string | null;
-  documentId: string | null;
   /** As SUMIT sent it. */
   date: string | null;
   /**
@@ -129,10 +131,18 @@ export interface SumitTokenPayment {
   providerStatusDescription: string | null;
 }
 
+export interface ChargeWithTokenValue {
+  payment: SumitTokenPayment;
+  /** swagger `Payments_Charge_Response`: `CustomerID`, `DocumentID`. */
+  customerId: string | null;
+  documentId: string | null;
+}
+
 export interface SubscribeWithTokenValue {
   recurringItemId: string;
   /** The first charge. */
   payment: SumitTokenPayment;
+  /** swagger `Recurring_Charge_Response`: `CustomerID`, `DocumentID`. */
   customerId: string | null;
   documentId: string | null;
 }
@@ -156,16 +166,13 @@ export interface SumitTokenRecurringItem {
 export type SumitCustomerRef = { id: string } | { externalIdentifier: string };
 
 export interface FindPaymentByReferenceParams {
-  /** The window to list (`Date_From` / `Date_To`). It must cover the attempt. */
+  /**
+   * The window to list (`Date_From` / `Date_To`). It must cover the attempt with a margin: the
+   * time zone SUMIT applies is UNVERIFIED.
+   */
   from: Date;
   to: Date;
-  /**
-   * What a payment without our reference must match to count as a possible match: the final
-   * amount charged, and the SUMIT customer when known. Without it every payment in the window is
-   * a candidate, so absence is never proven.
-   */
-  binding?: { amount: SumitMoney; customerId?: string };
-  /** At most this many pages of 1000 (default 20). Beyond it the listing is incomplete. */
+  /** At most this many requests (default 20). Beyond it the listing is incomplete. */
   maxPages?: number;
 }
 

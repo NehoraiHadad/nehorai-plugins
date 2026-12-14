@@ -75,15 +75,25 @@ an item that is already canceled.
 ## 6. Lost-response reconciliation
 
 For each money call, simulate a lost response (send the call, drop the connection before
-reading the response, for example with a proxy), then reconcile.
+reading the response, for example with a proxy), then reconcile. The rules the lookups follow
+until then are in `src/token/evidence.ts`: only a positive echo of our reference proves an
+object ours, and only a field with verified meaning rules one out.
 
-- [ ] `payments/charge`: does `Payment.ExternalIdentifier` carry anything we sent (it has no
-      request field of that name)? Is the reference visible in `payments/list` at all? Until this
-      is answered, every payment that matches the binding (amount, currency, customer) is a
-      candidate whatever its `ExternalIdentifier`, so a lost charge with such a payment is
-      `unknown` and becomes an operator hold.
-- [ ] `recurring/charge`: is our reference (`ChargeRecurringItem.Description`) returned as the
-      item's `Description` by `listforcustomer`?
+- [ ] `payments/charge`: the official `Typed.Payment` schema has no field that returns a
+      reference we send. Does any payment field or any other endpoint return our
+      `Items[].Description` (for example the document's lines)? Until one does,
+      `findPaymentByReference` never returns `found`, and proves absence only from a complete,
+      empty window: a lost charge in a window with any payment becomes an operator hold.
+- [ ] Which payment fields can rule a payment out once their meaning is recorded here: the
+      amount with `VATIncluded: true` (section 8), the currency, `CustomerID` for a customer
+      matched by `ExternalIdentifier` (always the same customer, or sometimes a new one)?
+- [ ] `payments/list` paging: is `StartIndex` a row offset, how many rows does a page hold, and
+      can a page be short before the last? (Today the next `StartIndex` is the rows received so
+      far, and an empty page that promises more ends the listing as incomplete.)
+- [ ] `payments/list` window: which time zone do `Date_From` / `Date_To` use?
+- [ ] `recurring/charge`: is our reference (`ChargeRecurringItem.Description`) returned unchanged
+      as the item's `Description` by `listforcustomer`? (Today an item with another description
+      is ruled out only when another item in the same listing echoes our reference.)
 - [ ] How long after the call do the payment and the standing order appear in the listings?
       (No bound is documented, rule N2.)
 - [ ] What does `listforcustomer` return for an `ExternalIdentifier` that has no customer
@@ -98,9 +108,13 @@ reading the response, for example with a proxy), then reconcile.
       `listforcustomer`)? Is `RecurringCustomerItemIDs` an explicit empty list on a decline, or
       absent? (Today only an explicit empty list, with no ids on the payment, is `rejected`; an
       absent or null list is `unknown_outcome`.)
-- [ ] Is a BusinessError ever returned after money moved? Does a BusinessError ever carry
-      `Data`? (Today a BusinessError without `Data` is `rejected`, nothing applied; one with
-      `Data` is `unknown_outcome`.)
+- [ ] Is a BusinessError ever returned after money moved, and which BusinessErrors on a money
+      call prove nothing was applied? (Today every BusinessError on a money call is
+      `unknown_outcome`; on a read it is `rejected`.)
+- [ ] Which socket errors does a refused or unresolvable SUMIT host produce on the deployed
+      runtime? (Today `not_sent` needs `getaddrinfo` with ENOTFOUND / EAI_AGAIN, or `connect`
+      with ECONNREFUSED / EHOSTUNREACH / ENETUNREACH, on every address tried; checked on Node
+      22.19.)
 - [ ] Does any endpoint answer with a redirect (3xx)? Redirects are not followed; a money call
       that gets one is `unknown_outcome`.
 - [ ] Invalid credentials: HTTP 401/403, or a 200 with BusinessError/TechnicalError?

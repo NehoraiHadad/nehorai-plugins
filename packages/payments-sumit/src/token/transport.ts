@@ -8,18 +8,18 @@
  *
  * Mutations (calls that may move money or create a standing order):
  * - the request could not be built (our input)                        → `invalid_request`, nothing sent
- * - the connection was never made (DNS failure, connection refused)   → `not_sent`
+ * - the connection was never made: a DNS lookup (`getaddrinfo`) or a connect (`connect`) failed
+ *   with one of the codes below, both named on the same error           → `not_sent`
  * - HTTP 401 / 403                                                     → `unauthorized`
- * - `Status` BusinessError with no `Data`                              → `rejected`
- * - anything else that is not a well-formed Success: a timeout, a reset, a redirect, any other
- *   non-2xx (5xx, 429, 400, ...), a body that is not JSON or not an envelope, TechnicalError, an
- *   unrecognized Status, a BusinessError that carries `Data` (it may describe a payment or
- *   standing order that was made)                                       → `unknown_outcome`
+ * - anything else that is not a well-formed Success: a timeout, a reset, a socket error in any
+ *   other phase, a redirect, any other non-2xx (5xx, 429, 400, ...), a body that is not JSON or
+ *   not an envelope, TechnicalError, an unrecognized Status, and BusinessError
+ *                                                                       → `unknown_outcome`
  *
  * A mutation that was sent and not clearly answered may have been applied. It is resolved by a
- * reference lookup, never by sending it again (rule M3). UNVERIFIED: that a BusinessError without
- * Data means SUMIT applied nothing. It is the documented "business" refusal (a decline, invalid
- * input), and is mapped to `rejected` on that basis; the sandbox checklist confirms it.
+ * reference lookup, never by sending it again (rule M3). BusinessError is among them: SUMIT does
+ * not document that it means nothing was applied (UNVERIFIED, docs/sandbox-checklist.md). A
+ * declined card is a Success whose payment has `ValidPayment: false`, decided by the caller.
  *
  * Redirects are not followed (`redirect: 'manual'`): following one would send the POST again.
  *
@@ -44,10 +44,20 @@ export interface SumitTransportConfig {
   fetch: typeof fetch;
 }
 
-/** Connection errors that happen before any byte of the request reaches SUMIT. */
-const NOT_SENT_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH']);
+/**
+ * Failures that happen before any byte of the request can reach SUMIT: the system call and the
+ * code, named together on one error. The same code in another phase (a `read`, a `write`)
+ * proves nothing. Checked on Node 22.19: fetch puts the socket error in `cause`
+ * (`{ code: 'ENOTFOUND', syscall: 'getaddrinfo' }`, `{ code: 'ECONNREFUSED', syscall: 'connect' }`);
+ * for a host with several addresses `cause` is an AggregateError whose `errors` each carry
+ * the code and syscall, and only when every attempt provably failed to connect was nothing sent.
+ */
+const NOT_SENT: Readonly<Record<string, readonly string[]>> = {
+  getaddrinfo: ['ENOTFOUND', 'EAI_AGAIN'],
+  connect: ['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'],
+};
 
-/** The `cause.code` of a fetch failure (undici puts the socket error in `cause`). */
+/** The first error in the cause chain that names a code, for the message. */
 function errorCode(e: unknown): string | undefined {
   for (let x: unknown = e, depth = 0; x && typeof x === 'object' && depth < 5; depth++) {
     const code = (x as { code?: unknown }).code;
@@ -57,6 +67,17 @@ function errorCode(e: unknown): string | undefined {
   return undefined;
 }
 
+/** Whether the error proves the request never left: see NOT_SENT. */
+function provablyNotSent(e: unknown, depth = 0): boolean {
+  if (!e || typeof e !== 'object' || depth > 5) return false;
+  const { code, syscall, errors, cause } = e as { code?: unknown; syscall?: unknown; errors?: unknown; cause?: unknown };
+  if (Array.isArray(errors)) return errors.length > 0 && errors.every((x) => provablyNotSent(x, depth + 1));
+  if (typeof code === 'string') {
+    return typeof syscall === 'string' && Object.hasOwn(NOT_SENT, syscall) && NOT_SENT[syscall].includes(code);
+  }
+  return provablyNotSent(cause, depth + 1);
+}
+
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
 
 function statusOf(v: unknown): 'success' | 'business' | 'technical' | undefined {
@@ -64,14 +85,6 @@ function statusOf(v: unknown): 'success' | 'business' | 'technical' | undefined 
   if (v === 1 || v === 'BusinessError') return 'business';
   if (v === 2 || v === 'TechnicalError') return 'technical';
   return undefined;
-}
-
-/** `Data` that says anything at all: not absent, null, or an empty object or array. */
-function hasData(v: unknown): boolean {
-  if (v === undefined || v === null) return false;
-  if (Array.isArray(v)) return v.length > 0;
-  if (typeof v === 'object') return Object.keys(v as object).length > 0;
-  return true;
 }
 
 type Kind<C extends CallKind> = C extends 'read' ? ReadErrorKind : MutationErrorKind;
@@ -111,7 +124,7 @@ export async function callSumit<C extends CallKind>(
   } catch (e) {
     const code = errorCode(e);
     const message = `SUMIT ${path}: ${e instanceof Error ? e.message : String(e)}${code ? ` (${code})` : ''}`;
-    if (code && NOT_SENT_CODES.has(code)) {
+    if (provablyNotSent(e)) {
       return providerError((isRead ? 'unavailable' : 'not_sent') as Kind<C>, message, { providerCode: code });
     }
     return lost(message, code ? { providerCode: code } : {});
@@ -138,12 +151,12 @@ export async function callSumit<C extends CallKind>(
   const extra = { httpStatus: res.status, ...(providerCode !== undefined ? { providerCode } : {}) };
 
   if (status === 'success') return providerOk(env.Data);
-  if (status === 'business' && (isRead || !hasData(env.Data))) {
+  if (status === 'business' && isRead) {
     return providerError('rejected' as Kind<C>, `SUMIT ${path}: ${detail ?? 'BusinessError'}`, extra);
   }
   const why =
     status === 'business'
-      ? `BusinessError that carries Data${detail ? ` (${detail})` : ''}; it may describe work that was done`
+      ? `BusinessError${detail ? ` (${detail})` : ''}; SUMIT does not document that nothing was applied`
       : status === 'technical'
         ? `TechnicalError${detail ? `: ${detail}` : ''}`
         : `unrecognized Status ${providerCode ?? typeof env.Status}`;

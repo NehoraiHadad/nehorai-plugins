@@ -10,7 +10,8 @@
  * - `retryable` always equals the core's default for the kind;
  * - status maps are total: every documented provider value maps explicitly, anything else is
  *   `unknown`;
- * - a lookup never returns `proven_absent` from an incomplete listing.
+ * - a lookup gives exactly the result each scenario states (status, found id or candidate ids,
+ *   request count), and never `proven_absent` from an incomplete listing.
  *
  * It takes the test runner's `describe` / `it` / `expect`, so it has no runner dependency.
  */
@@ -39,16 +40,45 @@ export interface Fault {
   read: ProviderErrorKind;
 }
 
-const socketError = (code: string) => () => Object.assign(new TypeError('fetch failed'), { cause: { code } });
+/**
+ * A fetch failure shaped as Node 22's fetch throws it (checked on 22.19): a TypeError whose
+ * `cause` is the socket error, with its code and the system call that failed.
+ */
+const socketError = (code: string, syscall?: string) => () =>
+  Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(code), { code, ...(syscall ? { syscall } : {}) }) });
+
+/** A host with several addresses: `cause` is an AggregateError of one socket error per attempt. */
+const aggregateError = (...attempts: Array<[code: string, syscall: string]>) => () =>
+  Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(
+      new AggregateError(attempts.map(([code, syscall]) => Object.assign(new Error(code), { code, syscall }))),
+      { code: attempts[0][0] }
+    ),
+  });
 
 /**
  * Transport faults whose meaning does not depend on the provider. Faults whose meaning does
  * (a 400, a 429, the provider's own error envelope) come from the adapter's target.
  */
 export const TRANSPORT_FAULTS: readonly Fault[] = Object.freeze([
-  { name: 'DNS failure', reply: { throws: socketError('ENOTFOUND') }, mutation: 'not_sent', read: 'unavailable' },
-  { name: 'connection refused', reply: { throws: socketError('ECONNREFUSED') }, mutation: 'not_sent', read: 'unavailable' },
-  { name: 'connection reset', reply: { throws: socketError('ECONNRESET') }, mutation: 'unknown_outcome', read: 'unavailable' },
+  { name: 'DNS failure', reply: { throws: socketError('ENOTFOUND', 'getaddrinfo') }, mutation: 'not_sent', read: 'unavailable' },
+  { name: 'DNS try-again', reply: { throws: socketError('EAI_AGAIN', 'getaddrinfo') }, mutation: 'not_sent', read: 'unavailable' },
+  { name: 'connection refused', reply: { throws: socketError('ECONNREFUSED', 'connect') }, mutation: 'not_sent', read: 'unavailable' },
+  {
+    name: 'connection refused on every address',
+    reply: { throws: aggregateError(['ECONNREFUSED', 'connect'], ['ECONNREFUSED', 'connect']) },
+    mutation: 'not_sent',
+    read: 'unavailable',
+  },
+  {
+    name: 'refused on one address, reset on another',
+    reply: { throws: aggregateError(['ECONNREFUSED', 'connect'], ['ECONNRESET', 'read']) },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  { name: 'a not-sent code without its system call', reply: { throws: socketError('ECONNREFUSED') }, mutation: 'unknown_outcome', read: 'unavailable' },
+  { name: 'host unreachable while reading', reply: { throws: socketError('EHOSTUNREACH', 'read') }, mutation: 'unknown_outcome', read: 'unavailable' },
+  { name: 'connection reset', reply: { throws: socketError('ECONNRESET', 'read') }, mutation: 'unknown_outcome', read: 'unavailable' },
   { name: 'socket closed', reply: { throws: socketError('UND_ERR_SOCKET') }, mutation: 'unknown_outcome', read: 'unavailable' },
   {
     name: 'timeout',
@@ -98,13 +128,17 @@ export interface ConformanceTarget {
    * many candidates (for `unknown`), and how many requests it makes. Include sequences where the
    * listing is incomplete or unreadable: those must never be `proven_absent`.
    */
-  lookups?: Record<string, { call: Call<Lookup<unknown>>; scenarios: ReadonlyArray<LookupScenario> }>;
+  lookups?: Record<string, { call: Call<Lookup<unknown>>; idOf: (value: unknown) => string; scenarios: ReadonlyArray<LookupScenario> }>;
 }
 
 export interface LookupScenario {
   name: string;
   replies: readonly FakeReply[];
-  expect: { status: 'found' | 'proven_absent' | 'unknown'; candidates?: number; calls: number };
+  /** The exact result: the found object's id, or the candidates' ids (in any order). */
+  expect:
+    | { status: 'found'; id: string; calls: number }
+    | { status: 'proven_absent'; calls: number }
+    | { status: 'unknown'; candidateIds: readonly string[]; calls: number };
   /** True when the replies leave the listing incomplete or unreadable. */
   incomplete?: boolean;
 }
@@ -209,9 +243,13 @@ export function runConformance(target: ConformanceTarget, { describe, it, expect
             expect(r.ok, `${name} / ${scenario.name}: must answer`).toBe(true);
             if (!r.ok) return;
             if (scenario.incomplete) expect(r.value.status, 'absence is proven only by a complete listing').not.toBe('proven_absent');
-            expect(r.value.status, `${name} / ${scenario.name}`).toBe(scenario.expect.status);
-            if (r.value.status === 'unknown' && scenario.expect.candidates !== undefined) {
-              expect(r.value.candidates.length, `${name} / ${scenario.name}: candidates`).toBe(scenario.expect.candidates);
+            const want = scenario.expect;
+            expect(r.value.status, `${name} / ${scenario.name}`).toBe(want.status);
+            if (r.value.status === 'found' && want.status === 'found') {
+              expect(lookup.idOf(r.value.value), `${name} / ${scenario.name}: found`).toBe(want.id);
+            }
+            if (r.value.status === 'unknown' && want.status === 'unknown') {
+              expect(r.value.candidates.map(lookup.idOf).sort(), `${name} / ${scenario.name}: candidates`).toEqual([...want.candidateIds].sort());
             }
             expect(calls(), `${name} / ${scenario.name}: requests`).toBe(scenario.expect.calls);
           });

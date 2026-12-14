@@ -31,13 +31,22 @@ async function failuresOf(target: ConformanceTarget): Promise<string[]> {
 }
 
 /** A toy adapter that classifies like the contract says. */
+/** Not sent: a DNS lookup or a connect failed, on every address tried. */
+function notSent(c: unknown): boolean {
+  const { code, syscall, errors } = (c ?? {}) as { code?: string; syscall?: string; errors?: unknown[] };
+  if (Array.isArray(errors)) return errors.length > 0 && errors.every(notSent);
+  return (
+    (syscall === 'getaddrinfo' && (code === 'ENOTFOUND' || code === 'EAI_AGAIN')) ||
+    (syscall === 'connect' && (code === 'ECONNREFUSED' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH'))
+  );
+}
+
 async function classify(fetch: typeof globalThis.fetch, kind: 'read' | 'mutation'): Promise<ProviderResult<unknown>> {
   let res: Response;
   try {
     res = await fetch('https://provider.test/x', { method: 'POST' });
   } catch (e) {
-    const code = (e as { cause?: { code?: string } }).cause?.code;
-    if (code === 'ENOTFOUND' || code === 'ECONNREFUSED') return providerError(kind === 'read' ? 'unavailable' : 'not_sent', 'not sent');
+    if (notSent((e as { cause?: unknown }).cause)) return providerError(kind === 'read' ? 'unavailable' : 'not_sent', 'not sent');
     return providerError(kind === 'read' ? 'unavailable' : 'unknown_outcome', 'lost');
   }
   if (res.status === 401 || res.status === 403) return providerError('unauthorized', 'auth');
@@ -72,9 +81,10 @@ const good: ConformanceTarget = {
         if (!page.complete) return providerOk({ status: 'unknown', reason: 'incomplete', candidates: page.items });
         return providerOk(page.items.length === 1 ? { status: 'found', value: page.items[0] } : { status: 'proven_absent' });
       },
+      idOf: (v) => String(v),
       scenarios: [
-        { name: 'cap hit', replies: [reply({ items: [], complete: false })], expect: { status: 'unknown', candidates: 0, calls: 1 }, incomplete: true },
-        { name: 'ours', replies: [reply({ items: ['a'], complete: true })], expect: { status: 'found', calls: 1 } },
+        { name: 'cap hit', replies: [reply({ items: ['b'], complete: false })], expect: { status: 'unknown', candidateIds: ['b'], calls: 1 }, incomplete: true },
+        { name: 'ours', replies: [reply({ items: ['a'], complete: true })], expect: { status: 'found', id: 'a', calls: 1 } },
         { name: 'none', replies: [reply({ items: [], complete: true })], expect: { status: 'proven_absent', calls: 1 } },
       ],
     },
@@ -132,11 +142,47 @@ describe('the conformance suite', () => {
   });
 
   it('fails a lookup that pages more than it should', async () => {
+    // Makes one request too many but still returns the right answer: only the count shows it.
     const paging = {
       ...good,
-      lookups: { find: { ...good.lookups!.find, call: async (f: typeof fetch) => { await f('x'); return good.lookups!.find.call(f); } } },
+      lookups: {
+        find: {
+          ...good.lookups!.find,
+          call: async (f: typeof fetch) => {
+            const r = await good.lookups!.find.call(f);
+            await f('x').catch(() => undefined);
+            return r;
+          },
+        },
+      },
     };
-    expect((await failuresOf(paging)).length).toBeGreaterThan(0);
+    expect(await failuresOf(paging)).toEqual([
+      'toy conformance > lookup find > cap hit → unknown in 1 request(s)',
+      'toy conformance > lookup find > ours → found in 1 request(s)',
+      'toy conformance > lookup find > none → proven_absent in 1 request(s)',
+    ]);
+  });
+
+  it('fails a lookup that finds the wrong object or drops a candidate', async () => {
+    const wrong = {
+      ...good,
+      lookups: {
+        find: {
+          ...good.lookups!.find,
+          call: async (f: typeof fetch) => {
+            const r = await good.lookups!.find.call(f);
+            if (!r.ok) return r;
+            if (r.value.status === 'found') return providerOk({ status: 'found' as const, value: 'z' });
+            if (r.value.status === 'unknown') return providerOk({ ...r.value, candidates: [] });
+            return r;
+          },
+        },
+      },
+    };
+    expect(await failuresOf(wrong)).toEqual([
+      'toy conformance > lookup find > cap hit → unknown in 1 request(s)',
+      'toy conformance > lookup find > ours → found in 1 request(s)',
+    ]);
   });
 
   it('fails a target without an incomplete lookup scenario', async () => {
