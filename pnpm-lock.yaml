@@ -126,11 +126,10 @@ importers:
         version: 3.2.4(@types/node@22.19.10)(yaml@2.9.1)
 
   packages/payments-drizzle:
-    dependencies:
-      '@nehorai/payments':
-        specifier: ^0.2.0
-        version: 0.2.0
     devDependencies:
+      '@nehorai/payments':
+        specifier: workspace:*
+        version: link:../payments
       '@types/node':
         specifier: ^22.13.4
         version: 22.19.10
@@ -148,11 +147,10 @@ importers:
         version: 5.9.3
 
   packages/payments-il:
-    dependencies:
+    devDependencies:
       '@nehorai/payments':
         specifier: workspace:*
         version: link:../payments
-    devDependencies:
       '@types/node':
         specifier: ^22.13.4
         version: 22.19.10
@@ -165,13 +163,13 @@ importers:
 
   packages/payments-nextjs:
     dependencies:
-      '@nehorai/payments':
-        specifier: workspace:*
-        version: link:../payments
       zod:
         specifier: ^3.22.0
         version: 3.25.76
     devDependencies:
+      '@nehorai/payments':
+        specifier: workspace:*
+        version: link:../payments
       '@types/node':
         specifier: ^22.13.4
         version: 22.19.10
@@ -190,13 +188,13 @@ importers:
 
   packages/payments-paypal:
     dependencies:
-      '@nehorai/payments':
-        specifier: ^0.2.0
-        version: 0.2.0
       zod:
         specifier: ^3.25.0
         version: 3.25.76
     devDependencies:
+      '@nehorai/payments':
+        specifier: workspace:*
+        version: link:../payments
       '@types/node':
         specifier: ^22.13.4
         version: 22.19.10
@@ -211,11 +209,10 @@ importers:
         version: 3.2.4(@types/node@22.19.10)(yaml@2.9.1)
 
   packages/payments-stripe:
-    dependencies:
+    devDependencies:
       '@nehorai/payments':
         specifier: workspace:*
         version: link:../payments
-    devDependencies:
       '@types/node':
         specifier: ^22.13.4
         version: 22.19.10
@@ -230,11 +227,10 @@ importers:
         version: 5.9.3
 
   packages/payments-sumit:
-    dependencies:
-      '@nehorai/payments':
-        specifier: workspace:^
-        version: link:../payments
     devDependencies:
+      '@nehorai/payments':
+        specifier: workspace:*
+        version: link:../payments
       '@types/node':
         specifier: ^22.13.4
         version: 22.19.10
@@ -741,9 +737,6 @@ packages:
   '@manypkg/tools@2.1.2':
     resolution: {integrity: sha512-6QEf6yqFbETdwGITKq57aYoPfX/3K8XFNwsAlx0C1M7o8cb79sv1M3w+tWuWvIcSbNqrLF7OD7YpZMVVz335hQ==}
     engines: {node: '>=20.0.0'}
-
-  '@nehorai/payments@0.2.0':
-    resolution: {integrity: sha512-EveHr+OrPgCpfOj4actb4U9qg/jdi7yzyayqOCfQrnjyjuvb3yDXUzsVcMt4g0MiqLNYNeeky14kYBu/PEc23w==}
 
   '@next/env@15.5.12':
     resolution: {integrity: sha512-pUvdJN1on574wQHjaBfNGDt9Mz5utDSZFsIIQkMzPgNS8ZvT4H2mwOrOIClwsQOb6EGx5M76/CZr6G8i6pSpLg==}
@@ -2717,10 +2710,6 @@ snapshots:
       jju: 1.4.0
       tinyglobby: 0.2.15
       yaml: 2.9.1
-
-  '@nehorai/payments@0.2.0':
-    dependencies:
-      uuid: 11.1.0
 
   '@next/env@15.5.12': {}
 

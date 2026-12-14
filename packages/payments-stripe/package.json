@@ -12,20 +12,21 @@
       "require": "./dist/index.cjs"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "prepublishOnly": "pnpm build"
   },
-  "dependencies": {
-    "@nehorai/payments": "workspace:*"
-  },
   "peerDependencies": {
+    "@nehorai/payments": "workspace:^",
     "stripe": ">=14.0.0"
   },
   "devDependencies": {
+    "@nehorai/payments": "workspace:*",
     "stripe": "^17.0.0",
     "typescript": "^5.7.3",
     "tsup": "^8.0.0",
