@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { git as gitRaw, listAt, packagesAt } from './lib/git-tree.mjs';
 import { checkPacked, planRelease, tagFor } from './lib/release-plan.mjs';
+import { isChangesetFile } from './lib/changeset-coverage.mjs';
 import { readTarballManifest } from './lib/tarball.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -83,7 +84,7 @@ const { errors, toPublish, tagsToPush } = planRelease({
   branch: git(['rev-parse', '--abbrev-ref', 'HEAD']),
   head,
   originMain: git(['rev-parse', 'origin/main']),
-  pendingChangesets: listAt(head, '.changeset', root).filter((f) => f.endsWith('.md') && f !== 'README.md'),
+  pendingChangesets: listAt(head, '.changeset', root).filter((f) => isChangesetFile(`.changeset/${f}`)),
 });
 
 if (errors.length) {

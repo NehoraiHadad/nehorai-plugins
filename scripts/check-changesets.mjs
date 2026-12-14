@@ -2,7 +2,7 @@
 // CI: every package whose shipped files changed since the base branch has an added changeset.
 //   node scripts/check-changesets.mjs <base-ref>        e.g. origin/main
 import { git as gitRaw, packagesAt } from './lib/git-tree.mjs';
-import { checkChangesetCoverage, parseChangeset, parseNameStatusZ } from './lib/changeset-coverage.mjs';
+import { checkChangesetCoverage, parseChangeset, parseNameStatusZ, isChangesetFile } from './lib/changeset-coverage.mjs';
 
 const base = process.argv[2];
 if (!base) {
@@ -20,7 +20,7 @@ const addedChangesets = {};
 const editedChangesets = {};
 const parseErrors = [];
 for (const { status, file } of changes) {
-  if (status === 'D' || !/^\.changeset\/[^/]+\.md$/.test(file) || file === '.changeset/README.md') continue;
+  if (status === 'D' || !isChangesetFile(file)) continue;
   // Every added or edited changeset must parse, or `changeset version` fails later; only added
   // ones count as covering this PR's changes.
   try {

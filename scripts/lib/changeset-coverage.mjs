@@ -14,6 +14,19 @@ const NOT_SHIPPED = [/(^|\/)__tests__\//, /\.test\.[cm]?[jt]sx?$/, /(^|\/)vitest
  * @returns {{ name: string, type: 'major' | 'minor' | 'patch' | 'none' }[]}
  * @throws when changesets cannot parse the file
  */
+/**
+ * Whether `changeset version` reads this path as a changeset: the filter of @changesets/read
+ * 1.1.0 (a top-level .changeset/*.md, not hidden, not README.md in any case, not AGENTS.md,
+ * CLAUDE.md or GEMINI.md). The coverage check and the release must count the same files.
+ * @param {string} file repository-relative, "/"-separated
+ */
+export function isChangesetFile(file) {
+  const m = /^\.changeset\/([^/]+)$/.exec(file);
+  if (!m) return false;
+  const name = m[1];
+  return !name.startsWith('.') && name.endsWith('.md') && !/^README\.md$/i.test(name) && !['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'].includes(name);
+}
+
 export function parseChangeset(text) {
   return parseChangesetFile(text).releases.map((r) => ({ name: r.name, type: r.type }));
 }

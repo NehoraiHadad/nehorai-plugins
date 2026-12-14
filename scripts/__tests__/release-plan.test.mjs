@@ -203,3 +203,14 @@ test('readTarballManifest refuses any entry whose path is not canonical under pa
     await assert.rejects(readTarballManifest(buf), /not canonical/, bad);
   }
 });
+
+// Windows and macOS file systems fold case, and Windows drops a trailing dot or space: two entries
+// that land on one file there are refused, whatever their bytes.
+test('readTarballManifest refuses entries that collide on a case-folding file system', async () => {
+  for (const twin of ['package/Package.json', 'package/PACKAGE.JSON', 'package/package.json.', 'package/package.json ']) {
+    const buf = makeTgz([['package/package.json', manifest('1.0.0')], [twin, manifest('2.0.0')]]);
+    await assert.rejects(readTarballManifest(buf), /collide/, twin);
+  }
+  const ok = makeTgz([['package/package.json', manifest('1.0.0')], ['package/README.md', 'r'], ['package/readme.txt', 'r']]);
+  assert.match(await readTarballManifest(ok), /1\.0\.0/);
+});

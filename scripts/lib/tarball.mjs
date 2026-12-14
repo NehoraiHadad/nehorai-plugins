@@ -6,9 +6,15 @@
 // different entry paths can land on the same file ("package/./package.json", "other/package.json").
 // Every entry must therefore be canonical: under package/, with no empty, "." or ".." segment.
 // Then the effective path of each entry is unique, and "package/package.json" is the manifest.
+// The paths must also stay unique where the tarball is unpacked: Windows and macOS fold case, and
+// Windows drops a trailing dot or space from a name, so "package/Package.json" would land on the
+// manifest there. Two entries with one folded path are refused.
 import { Parser } from 'tar';
 
 const MANIFEST = 'package/package.json';
+
+/** The path an entry lands on where names fold case and lose a trailing dot or space. */
+const folded = (path) => path.replace(/\/$/, '').split('/').map((s) => s.toLowerCase().replace(/[. ]+$/, '')).join('/');
 
 /** package/<segment>/..., each segment non-empty and not "." or "..". */
 function isCanonical(path, isDirectory) {
@@ -31,6 +37,8 @@ export function readTarballManifest(tgz) {
       strict: true,
       onwarn: (code, message) => reject(new Error(`unreadable tarball: ${code} ${message}`)),
     });
+    /** folded path -> the first exact path seen for it */
+    const seen = new Map();
     parser.on('entry', (entry) => {
       const path = entry.path;
       if (!isCanonical(path, entry.type === 'Directory')) {
@@ -38,6 +46,14 @@ export function readTarballManifest(tgz) {
         entry.resume();
         return;
       }
+      const key = folded(path);
+      const before = seen.get(key);
+      if (before !== undefined && before !== path) {
+        reject(new Error(`tarball entries ${JSON.stringify(before)} and ${JSON.stringify(path)} collide where names fold case`));
+        entry.resume();
+        return;
+      }
+      seen.set(key, path);
       if (path !== MANIFEST) {
         entry.resume();
         return;

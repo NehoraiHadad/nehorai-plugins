@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkChangesetCoverage, parseChangeset, parseNameStatusZ } from '../lib/changeset-coverage.mjs';
+import { checkChangesetCoverage, parseChangeset, parseNameStatusZ, isChangesetFile } from '../lib/changeset-coverage.mjs';
 
 const packageDirs = {
   'packages/payments': '@nehorai/payments',
@@ -120,4 +120,23 @@ test('root files need no changeset', () => {
 
 test('a changeset naming an unknown package is an error', () => {
   assert.match(check([], { '.changeset/a.md': ['@nehorai/nope'] })[0], /not a package in this repo/);
+});
+
+// `changeset version` reads only the files @changesets/read 1.1.0 keeps: a hidden file or a
+// reserved name in .changeset/ would pass the coverage check and release nothing.
+test('isChangesetFile mirrors the files @changesets/read reads', () => {
+  for (const f of ['.changeset/brave-cat.md', '.changeset/x.md']) assert.equal(isChangesetFile(f), true, f);
+  for (const f of [
+    '.changeset/.hidden.md',
+    '.changeset/README.md',
+    '.changeset/readme.md',
+    '.changeset/AGENTS.md',
+    '.changeset/CLAUDE.md',
+    '.changeset/GEMINI.md',
+    '.changeset/config.json',
+    '.changeset/sub/x.md',
+    'docs/x.md',
+  ]) {
+    assert.equal(isChangesetFile(f), false, f);
+  }
 });
