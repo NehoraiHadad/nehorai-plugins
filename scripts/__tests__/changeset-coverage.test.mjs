@@ -1,0 +1,69 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { checkChangesetCoverage, parseChangeset } from '../lib/changeset-coverage.mjs';
+
+const packageDirs = {
+  'packages/payments': '@nehorai/payments',
+  'packages/payments-sumit': '@nehorai/payments-sumit',
+  'packages/payments-paypal': '@nehorai/payments-paypal',
+};
+const check = (changedFiles, addedChangesets = {}, versionOnly = new Set()) =>
+  checkChangesetCoverage({ changedFiles, packageDirs, addedChangesets, versionOnly });
+
+test('parseChangeset reads quoted and unquoted names', () => {
+  const text = '---\n"@nehorai/payments-sumit": minor\n\'@nehorai/payments\': patch\n---\n\nText.\n';
+  assert.deepEqual(parseChangeset(text), ['@nehorai/payments-sumit', '@nehorai/payments']);
+  assert.deepEqual(parseChangeset('---\n---\n\nEmpty.\n'), []);
+});
+
+test('a changed package with a changeset for it passes', () => {
+  assert.deepEqual(check(['packages/payments-sumit/src/x.ts'], { '.changeset/a.md': ['@nehorai/payments-sumit'] }), []);
+});
+
+test('a changeset for a different package does not cover a changed one', () => {
+  const errors = check(['packages/payments-sumit/src/x.ts', 'packages/payments-paypal/src/y.ts'], {
+    '.changeset/a.md': ['@nehorai/payments-paypal'],
+  });
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /@nehorai\/payments-sumit changed/);
+});
+
+test('an empty changeset covers nothing and is itself an error', () => {
+  const errors = check(['packages/payments/src/index.ts'], { '.changeset/empty.md': [] });
+  assert.equal(errors.length, 2);
+});
+
+test('tests, vitest config and changelogs need no changeset', () => {
+  assert.deepEqual(
+    check([
+      'packages/payments-sumit/__tests__/x.test.ts',
+      'packages/payments-sumit/src/y.test.ts',
+      'packages/payments-sumit/vitest.config.ts',
+      'packages/payments-sumit/CHANGELOG.md',
+    ]),
+    []
+  );
+});
+
+test('the version PR (version-only package.json + changelog, changesets deleted) passes', () => {
+  assert.deepEqual(
+    check(['packages/payments-sumit/package.json', 'packages/payments-sumit/CHANGELOG.md', '.changeset/a.md'], {}, new Set(['@nehorai/payments-sumit'])),
+    []
+  );
+});
+
+test('a package.json change beyond the version needs a changeset', () => {
+  assert.match(check(['packages/payments-sumit/package.json'])[0], /payments-sumit changed/);
+});
+
+test('a README shipped in the tarball needs a changeset', () => {
+  assert.match(check(['packages/payments/README.md'])[0], /@nehorai\/payments changed/);
+});
+
+test('root files need no changeset', () => {
+  assert.deepEqual(check(['RELEASING.md', '.github/workflows/ci.yml', 'scripts/release.mjs']), []);
+});
+
+test('a changeset naming an unknown package is an error', () => {
+  assert.match(check([], { '.changeset/a.md': ['@nehorai/nope'] })[0], /not a package in this repo/);
+});

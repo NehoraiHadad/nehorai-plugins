@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the changeset check diffs against the base branch
+      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Packages typecheck against each other's built dist, so build comes first.
+      - run: pnpm -r build
+      - run: pnpm -r typecheck
+      - run: pnpm -r test
+      - run: pnpm test:scripts
+      - name: Every changed package has a changeset
+        if: github.event_name == 'pull_request'
+        run: pnpm check:changesets origin/${{ github.base_ref }}
+
+  # The integration suites skip themselves without a database or an emulator;
+  # these jobs provide both, so they run on every PR instead of silently skipping.
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: credits
+          POSTGRES_PASSWORD: credits
+          POSTGRES_DB: credits_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U credits" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CREDITS_TEST_DATABASE_URL: postgres://credits:credits@localhost:5432/credits_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@nehorai/credits-drizzle..." build
+      - run: pnpm --filter @nehorai/credits-drizzle test
+
+  firestore-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - uses: actions/setup-java@v4 # the Firestore emulator runs on the JVM
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@nehorai/credits-firestore..." build
+      - run: npm install -g firebase-tools@15.39.0
+      - run: pnpm --filter @nehorai/credits-firestore test:emulator

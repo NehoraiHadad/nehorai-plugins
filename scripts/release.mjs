@@ -1,0 +1,138 @@
+#!/usr/bin/env node
+// Prepare a release. Never publishes and never reads npm credentials.
+//
+//   pnpm release:check   verify only
+//   pnpm release         verify, then build, test and pack in a fresh worktree of HEAD into ./release,
+//                        and print the owner's `npm stage publish` commands
+//
+// The tarballs are built from a fresh `git worktree` of the verified commit, never from this
+// checkout: nothing untracked, ignored, locally modified or CRLF-converted can enter them, and
+// switching branches while it runs changes nothing. See RELEASING.md.
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import semver from 'semver';
+import { planRelease, tagFor } from './lib/release-plan.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const NPM = 'npx -y npm@11.21.3';
+const checkOnly = process.argv.includes('--check');
+
+// pnpm sets npm_execpath to its own entry script; running it through node needs no shell, so
+// no path is ever re-split by cmd.exe or sh.
+const pnpmEntry = process.env.npm_execpath;
+if (!pnpmEntry || !/pnpm/i.test(path.basename(pnpmEntry))) {
+  console.error('Run this through pnpm: `pnpm release` or `pnpm release:check`.');
+  process.exit(2);
+}
+const pnpm = (args, opts = {}) =>
+  spawnSync(process.execPath, [pnpmEntry, ...args], { cwd: root, encoding: 'utf8', ...opts });
+const git = (args, cwd = root) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+function readPackages(dir) {
+  const pk = path.join(dir, 'packages');
+  return fs
+    .readdirSync(pk)
+    .filter((d) => fs.existsSync(path.join(pk, d, 'package.json')))
+    .map((d) => ({ ...JSON.parse(fs.readFileSync(path.join(pk, d, 'package.json'), 'utf8')), dir: path.join('packages', d) }));
+}
+
+/** Registry facts through `pnpm view`. A 404 means "never published"; any other failure aborts. */
+function registryEntry(name) {
+  const r = pnpm(['view', name, 'versions', '--json']);
+  if (r.status !== 0) {
+    let code;
+    try {
+      code = JSON.parse(r.stdout).error?.code;
+    } catch {
+      code = undefined;
+    }
+    if (code === 'ERR_PNPM_FETCH_404') return { versions: [], latestPeers: null };
+    throw new Error(`pnpm view ${name} failed without a definite answer:\n${r.stderr || r.stdout}`);
+  }
+  const parsed = JSON.parse(r.stdout);
+  const versions = Array.isArray(parsed) ? parsed : [parsed];
+  const latest = semver.rsort([...versions])[0];
+  const p = pnpm(['view', `${name}@${latest}`, 'peerDependencies', '--json']);
+  if (p.status !== 0) throw new Error(`pnpm view ${name}@${latest} peerDependencies failed:\n${p.stderr || p.stdout}`);
+  return { versions, latestPeers: p.stdout.trim() ? JSON.parse(p.stdout) : {} };
+}
+
+/** Tags as origin has them: name -> commit sha (annotated tags resolve to their commit). */
+function remoteTags() {
+  const tags = {};
+  for (const line of git(['ls-remote', '--tags', 'origin']).split('\n').filter(Boolean)) {
+    const [sha, ref] = line.split('\t');
+    const peeled = ref.endsWith('^{}');
+    const name = ref.replace(/^refs\/tags\//, '').replace(/\^\{\}$/, '');
+    if (peeled || !(name in tags)) tags[name] = sha;
+  }
+  return tags;
+}
+
+git(['fetch', 'origin', 'main']);
+const packages = readPackages(root);
+const registry = {};
+for (const p of packages.filter((p) => !p.private)) registry[p.name] = registryEntry(p.name);
+
+const head = git(['rev-parse', 'HEAD']);
+const { errors, toPublish } = planRelease({
+  packages,
+  registry,
+  remoteTags: remoteTags(),
+  porcelain: git(['status', '--porcelain', '--untracked-files=all']),
+  branch: git(['rev-parse', '--abbrev-ref', 'HEAD']),
+  head,
+  originMain: git(['rev-parse', 'origin/main']),
+  pendingChangesets: fs.readdirSync(path.join(root, '.changeset')).filter((f) => f.endsWith('.md') && f !== 'README.md'),
+});
+
+if (errors.length) {
+  console.error('Release refused:\n- ' + errors.join('\n- '));
+  process.exit(1);
+}
+if (toPublish.length === 0) {
+  console.log('Every package version on main is already on npm. Nothing to release.');
+  process.exit(0);
+}
+console.log(`Release of ${head.slice(0, 7)}:\n` + toPublish.map((p) => `  ${tagFor(p)}`).join('\n'));
+if (checkOnly) process.exit(0);
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nehorai-release-'));
+const outDir = path.join(root, 'release');
+let ok = false;
+try {
+  git(['worktree', 'add', '--detach', work, head]);
+  for (const args of [['install', '--frozen-lockfile'], ['-r', 'build'], ['-r', 'typecheck'], ['-r', 'test'], ['test:scripts']]) {
+    const r = pnpm(args, { cwd: work, stdio: 'inherit' });
+    if (r.status !== 0) throw new Error(`pnpm ${args.join(' ')} failed; nothing was packed.`);
+  }
+  if (git(['status', '--porcelain', '--untracked-files=all'], work) !== '') {
+    throw new Error('The build changed or created tracked-path files in the release worktree; refusing.');
+  }
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(outDir);
+  for (const p of toPublish) {
+    // pnpm pack rewrites workspace: ranges into real versions; npm would publish them verbatim.
+    const r = pnpm(['--filter', p.name, 'pack', '--pack-destination', outDir], { cwd: work, stdio: 'inherit' });
+    if (r.status !== 0) throw new Error(`pnpm pack ${p.name} failed.`);
+  }
+  ok = true;
+} catch (e) {
+  console.error(e.message);
+} finally {
+  spawnSync('git', ['worktree', 'remove', '--force', work], { cwd: root });
+  fs.rmSync(work, { recursive: true, force: true });
+}
+if (!ok) process.exit(1);
+
+const tarballs = fs.readdirSync(outDir).filter((f) => f.endsWith('.tgz')).sort();
+if (tarballs.length !== toPublish.length) {
+  console.error(`Expected ${toPublish.length} tarballs, found ${tarballs.length}; refusing.`);
+  process.exit(1);
+}
+console.log('\nOwner: stage each tarball, then approve each stage id with your 2FA:\n');
+for (const t of tarballs) console.log(`${NPM} stage publish ./release/${t} --access public`);
+console.log(`\n${NPM} stage approve <stage-id>   # once per stage id printed above`);
