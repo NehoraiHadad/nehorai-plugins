@@ -57,26 +57,39 @@ describe('evidence on an error', () => {
   });
 });
 
-// Rule N2: without a documented visibility bound, an empty listing does not prove that an
-// uncertain create was not applied. The lookup describes the listing; this decides the create.
+// Rule N2: an empty listing proves an uncertain create was not applied only once the provider's
+// documented visibility bound has passed since the attempt. The lookup describes the listing;
+// this decides the create.
 describe('lookupPermitsCreate', () => {
   const absent: Lookup<string> = { status: 'proven_absent' };
-  const lookupBased = (visibilityBoundDocumented: boolean): OperationCapability => ({ idempotency: 'reference_lookup', visibilityBoundDocumented, movesMoney: true });
+  const cap = (visibilityBoundSeconds: number | null): OperationCapability => ({ idempotency: 'reference_lookup', visibilityBoundSeconds, movesMoney: true });
+  const at = (attemptEnded: number, lookupStarted: number) => ({ attemptEndedAt: new Date(attemptEnded * 1000), lookupStartedAt: new Date(lookupStarted * 1000) });
 
-  it('permits a create only on proven_absent from a provider that bounds visibility', () => {
-    expect(lookupPermitsCreate(absent, lookupBased(true))).toBe(true);
-    expect(lookupPermitsCreate(absent, lookupBased(false))).toBe(false);
+  it('permits a create only on proven_absent from a lookup that started after the bound passed', () => {
+    expect(lookupPermitsCreate(absent, cap(60), at(1000, 1060))).toBe(true);
+    expect(lookupPermitsCreate(absent, cap(60), at(1000, 1061))).toBe(true);
+  });
+
+  it('a lookup that started before the bound passed proves nothing, even if it ended after', () => {
+    expect(lookupPermitsCreate(absent, cap(60), at(1000, 1001))).toBe(false);
+    expect(lookupPermitsCreate(absent, cap(60), at(1000, 1059))).toBe(false);
+  });
+
+  it('never without a documented bound, whatever the time', () => {
+    expect(lookupPermitsCreate(absent, cap(null), at(0, 10 ** 9))).toBe(false);
   });
 
   it('never on found or unknown', () => {
-    for (const cap of [lookupBased(true), lookupBased(false)]) {
-      expect(lookupPermitsCreate({ status: 'found', value: 'a' }, cap)).toBe(false);
-      expect(lookupPermitsCreate({ status: 'unknown', reason: 'r', candidates: [] }, cap)).toBe(false);
+    for (const c of [cap(0), cap(null)]) {
+      expect(lookupPermitsCreate({ status: 'found', value: 'a' }, c, at(0, 100))).toBe(false);
+      expect(lookupPermitsCreate({ status: 'unknown', reason: 'r', candidates: [] }, c, at(0, 100))).toBe(false);
     }
   });
 
-  it('a provider idempotency key does not need the lookup, but an absent bound still blocks it', () => {
-    expect(lookupPermitsCreate(absent, { idempotency: 'provider_key', visibilityBoundDocumented: false, movesMoney: true })).toBe(false);
+  it('refuses a malformed bound or time instead of guessing', () => {
+    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) expect(lookupPermitsCreate(absent, cap(bad), at(0, 10 ** 9))).toBe(false);
+    expect(lookupPermitsCreate(absent, cap(60), { attemptEndedAt: new Date(Number.NaN), lookupStartedAt: new Date(10 ** 12) })).toBe(false);
+    expect(lookupPermitsCreate(absent, cap(60), { attemptEndedAt: new Date(10 ** 12), lookupStartedAt: new Date(Number.NaN) })).toBe(false);
   });
 
   it('is exported from the /types entry as well', () => {

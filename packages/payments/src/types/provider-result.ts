@@ -182,22 +182,37 @@ export interface OperationCapability {
   /** For `provider_key`: how long the provider keeps the key, in hours, when documented. */
   keyRetentionHours?: number;
   /**
-   * Whether the provider documents a bound on processing and listing visibility. Without one,
-   * absence from a listing never proves an uncertain mutation was not applied (rule N2).
+   * The provider's documented bound, in seconds, on how long after a call its result may take to
+   * appear in the listings a lookup reads; null when none is documented. Without one, absence
+   * from a listing never proves an uncertain mutation was not applied (rule N2).
    */
-  visibilityBoundDocumented: boolean;
+  visibilityBoundSeconds: number | null;
   /** Whether this operation moves money. */
   movesMoney: boolean;
 }
 
 export type OperationCapabilities<Op extends string> = Readonly<Record<Op, OperationCapability>>;
 
+/** When the uncertain attempt ended (the caller stopped waiting) and when the lookup began. */
+export interface LookupTiming {
+  attemptEndedAt: Date;
+  lookupStartedAt: Date;
+}
+
 /**
- * Whether a lookup permits creating the operation (again). Only `proven_absent` can, and only
- * for an operation whose provider documents a bound on processing and listing visibility (rule
- * N2): without one, a lost create may simply not be listed yet, so an uncertain outcome goes to an
- * operator hold instead.
+ * Whether a lookup permits creating the operation (again), rule N2. Only `proven_absent` can,
+ * only for an operation whose provider documents a visibility bound, and only from a lookup that
+ * started at least that bound after the attempt ended: a listing read earlier may not show the
+ * lost create yet. Without a bound, an uncertain outcome goes to an operator hold instead.
+ *
+ * The bound is counted from when the caller stopped waiting, the last moment it knows of. A
+ * provider whose bound counts from another moment (when it received the call) is safe only if
+ * that moment cannot be later; the adapter that declares the bound states it.
  */
-export function lookupPermitsCreate(lookup: Lookup<unknown>, capability: OperationCapability): boolean {
-  return lookup.status === 'proven_absent' && capability.visibilityBoundDocumented === true;
+export function lookupPermitsCreate(lookup: Lookup<unknown>, capability: OperationCapability, timing: LookupTiming): boolean {
+  if (lookup.status !== 'proven_absent') return false;
+  const bound = capability.visibilityBoundSeconds;
+  if (bound === null || !Number.isFinite(bound) || bound < 0) return false;
+  const waited = timing.lookupStartedAt.getTime() - timing.attemptEndedAt.getTime();
+  return Number.isFinite(waited) && waited >= bound * 1000;
 }
