@@ -12,6 +12,9 @@
 //   tokenize [returnPort]  beginredirect in Mode=TokenizeOnly; prints the hosted URL, then
 //                          listens on http://localhost:<returnPort>/return (default 8787) and
 //                          prints the return URL's parameters when the browser comes back.
+//   redirect <mode> [port] beginredirect in any ExternalTokenizeMode (0 TokenizeOnly,
+//                          2 ValidateCard; 4 Charge and 5 Authorize are refused here), then
+//                          records the return like `tokenize`.
 //   raw <path> <json>      one call to any read endpoint (Credentials added), printed redacted.
 // Money calls are deliberately not commands: they go through the client with explicit flags
 // once the tokenize facts are recorded.
@@ -69,8 +72,26 @@ async function tokenize(port) {
   const r = await client.beginTokenize({ identifier, redirectUrl: returnUrl, currency: 'ILS' });
   console.log(redact({ exchange: log, result: r }));
   if (!r.ok) process.exit(1);
+  awaitReturn(port, identifier, r.value.redirectUrl);
+}
 
-  console.log(`\nIdentifier: ${identifier}\nOpen this hosted page and enter a SUMIT test card:\n${r.value.redirectUrl}\n`);
+/** beginredirect in a mode that moves no money, then wait for the return. */
+async function redirect(mode, port) {
+  if (mode !== 0 && mode !== 2) {
+    console.error('Only modes 0 (TokenizeOnly) and 2 (ValidateCard) are probed here: they move no money.');
+    process.exit(2);
+  }
+  const identifier = `probe-m${mode}-${Date.now()}`;
+  const returnUrl = `http://localhost:${port}/return`;
+  const data = await raw('/creditguy/gateway/beginredirect/', JSON.stringify({ Mode: mode, Identifier: identifier, RedirectURL: returnUrl, Currency: 0 }));
+  const url = data?.Data?.RedirectURL;
+  if (typeof url !== 'string') process.exit(1);
+  awaitReturn(port, identifier, url);
+}
+
+function awaitReturn(port, identifier, hostedUrl) {
+  const returnUrl = `http://localhost:${port}/return`;
+  console.log(`\nIdentifier: ${identifier}\nCreated: ${new Date().toISOString()}\nOpen this hosted page and enter a SUMIT test card:\n${hostedUrl}\n`);
   console.log(`Waiting on ${returnUrl} ...`);
   const server = createServer((req, res) => {
     const url = new URL(req.url, `http://localhost:${port}`);
@@ -109,12 +130,14 @@ async function raw(path, json) {
     parsed = text.slice(0, 4000);
   }
   console.log(redact({ path, status: res.status, body: parsed }));
+  return parsed;
 }
 
 const [command, ...args] = process.argv.slice(2);
 if (command === 'tokenize') await tokenize(Number(args[0] ?? 8787));
+else if (command === 'redirect') await redirect(Number(args[0]), Number(args[1] ?? 8789));
 else if (command === 'raw' && args[0]?.startsWith('/')) await raw(args[0], args[1]);
 else {
-  console.error('Usage: probe.mjs tokenize [port] | raw </path/> [json]');
+  console.error('Usage: probe.mjs tokenize [port] | redirect <0|2> [port] | raw </path/> [json]');
   process.exit(2);
 }
