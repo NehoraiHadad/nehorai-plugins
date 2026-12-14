@@ -667,7 +667,8 @@ export class PaypalProvider
         return {
           success: false,
           error: mapPaypalError(err, res.status),
-          errorCode: err?.name ?? String(res.status),
+          // PayPal's documented error body names the error; anything else falls back to the status.
+          errorCode: typeof err?.name === 'string' && err.name !== '' ? err.name : String(res.status),
           httpStatus: res.status,
         };
       }
