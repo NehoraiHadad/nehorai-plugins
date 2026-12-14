@@ -11,23 +11,28 @@ recurring-cancel`). Swagger: the copy published on 2026-12-14.
    customer (`ExternalIdentifier` = our user id, `SearchMode` ExternalIdentifier), the items, our
    checkout reference as `ExternalIdentifier`, `ExpirationHours`, `MaximumPayments: 0` (no
    instalments), `RedirectURL` and `CancelRedirectURL`. The buyer sees the amount and the items
-   and pays on SUMIT's page; we never see card data (SAQ A). By default the card is saved on
-   the customer (`PreventSavingPaymentMethod` false).
+   and pays on SUMIT's page; we never see card data (SAQ A). One SUMIT customer per user. The
+   checkout takes a `saveCard` flag: a subscription's first payment saves the card
+   (`PreventSavingPaymentMethod` false); a one-time purchase sends
+   `PreventSavingPaymentMethod: true`.
 2. **Return** (`RedirectURL?OG-CustomerID&OG-PaymentID&OG-ExternalIdentifier`): a hint only. It
    is unsigned and may never arrive (the buyer closes the tab). The app never grants anything
    from it.
 3. **Confirmation**: by reading the payment from SUMIT (`payments/get` with the returned id, or a
    lookup by our reference). Only a judged answer grants credits: a valid payment of exactly the
    checkout's amount and currency, for our customer, naming our reference.
-4. **Subscription**: `recurring/charge` for that customer with `PaymentMethod` omitted (the
-   customer's saved card, swagger "Leave this empty to use the customer payment method") and
-   `Date_Start` one period ahead when the first period was paid on the checkout page.
+4. **Subscription**: `recurring/charge` for that customer with `PaymentMethod: { ID }` pinned to
+   the payment method of the judged valid first payment, and `Date_Start` one period ahead when
+   the first period was paid on the checkout page. `PaymentMethod` is never omitted: omitting it
+   charges the customer's *active* method, and a later declined attempt makes the declined card
+   the active one (live fact below). The 2026-12-14 swagger says of `Typed.PaymentMethod.ID`:
+   "When positive, supported operations select/reactivate that saved method".
 5. **Cancel**: `recurring/cancel` (`Customer`, `RecurringCustomerItemID`).
 
 ## Proposed interface
 
 ```ts
-beginCheckout({ reference, customer, items, currency, redirectUrl, cancelUrl, expirationHours })
+beginCheckout({ reference, customer, items, currency, redirectUrl, cancelUrl, expirationHours, saveCard })
   : Promise<ReadResult<{ redirectUrl: string }>>        // moves no money; idempotency 'none'
 readCheckoutReturn(params: URLSearchParams)
   : { paymentId: string | null; customerId: string | null; reference: string | null }  // untrusted hint
@@ -35,14 +40,15 @@ getPayment(paymentId)
   : Promise<ReadResult<SumitPayment>>                   // judged read (see Judgement)
 findPaymentByReference(reference, window)
   : Promise<ReadResult<Lookup<SumitPayment>>>           // found on Payment.ExternalIdentifier echo, if verified
-subscribeWithSavedCard({ reference, customerId, amount, item, dateStart })
+subscribeOnSavedMethod({ reference, customerId, paymentMethodId, amount, item, dateStart })
   : Promise<MutationResult<{ recurringItemId: string; payment: SumitPayment | null; documentId: string | null }>>
 cancelRecurring({ customerId, recurringItemId })
   : Promise<MutationResult<void>>
 findRecurringByReference(reference, customer)          // unchanged
 ```
 
-`subscribeWithSavedCard` with a future `Date_Start` may charge nothing today: its `ok` must then
+`paymentMethodId` comes from the judged valid first payment (`Payment.PaymentMethod.ID`), never
+from `paymentmethods/getforcustomer`. `subscribeOnSavedMethod` with a future `Date_Start` may charge nothing today: its `ok` must then
 not require a payment (open: what SUMIT answers, probe step 3).
 
 ## Requirements carried from review rounds 9 and 10
@@ -99,10 +105,16 @@ copied time, a bound of 0 valid.
 - **The reconcile sweep** looks up every pending checkout by reference
   (`payments/list`, `Payment.ExternalIdentifier`) until the page's `ExpirationHours` has
   passed plus a margin, and closes it as unpaid only when a complete listing over the whole
-  window shows no payment with our reference. A late payment after that is still matched by
-  reference and granted.
-- **Several payments on one reference**: at most one valid one of the exact amount is granted;
-  a second valid one is a double charge for the operator (refund), never a second grant.
+  window shows no payment with our reference.
+- **A late valid payment** on a checkout already closed is reported by the core as its own
+  outcome, carrying the payment and the checkout's state (closed unpaid, superseded, already
+  paid). Whether to grant or to hold is **app policy**, not the adapter's. Story-creator's
+  policy (story-creator `docs/billing/sumit-billing-checkout-app.md`, PR #310): an unpaid
+  credit-pack checkout with no other valid payment is granted, keyed on the payment id; a
+  superseded checkout, a second valid payment, or a print checkout is held with a refund task.
+- **Several payments on one reference**: at most one valid one of the exact amount counts as
+  the checkout's payment; a second valid one is reported as such, and the app holds it for a
+  refund, never a second grant.
 - **One open page per purchase**: a new attempt reuses the open page until it expires, so one
   purchase has one reference; a new page (new reference) only after the old one has expired.
 
@@ -112,6 +124,9 @@ copied time, a bound of 0 valid.
 - Can `findPaymentByReference` return `found` on an exact `Payment.ExternalIdentifier` echo?
   (A billing-page payment echoes it; a token charge does not.)
 - `payments/get` after a paid page: `ValidPayment`, document, customer, saved card and expiry.
-- `recurring/charge` with `PaymentMethod` omitted and `Date_Start` ahead: charged today or not,
-  the item's status, the answer's shape (`Payment` null?).
+- `recurring/charge` with `PaymentMethod: { ID }` and `Date_Start` ahead: charged today or
+  not, the item's status, the answer's shape (`Payment` null?), and that it charges the pinned
+  method.
+- After a later decline makes another card the customer's active one, the standing order still
+  charges its pinned method.
 - Which test card the test terminal approves (the published list documents none).

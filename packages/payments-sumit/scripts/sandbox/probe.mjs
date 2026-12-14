@@ -24,10 +24,10 @@
 //                          ExpirationHours <hours> (1-240, default 1), return and cancel URLs. The owner
 //                          pays on the page; nothing is charged here. With "abandon" it only
 //                          prints the link and the reference (the page is left unpaid).
-//   recurring-saved <customerId>
-//                          ONE recurring/charge of 1 ILS a month for that customer with
-//                          PaymentMethod omitted (the customer's saved card), Date_Start one
-//                          month ahead; then lists the customer's standing orders.
+//   recurring-saved <customerId> <paymentMethodId>
+//                          ONE recurring/charge of 1 ILS a month for that customer, pinned to
+//                          PaymentMethod { ID } (the valid first payment's method), Date_Start
+//                          one month ahead; then lists the customer's standing orders.
 //   recurring-cancel <customerId> <recurringItemId>
 //                          cancels that standing order, then lists them again.
 //   token-echo <identifier> <paymentId>
@@ -294,14 +294,16 @@ const monthAhead = () => {
   return d.toISOString().slice(0, 10);
 };
 
-async function recurringSaved(customerId) {
+async function recurringSaved(customerId, paymentMethodId) {
   const id = Number(customerId);
-  if (!Number.isSafeInteger(id) || id <= 0) throw new Error('customer id');
+  const method = Number(paymentMethodId);
+  if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(method) || method <= 0) throw new Error('customer id and payment method id');
   const reference = `probe-r-${Date.now()}`;
   const dateStart = monthAhead();
-  console.log(redact({ reference, customerId: id, dateStart, amount: '1 ILS monthly', paymentMethod: 'omitted (the customer saved card)' }));
+  console.log(redact({ reference, customerId: id, dateStart, amount: '1 ILS monthly', paymentMethodId: method }));
   await post('/billing/recurring/charge/', {
     Customer: { ID: id },
+    PaymentMethod: { ID: method },
     Items: [{ Item: { Name: 'Sandbox probe B recurring' }, Quantity: 1, UnitPrice: 1, Currency: 'ILS', Date_Start: dateStart, Duration_Months: 1, Recurrence: 0, Description: reference }],
     VATIncluded: true,
   });
@@ -322,7 +324,7 @@ else if (command === 'redirect') await redirect(Number(args[0]), Number(args[1] 
 else if (command === 'raw') await raw(args[0], args[1]);
 else if (command === 'charge') await charge(args[0], args[1]);
 else if (command === 'billing') await billing(Number(args[0] ?? 8793), args[1] === 'abandon', Number(args[2] ?? 1));
-else if (command === 'recurring-saved') await recurringSaved(args[0]);
+else if (command === 'recurring-saved') await recurringSaved(args[0], args[1]);
 else if (command === 'recurring-cancel') await recurringCancel(args[0], args[1]);
 else if (command === 'token-echo') await tokenEcho(args[0], args[1]);
 else {

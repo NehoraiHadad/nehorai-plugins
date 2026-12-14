@@ -105,6 +105,10 @@ citizenId?}` from the caller; no return-URL parser exists, and none is written b
       no saved card, no return (2026-12-14).
 - [ ] An approved payment on the page: the return parameters, `payments/get`, the document, the
       saved card; does the page stay payable after it?
+- [ ] `recurring/charge` with `PaymentMethod: { ID }` (the first payment's method) charges that
+      method, not the customer's active one.
+- [ ] After a later declined attempt makes another card the customer's active method, the
+      standing order still charges its pinned method.
 - [ ] Which test cards the test terminal approves: entries 2 (Mastercard ****0772, code 004),
       7 (Visa ****1341, invalid on the page) and 8 (Visa ****4982, code 003) of SUMIT's
       published list all failed (2026-12-14). Asked SUMIT; does the ended trial block approvals?
