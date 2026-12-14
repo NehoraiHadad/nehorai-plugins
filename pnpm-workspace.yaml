@@ -1,2 +1,10 @@
 packages:
   - "packages/*"
+
+# pnpm 11 runs no dependency build script unless it is listed here.
+# esbuild (used by tsup) needs its postinstall; the rest pass the tests without theirs.
+allowBuilds:
+  esbuild: true
+  "@firebase/util": false
+  protobufjs: false
+  sharp: false

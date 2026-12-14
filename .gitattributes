@@ -1,0 +1,6 @@
+# Every text file is stored and checked out with LF, on every OS.
+# Without this, core.autocrlf=true checkouts packed CRLF sources into published sourcemaps.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
