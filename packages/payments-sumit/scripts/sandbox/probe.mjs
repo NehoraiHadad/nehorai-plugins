@@ -43,10 +43,12 @@ const AMOUNT = { amountMinor: 100, currency: 'ILS' };
 /** Replace the API key anywhere it appears, and any value of a key that names a secret. */
 function redact(value) {
   const text = typeof value === 'string' ? value : JSON.stringify(value, (_k, v) => (v instanceof Date ? v.toISOString() : v), 2);
-  return text
-    .split(apiKey)
-    .join('<API_KEY>')
-    .replace(/("[A-Za-z_]*(?:APIKey|Token|CVV|CardNumber|Card_Number|Track2|ResultRecord)"\s*:\s*)"[^"]*"/gi, '$1"<redacted>"');
+  // The key as written, and as JSON writes it inside a string (quotes and backslashes escaped).
+  const forms = [apiKey, JSON.stringify(apiKey).slice(1, -1)];
+  let out = text;
+  for (const f of forms) out = out.split(f).join('<API_KEY>');
+  // A secret-named key's whole JSON string value, escapes included.
+  return out.replace(/("[A-Za-z_]*(?:APIKey|Token|CVV|CardNumber|Card_Number|Track2|ResultRecord)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi, '$1"<redacted>"');
 }
 
 /** fetch that prints each exchange, redacted, and passes the request through unchanged (sent once). */
@@ -101,10 +103,13 @@ async function confirm(reference, from, to) {
   console.log(redact({ listing: r, outcome: r.ok ? checkoutOutcome(r.value, AMOUNT) : null }));
 }
 
+/** The same day next month, or that month's last day (31 January → 28 or 29 February). */
 const monthAhead = () => {
-  const d = new Date();
-  d.setUTCMonth(d.getUTCMonth() + 1);
-  return d.toISOString().slice(0, 10);
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = now.getUTCMonth() + 1;
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(now.getUTCDate(), last))).toISOString().slice(0, 10);
 };
 
 async function subscribe(customerId, paymentMethodId) {

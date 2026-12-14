@@ -99,6 +99,16 @@ function parseUrl(v: unknown): URL | null {
   }
 }
 
+/** A real Date's own time (not an overridable getTime), or null. */
+function timeOf(d: unknown): number | null {
+  try {
+    const t = Date.prototype.getTime.call(d);
+    return Number.isFinite(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Today's calendar day in UTC and in Israel (SUMIT's time zone), the later of the two. */
 function latestToday(now: Date): string {
   const utc = now.toISOString().slice(0, 10);
@@ -183,7 +193,11 @@ export class SumitBilling {
     if (typeof saveCard !== 'boolean') return invalid('saveCard must be true or false');
     if (!Array.isArray(items)) return invalid('items must be a list');
     // Copied once; the copy is what is checked and sent.
-    const copied: unknown[] = Array.prototype.slice.call(items);
+    // By index up to the own length: no iterator, no species constructor, nothing of the
+    // caller's code decides how many lines there are.
+    const copied: unknown[] = [];
+    const count = Object.getOwnPropertyDescriptor(items, 'length')?.value as number;
+    for (let k = 0; k < count && k <= MAX_LINES; k++) copied.push(items[k]);
     if (copied.length === 0 || copied.length > MAX_LINES) return invalid(`items must have 1 to ${MAX_LINES} lines`);
     const lines: Array<{ name: string; id?: number; unit: number; quantity: number }> = [];
     let total = 0;
@@ -264,9 +278,9 @@ export class SumitBilling {
     if (!isWellFormedReference(reference)) return invalid('reference must be a well-formed reference');
     if (!window || typeof window !== 'object') return invalid('the window is required');
     const { from, to, maxPages = 20 } = window;
-    const fromMs = from instanceof Date ? from.getTime() : NaN;
-    const toMs = to instanceof Date ? to.getTime() : NaN;
-    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs > toMs) return invalid('from and to must be valid dates with from <= to');
+    const fromMs = timeOf(from);
+    const toMs = timeOf(to);
+    if (fromMs === null || toMs === null || fromMs > toMs) return invalid('from and to must be valid dates with from <= to');
     if (!Number.isInteger(maxPages) || maxPages < 1) return invalid('maxPages must be a positive integer');
     const range = { Date_From: new Date(fromMs).toISOString(), Date_To: new Date(toMs).toISOString() };
 
@@ -285,12 +299,14 @@ export class SumitBilling {
         if (request === 0) return r.ok ? providerError('unavailable', 'SUMIT payments/list: Data is not { Payments, HasNextPage }') : r;
         break;
       }
+      // A payment listed twice is kept in every version: the versions may disagree, and each is
+      // evidence. The listing is then not known to be whole.
       let overlap = false;
       for (const raw of page.rows) {
         const p = readPayment(raw);
         if (!p.ok) unreadable++;
-        else if (seen.has(p.payment.paymentId)) overlap = true;
         else {
+          if (seen.has(p.payment.paymentId)) overlap = true;
           seen.add(p.payment.paymentId);
           payments.push(p.payment);
         }
@@ -300,14 +316,15 @@ export class SumitBilling {
       // contract: the listing is then not known to be whole.
       if (page.rows.length > PAGE_ROWS || overlap) break;
       if (!page.next) {
-        complete = true;
+        // An empty page after one that promised more contradicts it: not known to be whole.
+        complete = request === 0 || page.rows.length > 0;
         break;
       }
       // A page promising more but shorter than a full one cannot be continued safely.
       if (page.rows.length !== PAGE_ROWS) break;
       offset += PAGE_ROWS;
     }
-    return providerOk({ listedFrom, complete, unreadable, ...classifyCheckoutPayments(reference, payments) });
+    return providerOk({ listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) }, complete, unreadable, ...classifyCheckoutPayments(reference, payments) });
   }
 
   /**
@@ -333,6 +350,7 @@ export class SumitBilling {
     // A later start charges nothing today, and the answer is judged so: it must be later.
     if (dateStart !== undefined && dateStart <= latestToday(new Date())) return invalid('dateStart must be after today (UTC and Israel); omit it to charge today');
 
+    const sentAt = Date.now();
     const r = await callSumit(
       this.transport,
       'mutation',
@@ -359,7 +377,7 @@ export class SumitBilling {
     );
     const lookup = 'findRecurringByReference';
     if (!r.ok) return r;
-    const j = judgeRecurringCharge(r.value, { customerId, paymentMethodId, amount: money, startsLater: dateStart !== undefined });
+    const j = judgeRecurringCharge(r.value, { customerId, paymentMethodId, reference, amount: money, startsLater: dateStart !== undefined, sentAt });
     const evidence = r.value === undefined ? {} : answerEvidence(r.value, 'Data').ids;
     if (j.verdict === 'unclear') return lostAnswer('recurring/charge', j.why, lookup, evidence);
     if (j.verdict === 'rejected') {

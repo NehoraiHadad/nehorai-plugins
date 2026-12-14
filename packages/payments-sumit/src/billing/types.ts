@@ -16,6 +16,11 @@ export const SUMIT_MAX_AMOUNT_MINOR = 10_000_000_000;
  * judged a wrong amount), never mistaken for an unreadable row.
  */
 export interface SumitReportedMoney {
+  /**
+   * Hundredths of the major unit, whatever the currency (SUMIT reports a decimal `Amount`): equal
+   * to minor units for ILS, USD and EUR. A payment whose amount is not a whole number of
+   * hundredths cannot be read.
+   */
   amountMinor: number;
   currency: string;
 }
@@ -144,19 +149,21 @@ export interface SumitBillingPayment {
 export interface CheckoutPayments {
   /** When reading the listing began. */
   listedFrom: Date;
+  /** The window listed (`Date_From`, `Date_To`): a payment dated outside it contradicts the listing. */
+  window: { from: Date; to: Date };
   /**
    * Every page was read, ending in `HasNextPage: false`, with no page over 1000 rows and no payment
    * listed twice. Says nothing of whether each row could be read: see `unreadable`.
    */
   complete: boolean;
-  /** Rows that could not be read as a payment. */
-  /** Rows that could not be read: each may be ours. */
+  /** Rows that could not be read as a payment: each may be ours. */
   unreadable: number;
   /** Every payment carrying our reference, valid or not: every attempt on the page. */
   attempts: SumitBillingPayment[];
   /**
-   * Valid payments with no reference and no standing order: they may be a payment on our page
-   * that SUMIT did not mark (unverified that it always does), so they keep the outcome open.
+   * Payments that may be ours though they do not carry our reference: valid ones, and ones that
+   * contradict themselves, unless they provably belong elsewhere (a well-formed reference of
+   * another checkout, or a clean payment of a standing order). They keep the outcome open.
    */
   unattributed: SumitBillingPayment[];
 }

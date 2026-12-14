@@ -116,6 +116,11 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
   if (unreadable.length > 0) return fail(`unreadable ${unreadable.join(', ')}`);
   const id = f['Payment.ID'];
   if (id.state !== 'value') return fail('the payment has no id');
+  // swagger: Payment.CustomerID and Payment.DocumentID are non-nullable int64s; only DocumentID
+  // documents 0 ("zero when no linked document").
+  if (f['Payment.CustomerID'].state !== 'value') return fail(`payment ${id.value} names no customer`);
+  const doc = p('DocumentID');
+  if (doc === undefined || doc === null) return fail(`payment ${id.value} has no DocumentID`);
   const at = `payment ${id.value}`;
   const valid = f['Payment.ValidPayment'];
   if (valid.state !== 'value') return fail(`${at} has no ValidPayment`);
@@ -170,11 +175,28 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
 const DECLINE_DESCRIPTION = /^ ?\(קוד (\d{3})\)$/;
 
 /**
+ * Why a payment says two things, or undefined when it says one: a decline must be clean
+ * (declineContradiction), and a valid payment must show its approval: issuer status "000" and an
+ * authorization number. A valid payment carrying a decline code, or no authorization, is not one
+ * to grant on.
+ *
+ * UNVERIFIED (docs/sandbox-checklist.md section 1): no approved payment is recorded yet; the
+ * approval form here is Shva's ("000" approves, an authorization number is issued). Until one is
+ * recorded, a valid payment in another form keeps the outcome open.
+ */
+export function paymentContradiction(p: SumitBillingPayment): string | undefined {
+  if (p.status === 'failed') return declineContradiction(p);
+  if (p.providerStatus !== '000') return `it is valid, but its status is ${p.providerStatus ?? 'absent'}, not 000 (approved)`;
+  if (p.authNumber === null) return 'it is valid, but has no authorization number';
+  return undefined;
+}
+
+/**
  * Why a declined payment is not a clean decline, or undefined when it is: an authorization, a
  * document or a standing order contradicts `ValidPayment: false`, and so does any status or
  * description outside the recorded decline form.
  */
-export function declineContradiction(p: SumitBillingPayment): string | undefined {
+function declineContradiction(p: SumitBillingPayment): string | undefined {
   if (p.status !== 'failed') return undefined;
   if (p.authNumber !== null) return 'an authorization number';
   if (p.documentId !== null) return 'a document';

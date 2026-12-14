@@ -109,7 +109,7 @@ describe('not_sent is proven only by fetch’s own error', () => {
 
 describe('a decline is clean only in the form recorded live', () => {
   const today = subscription();
-  const decline = (payment: Record<string, unknown>) => ({ ...declinedTodayData(), Payment: pagePayment({ ID: 2756991004, ExternalIdentifier: null, ...payment }) });
+  const decline = (payment: Record<string, unknown>) => ({ ...declinedTodayData(), Payment: pagePayment({ ID: 2756991004, Date: new Date().toISOString(), ExternalIdentifier: null, ...payment }) });
 
   it('the recorded form is rejected', async () => {
     expect(await client(envelope(decline({}))).billing.subscribeOnSavedMethod(today)).toMatchObject({ ok: false, error: { kind: 'rejected', providerCode: '003' } });
@@ -142,7 +142,7 @@ describe('checkoutOutcome', () => {
   it('the same payment listed on two pages is not a double charge, and the listing is not whole', async () => {
     const paid = validPagePayment();
     const { listing, outcome: o } = await outcome(page([...filler(10, 999), paid], true), page([paid]));
-    expect(listing.attempts).toHaveLength(1);
+    expect(listing.attempts.map((p) => p.paymentId)).toEqual(['2756990001', '2756990001']);
     expect(listing.complete).toBe(false);
     expect(o.status).toBe('unknown');
   });
@@ -262,5 +262,148 @@ describe('the strict reader', () => {
     const s = 'x'.repeat(10_000_000);
     expect(() => parseStrict(JSON.stringify({ TechnicalErrorDetails: s, Data: { RecurringCustomerItemIDs: [1] } }))).not.toThrow();
     expect(() => parseStrict(`{"a":"\\\\\\"${'y'.repeat(1000)}\\\\","n":1${'0'.repeat(1_000_000)}}`)).not.toThrow();
+  });
+});
+
+describe('round 2: every variant of a contradiction keeps the outcome open', () => {
+  it('a valid payment in a decline’s form is not an approval', async () => {
+    expect((await outcome(page([pagePayment({ ValidPayment: true })]))).outcome.status).toBe('unknown');
+    const res = await client(envelope(todayData(2756991001, { Status: '003', StatusDescription: ' (קוד 003)', AuthNumber: null }))).billing.subscribeOnSavedMethod(subscription());
+    expect(res).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('a contradicted decline without our reference may be ours', async () => {
+    const shady = pagePayment({ ExternalIdentifier: null, Status: '000', AuthNumber: '123', DocumentID: 11 });
+    expect((await outcome(page([shady]))).outcome.status).toBe('unknown');
+    expect((await outcome(page([shady, validPagePayment()]))).outcome.status).toBe('unknown');
+  });
+
+  it('an empty page after one that promised more is not a whole listing', async () => {
+    const { listing, outcome: o } = await outcome(page(filler(10), true), page([]));
+    expect(listing.complete).toBe(false);
+    expect(o.status).toBe('unknown');
+  });
+
+  it('a payment without its non-nullable CustomerID or DocumentID cannot be read', async () => {
+    for (const change of [{ CustomerID: null }, { CustomerID: 0 }, { DocumentID: null }]) {
+      expect((await outcome(page([validPagePayment(change)]))).listing.unreadable, JSON.stringify(change)).toBe(1);
+    }
+  });
+
+  it('a payment dated outside the window, or a charge not dated around the call, is not this one', async () => {
+    expect((await outcome(page([validPagePayment({ Date: '2001-01-01T00:00:00Z' })]))).outcome.status).toBe('unknown');
+    const old = todayData(7, { Date: '2001-01-01T00:00:00Z' });
+    expect(await client(envelope({ ...old, RecurringCustomerItemIDs: [7] })).billing.subscribeOnSavedMethod(subscription())).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    const other = todayData(7, { ExternalIdentifier: 'other-checkout' });
+    expect(await client(envelope({ ...other, RecurringCustomerItemIDs: [7] })).billing.subscribeOnSavedMethod(subscription())).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('a reference with a control character like NEXT LINE may be ours, and is refused as input', async () => {
+    expect((await outcome(page([validPagePayment({ ExternalIdentifier: `${REFERENCE}\u0085` })]))).outcome.status).toBe('unknown');
+    expect(await client().billing.findPaymentsByReference(`${REFERENCE}\u0085`, window)).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
+  });
+
+  it('a payment listed twice keeps both versions', async () => {
+    const declined = pagePayment({ ID: 1 });
+    const { listing, outcome: o } = await outcome(page([declined, validPagePayment({ ID: 2 }), ...filler(10, 998)], true), page([validPagePayment({ ID: 1 })]));
+    expect(listing.attempts.filter((p) => p.paymentId === '1').map((p) => p.status)).toEqual(['failed', 'succeeded']);
+    expect(o.status).toBe('paid_more_than_once');
+  });
+
+  it('a window Date whose getTime is overridden is read by its real time', async () => {
+    const from = new Date('2026-12-14T00:00:00Z');
+    Object.defineProperty(from, 'getTime', { value: () => Date.parse('2026-12-16T00:00:00Z') });
+    const c = client(page([]));
+    await c.billing.findPaymentsByReference(REFERENCE, { from, to: window.to });
+    expect(JSON.parse(c.sent[0]!).Date_From).toBe('2026-12-14T00:00:00.000Z');
+  });
+});
+
+describe('round 2: a sent mutation is never misread as refused or not sent', () => {
+  it('a getter for cause, or for a code, disproves not_sent', () => {
+    const refusedWithGetterCause = refused();
+    Object.defineProperty(refusedWithGetterCause, 'cause', { get: () => Object.assign(new Error('read'), { code: 'ECONNRESET', syscall: 'read' }) });
+    expect(provablyNotSent(new TypeError('fetch failed', { cause: refusedWithGetterCause }))).toBe(false);
+    const agg = new AggregateError([refused()]);
+    Object.defineProperty(agg, 'code', { get: () => 'ECONNREFUSED' });
+    expect(provablyNotSent(new TypeError('fetch failed', { cause: agg }))).toBe(false);
+  });
+
+  it('an attempt list that lies about its length is read in full', () => {
+    const errors = [refused(), Object.assign(new Error('read'), { code: 'ECONNRESET', syscall: 'read' })];
+    const lying = new Proxy(errors, { get: (t, k) => (k === 'length' ? 1 : Reflect.get(t, k)) });
+    const agg = new AggregateError([]);
+    Object.defineProperty(agg, 'errors', { value: lying });
+    expect(provablyNotSent(new TypeError('fetch failed', { cause: agg }))).toBe(false);
+  });
+
+  it('a 403 whose body says Success, is cut short, or cannot be read is unknown_outcome; a plain 403 is unauthorized', async () => {
+    const cancel = { customerId: CUSTOMER_ID, recurringItemId: '1' };
+    for (const body of ['{"Status":0,"Data":{}}', '{"Status":0,"Data":{"Payment":{"ID":9007199254740993,"ValidPayment":true},']) {
+      expect(await client({ status: 403, body }).billing.cancelRecurring(cancel), body).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    }
+    expect(await client({ status: 403, body: 'Forbidden' }).billing.cancelRecurring(cancel)).toMatchObject({ ok: false, error: { kind: 'unauthorized' } });
+    expect(await client({ status: 403, body: '{"Status":1,"UserErrorMessage":"bad key","TechnicalErrorDetails":null,"Data":null}' }).billing.cancelRecurring(cancel)).toMatchObject({ ok: false, error: { kind: 'unauthorized' } });
+    const unreadable = (async () => {
+      const r = new Response('x', { status: 403 });
+      Object.defineProperty(r, 'text', { value: () => Promise.reject(new Error('lost')) });
+      return r;
+    }) as unknown as typeof fetch;
+    expect(await new SumitBilling({ companyId: 7, apiKey: 'key', fetch: unreadable }).cancelRecurring(cancel)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('a response whose status cannot be read still returns a result', async () => {
+    const broken = new Response('{}');
+    Object.defineProperty(broken, 'status', {
+      get() {
+        throw new Error('lost status');
+      },
+    });
+    const fetch = (async () => broken) as unknown as typeof globalThis.fetch;
+    expect(await new SumitBilling({ companyId: 7, apiKey: 'key', fetch }).cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' })).toMatchObject({
+      ok: false,
+      error: { kind: 'unknown_outcome' },
+    });
+  });
+});
+
+describe('round 2: inputs and readings', () => {
+  it('an Array subclass with an empty iterator still sends its line', async () => {
+    class Empty extends Array {
+      override *[Symbol.iterator](): ArrayIterator<never> {}
+    }
+    const items = Empty.of({ name: 'Credits', unitAmountMinor: 99 } as never) as unknown as Array<{ name: string; unitAmountMinor: number }>;
+    const c = client(liveBeginRedirect);
+    const res = await c.billing.beginCheckout({
+      reference: REFERENCE,
+      customer: { externalIdentifier: 'u', name: 'Dana' },
+      items,
+      currency: 'ILS',
+      redirectUrl: 'https://app.test/r',
+      expirationHours: 1,
+      saveCard: false,
+    });
+    expect(res).toMatchObject({ ok: true, value: { amount: { amountMinor: 99 } } });
+    expect(JSON.parse(c.sent[0]!).Items).toHaveLength(1);
+  });
+
+  it('a standing order item whose enum or int64 fields are out of form cannot be read', async () => {
+    for (const change of [{ Currency: 7 }, { SearchMode: 1000 }, { Duration_Months: 0.5 }, { Duration_Days: 1e30 }]) {
+      const item = { ...recurringItem(7, 'sc:sub-1', 1), Item: { ID: 5, Name: 'x', ...change } };
+      const r = await client(envelope(recurringListData([item]))).billing.findRecurringByReference('sc:sub-1', { id: CUSTOMER_ID });
+      expect(r, JSON.stringify(change)).toMatchObject({ ok: true, value: { status: 'unknown' } });
+    }
+  });
+
+  it('a large amount SUMIT reports is read, beyond what this adapter sells', async () => {
+    const { outcome: o } = await outcome(page([validPagePayment({ Amount: 100000001 })]));
+    expect(o).toMatchObject({ status: 'paid_wrong_amount' });
+  });
+
+  it('evidence paths stay apart, and an id named like a citizen’s is still an id', async () => {
+    const body = '{"Status":2,"UserErrorMessage":"x","TechnicalErrorDetails":null,"Data":{"X":{"ID":1},"X.ID":2,"CitizenPaymentID":4,"CreditCard_CitizenID":5}}';
+    const res = await client(body).billing.cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' });
+    expect(res).toMatchObject({ ok: false, error: { kind: 'unknown_outcome', evidence: { 'Data.X.ID': '1', 'Data."X.ID"': '2', 'Data.CitizenPaymentID': '4' } } });
+    expect(JSON.stringify(res)).not.toContain('CreditCard_CitizenID');
   });
 });

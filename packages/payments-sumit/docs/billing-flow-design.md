@@ -76,27 +76,44 @@ Transport and reading (all calls):
 - A key named twice, or a number whose text is not exactly the value read, makes the answer
   unclear. Ids are taken from their literal text (int64 beyond 2^53 kept as text), never from a
   rounded `Number`; amounts are compared as decimals.
-- Evidence: every id anywhere in the body (every key `ID`, `…ID` or `…IDs` but a citizen id,
-  at any depth, every occurrence), from the literal text, keyed by its path (`Data.Payment.ID`),
-  for every mutation and under any status; a 401/403 body that shows execution (a valid payment,
-  an authorization number, a document link, an id of something made) is `unknown_outcome` even
-  without a readable id. Strings of any length are read without a regular expression.
+- Evidence: every id anywhere in the body (every key `ID`, `…ID` or `…IDs` but the card
+  holder's `…CitizenID`, at any depth, every occurrence in body order), from the literal text,
+  keyed by its path (`Data.Payment.ID`; a key that is not a plain name is quoted, so two paths
+  never read alike), for every mutation and under any status. Strings of any length are read
+  without a regular expression.
+- A mutation's 401/403 is `unauthorized` only when the body says nothing of a call carried out:
+  it is not JSON (a gateway's text), or it is a whole envelope stating an error with no id and no
+  sign of execution. A body that says Success, is cut short, cannot be read, or shows execution is
+  `unknown_outcome`. A response whose status or body cannot be read is `unknown_outcome`.
 - `not_sent` only for fetch's own error: a real `TypeError` (made by the constructor, not
   inheriting from it) with undici's message "fetch failed", wrapping one not-sent socket error, or
-  a real `AggregateError` (plain, or Node's internal subclass, checked live) whose every index is
-  a not-sent connect or DNS failure. Reading a thrown value never throws out of a sent mutation.
+  a real `AggregateError` (plain, or Node's internal subclass, checked live) whose every index,
+  up to the array's own `length`, is a not-sent connect or DNS failure. A field that is a getter
+  disproves the shape (it is never read). Reading a thrown value never throws out of a sent mutation.
 
 Judgement:
 - Closed and positive per endpoint, against the 2026-12-14 swagger; every field has a role.
 - Fields read by their documented form, each by its swagger type (dates with a real offset,
   last digits, nullable numbers never `""`, the listed keys of the open `Typed.RecurringItem`);
   payments in any currency the swagger lists (a currency we do not sell in is a wrong amount).
+- Every payment is read with its non-nullable `CustomerID` (positive) and `DocumentID` (0 for
+  none); without them a row is unreadable.
 - A decline is clean only in its recorded form: `Status` a three-digit issuer code other than
   "000", and `StatusDescription` absent or ` (קוד <the same code>)`. Any other text is unclear.
-- A checkout attempt that is a contradicted decline, or a valid payment of a standing order,
-  keeps the outcome `unknown`. A valid payment whose reference is not one we could have sent
-  (surrounding spaces, another case) may be ours. A page over 1000 rows or a payment listed twice
-  makes the listing incomplete; a page that fails after the first keeps what was read, incomplete.
+- A valid payment is an approval only in Shva's form: `Status` "000" and an authorization
+  number. UNVERIFIED until the owner's paid page is recorded (sandbox checklist section 1).
+- A checkout attempt that contradicts itself, belongs to a standing order, or is dated outside
+  the window listed keeps the outcome `unknown`. A payment without our reference may be ours
+  when it is valid or contradicts itself, unless it carries another well-formed reference (no
+  control, format or line-separator characters, no surrounding spaces, not ours in another case)
+  or is a clean payment of a standing order.
+- A page over 1000 rows, a payment listed twice (every version is kept), or an empty page after
+  one that promised more makes the listing incomplete; a page that fails after the first keeps
+  what was read, incomplete. The window is read by `Date.prototype.getTime`, never an override.
+- Amounts are read in hundredths of the major unit, not capped by what the adapter sells; a
+  currency whose amount is not a whole number of hundredths is unreadable.
+- A charge today (`subscribeOnSavedMethod` without `dateStart`) is an approval dated around
+  the call, carrying our reference or none.
 - `subscribeOnSavedMethod`'s `dateStart` must be after today in both UTC and Israel; the answer
   must name the customer sent (`CustomerID` is a non-nullable int64).
 

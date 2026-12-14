@@ -43,9 +43,12 @@ export const laterStartData = (itemId = 2756991001) => ({
   RecurringCustomerItemIDs: [itemId],
 });
 
+/** Now, as SUMIT writes a payment date: a charge made by the call under test is dated around it. */
+const now = () => new Date().toISOString();
+
 /** A recurring/charge answer that charged today, on the pinned method. */
 export const todayData = (itemId = 2756991001, payment: Payment = {}) => ({
-  Payment: validPagePayment({ ID: 2756991002, ExternalIdentifier: null, RecurringCustomerItemIDs: [itemId], DocumentID: 2756991003, ...payment }),
+  Payment: validPagePayment({ ID: 2756991002, Date: now(), ExternalIdentifier: null, RecurringCustomerItemIDs: [itemId], DocumentID: 2756991003, ...payment }),
   DocumentID: 2756991003,
   CustomerID: Number(CUSTOMER_ID),
   DocumentDownloadURL: 'https://app.sumit.co.il/d/1',
@@ -54,7 +57,7 @@ export const todayData = (itemId = 2756991001, payment: Payment = {}) => ({
 
 /** A recurring/charge answer whose charge today was cleanly declined. */
 export const declinedTodayData = () => ({
-  Payment: pagePayment({ ID: 2756991004, ExternalIdentifier: null }),
+  Payment: pagePayment({ ID: 2756991004, Date: now(), ExternalIdentifier: null }),
   DocumentID: null,
   CustomerID: Number(CUSTOMER_ID),
   DocumentDownloadURL: null,

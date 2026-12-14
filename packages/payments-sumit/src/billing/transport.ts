@@ -77,12 +77,38 @@ export function requestJson(body: unknown): string {
   throw new Error(`a request value of type ${typeof body} cannot be sent`);
 }
 
-/** An own data property's value: never a getter's, never an inherited one. */
+/** An own property that is an accessor: reading it would run code, so it proves nothing. */
+const ACCESSOR: unique symbol = Symbol('accessor');
+
+/**
+ * An own property: its value, undefined when there is none, or ACCESSOR for a getter or setter.
+ * Never inherited, never runs a getter. An accessor is not "absent": callers that need a field to
+ * be absent check `=== undefined`, which ACCESSOR fails.
+ */
 function own(o: object, key: PropertyKey): unknown {
   const d = Object.getOwnPropertyDescriptor(o, key);
-  return d && 'value' in d ? d.value : undefined;
+  if (!d) return undefined;
+  return 'value' in d ? d.value : ACCESSOR;
 }
 const hasOwn = (o: object, key: PropertyKey) => Object.getOwnPropertyDescriptor(o, key) !== undefined;
+
+/**
+ * The elements of an array, by its own `length` data property: `length` of an array is
+ * non-configurable, so even a Proxy must report it truthfully (a Proxy invariant), and every index
+ * below it is then read. Null when not an array, or when an element is missing or an accessor.
+ */
+function ownElements(v: unknown): unknown[] | null {
+  if (!Array.isArray(v)) return null;
+  const len = Object.getOwnPropertyDescriptor(v, 'length');
+  if (!len || !('value' in len) || typeof len.value !== 'number') return null;
+  const out: unknown[] = [];
+  for (let k = 0; k < len.value; k++) {
+    const x = own(v, k);
+    if (x === undefined || x === ACCESSOR) return null;
+    out.push(x);
+  }
+  return out;
+}
 
 /**
  * Failures that happen before any byte of the request can reach SUMIT: the system call and the
@@ -133,7 +159,7 @@ const FETCH_FAILED = 'fetch failed';
 
 /** One socket error that names a not-sent code and system call, and nothing behind it. */
 function isNotSentAttempt(e: unknown): boolean {
-  if (!isRealError(e) || hasOwn(e, 'errors') || own(e, 'cause') !== undefined) return false;
+  if (!isRealError(e) || hasOwn(e, 'errors') || hasOwn(e, 'cause')) return false;
   const code = own(e, 'code');
   const syscall = own(e, 'syscall');
   return typeof code === 'string' && typeof syscall === 'string' && Object.hasOwn(NOT_SENT, syscall) && NOT_SENT[syscall]!.includes(code);
@@ -144,7 +170,8 @@ function isNotSentAttempt(e: unknown): boolean {
  * (a real TypeError, exactly, with undici's message "fetch failed", naming no code of its own) whose cause is either one not-sent socket error,
  * or a real AggregateError (see isAggregate; not a look-alike with an `errors` field) naming at most a
  * not-sent code and no system call, whose every attempt, at every index, is a not-sent socket
- * error. Fields are read as own data properties only. Anything else may have followed a sent
+ * error. Fields are read as own data properties only; a field that is a getter is never read and
+ * disproves the shape (a getter can say anything). Anything else may have followed a sent
  * request: a timeout, an abort, a custom wrapper, a reset on any attempt.
  */
 export function provablyNotSent(e: unknown): boolean {
@@ -153,15 +180,11 @@ export function provablyNotSent(e: unknown): boolean {
   const cause = own(e, 'cause');
   if (isNotSentAttempt(cause)) return true;
   if (!isRealError(cause) || !isAggregate(cause)) return false;
-  if (hasOwn(cause, 'syscall') || own(cause, 'cause') !== undefined) return false;
+  if (hasOwn(cause, 'syscall') || hasOwn(cause, 'cause')) return false;
   const code = own(cause, 'code');
   if (code !== undefined && !(typeof code === 'string' && NOT_SENT_CODES.has(code))) return false;
-  const attempts = own(cause, 'errors');
-  if (!Array.isArray(attempts) || attempts.length === 0) return false;
-  for (let k = 0; k < attempts.length; k++) {
-    if (!Object.hasOwn(attempts, k) || !isNotSentAttempt(own(attempts, k))) return false;
-  }
-  return true;
+  const attempts = ownElements(own(cause, 'errors'));
+  return attempts !== null && attempts.length > 0 && attempts.every(isNotSentAttempt);
 }
 
 /**
@@ -262,21 +285,39 @@ export async function callSumit<C extends CallKind>(
 
   // The body is read before anything decides the answer, and what every `Data` in it shows is
   // kept: a 401 or 403 that names a payment, or shows one made, is not a plain refusal.
-  const httpStatus = res.status;
+  // A Response may be anything a custom fetch returns: reading it must not throw out of a sent call.
+  let httpStatus: number;
+  try {
+    httpStatus = res.status;
+    if (!Number.isInteger(httpStatus)) throw new Error(`status ${String(httpStatus)}`);
+  } catch (e) {
+    return lost(`SUMIT ${path}: the response status cannot be read (${describe(e)})`);
+  }
+  let text: string | undefined;
   let parsed: StrictJson | undefined;
   let parseError: string | undefined;
   try {
-    parsed = parseStrict(await res.text());
+    text = await res.text();
+    parsed = parseStrict(text);
   } catch (e) {
     parseError = describe(e);
   }
   if (parsed && !isRead) evidence = answerEvidence(parsed.tree);
 
   if (httpStatus === 401 || httpStatus === 403) {
-    if (isRead || (Object.keys(evidence.ids).length === 0 && !evidence.executed)) {
-      return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
-    }
-    return lost(`SUMIT ${path}: HTTP ${httpStatus}, and the body shows the call carried out`, { httpStatus });
+    if (isRead) return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
+    // A mutation's refusal is proven only by a body that says nothing of a call carried out:
+    // - one that is not JSON at all (a gateway's page or text, or nothing): the request was
+    //   refused before SUMIT answered it;
+    // - a whole JSON envelope stating an error, naming no id and showing nothing done.
+    // A body that cannot be read, JSON cut short, or an envelope saying Success contradicts it.
+    const notJson = text !== undefined && !/^\s*[[{"]/.test(text);
+    const env = parsed && !parsed.duplicateKey && parsed.tree instanceof JsonObject ? parsed.tree : undefined;
+    const said = env ? statusOf(field(env, 'Status')) : undefined;
+    const statedError = (said === 'business' || said === 'technical') && Object.keys(evidence.ids).length === 0 && !evidence.executed;
+    const refused = notJson || statedError;
+    if (refused) return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });
+    return lost(`SUMIT ${path}: HTTP ${httpStatus}, and the body does not state a refusal with nothing done`, { httpStatus });
   }
   if (!parsed) return lost(`SUMIT ${path}: HTTP ${httpStatus}, the response is not JSON (${parseError})`, { httpStatus });
   if (httpStatus !== 200) return lost(`SUMIT ${path}: HTTP ${httpStatus}`, { httpStatus });

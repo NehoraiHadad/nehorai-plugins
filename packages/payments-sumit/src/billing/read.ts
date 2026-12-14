@@ -9,7 +9,7 @@
  * text, so nothing is ever rounded.
  */
 import { JsonNumber, JsonObject, type JsonTree } from './json.js';
-import { SUMIT_MAX_AMOUNT_MINOR, type SumitCurrency } from './types.js';
+import type { SumitCurrency } from './types.js';
 
 export type Read<T> = { state: 'absent' } | { state: 'value'; value: T } | { state: 'unreadable' };
 export const ABSENT = Object.freeze({ state: 'absent' } as const);
@@ -44,11 +44,6 @@ export function readIdList(v: JsonTree | undefined): Read<string[]> {
   return ids.every((x): x is string => x !== null) ? value(ids) : UNREADABLE;
 }
 
-/** The readable ids of a list, even when others in it are not: for evidence only. */
-export function readableIds(v: JsonTree | undefined): string[] {
-  return Array.isArray(v) ? v.map(idText).filter((x): x is string => x !== null) : [];
-}
-
 export function readBool(v: JsonTree | undefined): Read<boolean> {
   if (isNone(v)) return ABSENT;
   return typeof v === 'boolean' ? value(v) : UNREADABLE;
@@ -65,11 +60,6 @@ export const saysNoString = (v: JsonTree | undefined): boolean => isNone(v) || v
 /** A field the swagger types as a nullable number that must say nothing: absent or null. */
 export const saysNoNumber = (v: JsonTree | undefined): boolean => isNone(v);
 
-/** A decimal number in its documented form, any value (information only). */
-export function readNumber(v: JsonTree | undefined): Read<string> {
-  if (isNone(v)) return ABSENT;
-  return v instanceof JsonNumber ? value(v.literal) : UNREADABLE;
-}
 
 /** A whole number from `min` to `max`, written as plain digits. */
 export function readInt(v: JsonTree | undefined, min: number, max: number): Read<number> {
@@ -112,14 +102,19 @@ export function hundredths(literal: string): bigint | null {
   return sign === '-' ? -n : n;
 }
 
-/** An amount in minor units (hundredths): absent when 0 or missing, a value when exact and in range. */
+/**
+ * An amount in hundredths of the currency's major unit (SUMIT's `Amount` is a decimal of major
+ * units): absent when 0 or missing, a value when it is a whole number of hundredths. Not capped by
+ * what this adapter sells (SUMIT_MAX_AMOUNT_MINOR caps what it sends), only by exactness: past
+ * 2^53 hundredths a number is not exact.
+ */
 export function readAmount(v: JsonTree | undefined): Read<number> {
   if (isNone(v)) return ABSENT;
   if (!(v instanceof JsonNumber)) return UNREADABLE;
   const h = hundredths(v.literal);
   if (h === null || h < 0n) return UNREADABLE;
   if (h === 0n) return ABSENT;
-  return h <= BigInt(SUMIT_MAX_AMOUNT_MINOR) ? value(Number(h)) : UNREADABLE;
+  return h <= BigInt(Number.MAX_SAFE_INTEGER) ? value(Number(h)) : UNREADABLE;
 }
 
 /**

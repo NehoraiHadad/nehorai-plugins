@@ -4,8 +4,8 @@
  */
 import type { RecurringStatus } from '@nehorai/payments';
 import { JsonNumber, JsonObject, field, unknownKeys, type JsonTree } from './json.js';
-import { declineContradiction, readPayment } from './payment.js';
-import { is, isAbsent, readAmount, readDate, readId, readIdList, readObject, readString, valueOrNull } from './read.js';
+import { paymentContradiction, readPayment } from './payment.js';
+import { DOCUMENT_CURRENCY, is, isAbsent, readAmount, readDate, readEnum, readId, readIdList, readInt, readObject, readString, valueOrNull } from './read.js';
 import type { SumitMoney, SumitBillingPayment, SumitStandingOrder } from './types.js';
 
 /**
@@ -47,14 +47,15 @@ const RECURRING_ITEM_FIELDS: ReadonlyArray<readonly [string, (v: JsonTree | unde
   ['Name', isNullableString],
   ['Description', isNullableString],
   ['Price', isNullableNumber],
-  ['Currency', isNullableNumber],
+  ['Currency', (v: JsonTree | undefined) => readEnum(v, DOCUMENT_CURRENCY).state !== 'unreadable'],
   ['Cost', isNullableNumber],
   ['ExternalIdentifier', isNullableString],
   ['SKU', isNullableString],
-  ['SearchMode', isNullableNumber],
+  // swagger Accounting_Typed_IncomeItemSearchMode: 0 to 5.
+  ['SearchMode', (v: JsonTree | undefined) => readInt(v, 0, 5).state !== 'unreadable'],
   ['Properties', (v: JsonTree | undefined) => v === undefined || v === null || v instanceof JsonObject],
-  ['Duration_Days', isNullableNumber],
-  ['Duration_Months', isNullableNumber],
+  ['Duration_Days', isNullableWhole],
+  ['Duration_Months', isNullableWhole],
 ] as const);
 
 function isNullableString(v: JsonTree | undefined): boolean {
@@ -62,6 +63,10 @@ function isNullableString(v: JsonTree | undefined): boolean {
 }
 function isNullableNumber(v: JsonTree | undefined): boolean {
   return v === undefined || v === null || v instanceof JsonNumber;
+}
+/** A nullable int64, as an integer literal. */
+function isNullableWhole(v: JsonTree | undefined): boolean {
+  return v === undefined || v === null || (v instanceof JsonNumber && /^-?(?:0|[1-9]\d{0,18})$/.test(v.literal) && BigInt(v.literal) <= 9_223_372_036_854_775_807n && BigInt(v.literal) >= -9_223_372_036_854_775_808n);
 }
 
 /** `Item` read by the documented types of its listed keys. */
@@ -105,7 +110,11 @@ const CHARGE_DATA_FIELDS: readonly string[] = Object.freeze(['Payment', 'Documen
 export interface SentRecurringCharge {
   customerId: string;
   paymentMethodId: string;
+  /** Our reference: a payment that names another one is not this charge. */
+  reference: string;
   amount: SumitMoney;
+  /** When the request was sent (ms): a charge today is dated around it. */
+  sentAt: number;
   /** A later first charge was asked for: nothing is charged today. */
   startsLater: boolean;
 }
@@ -115,10 +124,21 @@ export type RecurringJudgement =
   | { verdict: 'rejected'; payment: SumitBillingPayment }
   | { verdict: 'unclear'; why: string };
 
+/** Any offset is at most 14 hours from UTC; a charge's own clock may differ by minutes. */
+const NEAR_MS = 14 * 3_600_000 + 15 * 60_000;
+
+/** Whether a payment date can be the charge just made, whatever zone a date without an offset means. */
+function datedNear(date: string | null, sentAt: number): boolean {
+  if (date === null) return false;
+  const hasOffset = /(?:Z|[+-]\d{2}:\d{2})$/.test(date);
+  const t = Date.parse(hasOffset ? date : `${date}Z`);
+  return Number.isFinite(t) && Math.abs(t - sentAt) <= (hasOffset ? 15 * 60_000 + 3_600_000 : NEAR_MS);
+}
+
 /**
  * Judges a `/billing/recurring/charge/` answer, closed and positive.
  *
- * - `ok`: exactly one standing order created, for the customer sent (or no customer stated),
+ * - `ok`: exactly one standing order created, for the customer sent (`CustomerID` must name it),
  *   and either
  *   - a later start: no payment, no document (nothing charged today), or
  *   - a start today: one valid card payment of exactly the amount, on the method pinned (when the
@@ -154,6 +174,8 @@ export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecur
   }
   if (payment) {
     const at = `payment ${payment.paymentId}`;
+    if (payment.reference !== null && payment.reference !== sent.reference) return unclear(`${at} carries reference ${payment.reference}, not ours`);
+    if (!datedNear(payment.date, sent.sentAt)) return unclear(`${at} is dated ${payment.date ?? '(none)'}, not around the charge`);
     if (payment.amount.amountMinor !== sent.amount.amountMinor || payment.amount.currency !== sent.amount.currency) {
       return unclear(`${at} is not the ${sent.amount.amountMinor} ${sent.amount.currency} minor units sent`);
     }
@@ -171,12 +193,14 @@ export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecur
   }
   if (!payment) return unclear('a charge today was asked for, but the answer has no payment');
   if (payment.status === 'failed') {
-    const contradiction = declineContradiction(payment);
-    if (contradiction) return unclear(`payment ${payment.paymentId} is declined, but shows ${contradiction}`);
+    const contradiction = paymentContradiction(payment);
+    if (contradiction) return unclear(`payment ${payment.paymentId}: ${contradiction}`);
     const nothingCreated = created.state === 'value' && created.value.length === 0;
     if (!nothingCreated || !isAbsent(document) || !isAbsent(url)) return unclear(`payment ${payment.paymentId} is declined, but the answer shows a standing order or a document`);
     return { verdict: 'rejected', payment };
   }
+  const approval = paymentContradiction(payment);
+  if (approval) return unclear(`payment ${payment.paymentId}: ${approval}`);
   if (created.state !== 'value' || created.value.length !== 1) return unclear(`standing orders created: ${created.state === 'value' ? created.value.length : 'not stated'}`);
   const one = created.value[0]!;
   if (payment.recurringItemIds.length > 0 && !(payment.recurringItemIds.length === 1 && payment.recurringItemIds[0] === one)) {

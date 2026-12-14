@@ -21,13 +21,15 @@ import {
 import { liveBeginRedirect } from './fixtures/sumit-live.js';
 
 const client = (fetch: typeof globalThis.fetch) => new SumitBilling({ companyId: 1, apiKey: 'k', fetch });
+/** A first charge always ahead of today, so the fixture does not expire. */
+const AHEAD = new Date(Date.now() + 40 * 86_400_000).toISOString().slice(0, 10);
 const subscription = {
   reference: 'sc:sub-1',
   customerId: CUSTOMER_ID,
   paymentMethodId: METHOD_ID,
   amount: AMOUNT,
   item: { name: 'Monthly plan' },
-  dateStart: '2027-01-14',
+  dateStart: AHEAD,
 };
 const cancel = { customerId: CUSTOMER_ID, recurringItemId: '2756991001' };
 const checkout = {

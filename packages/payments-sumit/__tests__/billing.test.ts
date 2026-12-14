@@ -38,6 +38,8 @@ function recorder(...answers: Array<unknown | { status: number; body: string }>)
   return { fetch, sent, client: new SumitBilling({ companyId: 7, apiKey: 'key', fetch }) };
 }
 
+/** A first charge always ahead of today, so the fixture does not expire. */
+const AHEAD = new Date(Date.now() + 40 * 86_400_000).toISOString().slice(0, 10);
 const checkout = {
   reference: REFERENCE,
   customer: { externalIdentifier: 'user-1', name: 'Dana', email: 'd@example.test' },
@@ -54,7 +56,7 @@ const subscription = {
   paymentMethodId: METHOD_ID,
   amount: AMOUNT,
   item: { name: 'Monthly plan' },
-  dateStart: '2027-01-14',
+  dateStart: AHEAD,
 };
 const window = { from: new Date('2026-12-14T00:00:00Z'), to: new Date('2026-12-16T00:00:00Z') };
 
@@ -222,6 +224,7 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
   it('a valid attempt is a fact even in an incomplete listing: two are a double charge', () => {
     const listing = {
       listedFrom: new Date(),
+      window,
       complete: false,
       unreadable: 1,
       attempts: [
@@ -247,7 +250,7 @@ function validFact(id: string) {
     reference: REFERENCE,
     documentId: null,
     authNumber: '1',
-    date: null,
+    date: '2026-12-15T10:00:00+02:00',
     paymentMethod: null,
     recurringItemIds: [],
     providerStatus: '000',
@@ -263,7 +266,7 @@ describe('subscribeOnSavedMethod', () => {
     expect(r.sent).toHaveLength(1);
     expect(r.sent[0]!.body).toBe(
       `{"Credentials":{"CompanyID":7,"APIKey":"key"},"Customer":{"ID":${CUSTOMER_ID}},"PaymentMethod":{"ID":${METHOD_ID}},` +
-        `"Items":[{"Item":{"Name":"Monthly plan"},"Quantity":1,"UnitPrice":1,"Currency":0,"Duration_Months":1,"Recurrence":0,"Description":"sc:sub-1","Date_Start":"2027-01-14"}],"VATIncluded":true}`
+        `"Items":[{"Item":{"Name":"Monthly plan"},"Quantity":1,"UnitPrice":1,"Currency":0,"Duration_Months":1,"Recurrence":0,"Description":"sc:sub-1","Date_Start":"${AHEAD}"}],"VATIncluded":true}`
     );
   });
 

@@ -155,13 +155,6 @@ export function parseStrict(text: string): StrictJson {
   return { tree: root, duplicateKey };
 }
 
-/** Every value reached by `path`, through every occurrence of each key. */
-export function valuesAt(tree: JsonTree, path: readonly string[]): JsonTree[] {
-  let nodes: JsonTree[] = [tree];
-  for (const key of path) nodes = nodes.flatMap((n) => (n instanceof JsonObject ? (n.entries.get(key) ?? []) : []));
-  return nodes;
-}
-
 /**
  * The one value of `key`, or undefined when the key is absent. Callers read only bodies already
  * checked for duplicate keys; a key named twice still reads as its first value.

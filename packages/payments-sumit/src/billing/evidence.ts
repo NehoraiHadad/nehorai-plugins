@@ -22,7 +22,13 @@ export interface AnswerEvidence {
 }
 
 /** SUMIT's id keys; a holder's citizen id is personal data, never evidence. */
-const isIdKey = (key: string) => /IDs?$/.test(key) && !/Citizen/i.test(key);
+const isIdKey = (key: string) => /IDs?$/.test(key) && !/CitizenID$/i.test(key);
+
+/** A key in a path: plain when it is a plain name, else quoted, so two different paths never read alike. */
+const step = (path: string, key: string) => {
+  const k = /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? key : JSON.stringify(key);
+  return path === '' ? k : `${path}.${k}`;
+};
 const EXISTS_BEFORE = /(?:CustomerID|PaymentMethod\.ID)$/;
 
 /** `prefix`: the path `tree` was read at (`Data` for a Data tree), so keys read the same either way. */
@@ -36,7 +42,7 @@ export function answerEvidence(tree: JsonTree, prefix = ''): AnswerEvidence {
     if (node instanceof JsonObject) {
       const children: Array<{ node: JsonTree; path: string; idKey: boolean }> = [];
       for (const [key, values] of node.entries) {
-        const at = path === '' ? key : `${path}.${key}`;
+        const at = step(path, key);
         for (const v of values) {
           if (key === 'ValidPayment' && v === true) executed = true;
           if ((key === 'AuthNumber' || key === 'DocumentDownloadURL') && typeof v === 'string' && v !== '') executed = true;
