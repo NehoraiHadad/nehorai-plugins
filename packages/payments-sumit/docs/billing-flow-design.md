@@ -82,6 +82,29 @@ copied time, a bound of 0 valid.
   Confirmation judges every payment with our reference: at most one valid payment of the exact
   amount and currency; declined ones are expected.
 - A declined attempt does not reach `RedirectURL`.
+- Quick retries are locked out: after several attempts on one page, SUMIT answered "Too many
+  attempts detected, please try again later" (a page or reCAPTCHA rate limit). Before that, two
+  submissions hung on SUMIT's spinner and left **nothing** at SUMIT: no payment in
+  `payments/list`, no saved card, no return. The page shows no error while it hangs.
+
+- `ExpirationHours` is honoured: a page opened at 20:59:24Z with `ExpirationHours: 1` and never
+  paid was payable at 21:59:13Z and, at about 21:59:30Z, redirected to SUMIT's "הדף לא פעיל"
+  ("the payment link is no longer valid") page. It left no payment in `payments/list`.
+
+## What the app must handle
+
+- **A checkout with no payment at all** is a normal state, not an error: the buyer closed the
+  tab, the page hung, or SUMIT rate-limited them. The pending-checkout UI says the payment was
+  not received and offers a new attempt later; it never assumes a charge.
+- **The reconcile sweep** looks up every pending checkout by reference
+  (`payments/list`, `Payment.ExternalIdentifier`) until the page's `ExpirationHours` has
+  passed plus a margin, and closes it as unpaid only when a complete listing over the whole
+  window shows no payment with our reference. A late payment after that is still matched by
+  reference and granted.
+- **Several payments on one reference**: at most one valid one of the exact amount is granted;
+  a second valid one is a double charge for the operator (refund), never a second grant.
+- **One open page per purchase**: a new attempt reuses the open page until it expires, so one
+  purchase has one reference; a new page (new reference) only after the old one has expired.
 
 ## Open, from the live probes
 
@@ -91,5 +114,4 @@ copied time, a bound of 0 valid.
 - `payments/get` after a paid page: `ValidPayment`, document, customer, saved card and expiry.
 - `recurring/charge` with `PaymentMethod` omitted and `Date_Start` ahead: charged today or not,
   the item's status, the answer's shape (`Payment` null?).
-- An abandoned page after `ExpirationHours`: anything in `payments/list`?
 - Which test card the test terminal approves (the published list documents none).

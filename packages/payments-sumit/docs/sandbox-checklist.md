@@ -98,6 +98,11 @@ citizenId?}` from the caller; no return-URL parser exists, and none is written b
       refused on the page as invalid leaves no payment. The customer is created and the declined
       card saved on it. The page stays payable after a decline, and the decline does not reach
       `RedirectURL` (2026-12-14). See docs/billing-flow-design.md.
+- [x] `ExpirationHours` is honoured: an unpaid page (ExpirationHours 1, opened 20:59:24Z)
+      showed "הדף לא פעיל" from about 21:59:30Z, and left no payment (2026-12-14).
+- [x] Quick retries are rate-limited ("Too many attempts detected, please try again later");
+      two submissions before that hung on the spinner and left nothing at SUMIT: no payment,
+      no saved card, no return (2026-12-14).
 - [ ] An approved payment on the page: the return parameters, `payments/get`, the document, the
       saved card; does the page stay payable after it?
 - [ ] Which test cards the test terminal approves: entries 2 (Mastercard ****0772, code 004),
