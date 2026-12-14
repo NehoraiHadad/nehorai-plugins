@@ -1,16 +1,17 @@
 # SUMIT billing flow (design D18, option B): adapter design
 
-Status: DRAFT, not implemented. The interface below is a proposal: it does not change the
-published `SumitTokenPayments` interface until the coordinator confirms option B from the live
-probes (`docs/sandbox-checklist.md`, `scripts/sandbox/probe.mjs billing | recurring-saved |
-recurring-cancel`). Swagger: the copy published on 2026-12-14.
+Status: implemented in `src/billing/` (`SumitBilling`); option B confirmed on 2026-12-15. It
+replaces the token client (`SumitTokenPayments`, never published), which is removed. Live
+checks: `docs/sandbox-checklist.md` section 1, harness `scripts/sandbox/probe.mjs` (it drives
+the built adapter). Swagger: the copy published on 2026-12-14.
 
 ## Flow
 
 1. **Checkout** (`/billing/payments/beginredirect/`): SUMIT's hosted billing page. We send the
    customer (`ExternalIdentifier` = our user id, `SearchMode` ExternalIdentifier), the items, our
-   checkout reference as `ExternalIdentifier`, `ExpirationHours`, `MaximumPayments: 0` (no
-   instalments), `RedirectURL` and `CancelRedirectURL`. The buyer sees the amount and the items
+   checkout reference as `ExternalIdentifier`, `ExpirationHours`, `MaximumPayments: 1` (no
+   instalments: the swagger's "Set to 0 to disable payments" does not say whether 0 also
+   disables paying, so 1, one payment, is sent), `RedirectURL` and `CancelRedirectURL`. The buyer sees the amount and the items
    and pays on SUMIT's page; we never see card data (SAQ A). One SUMIT customer per user. The
    checkout takes a `saveCard` flag: a subscription's first payment saves the card
    (`PreventSavingPaymentMethod` false); a one-time purchase sends
@@ -29,27 +30,40 @@ recurring-cancel`). Swagger: the copy published on 2026-12-14.
    "When positive, supported operations select/reactivate that saved method".
 5. **Cancel**: `recurring/cancel` (`Customer`, `RecurringCustomerItemID`).
 
-## Proposed interface
+## Interface (`SumitBilling`, `src/billing/billing.ts`)
 
 ```ts
-beginCheckout({ reference, customer, items, currency, redirectUrl, cancelUrl, expirationHours, saveCard })
-  : Promise<ReadResult<{ redirectUrl: string }>>        // moves no money; idempotency 'none'
-readCheckoutReturn(params: URLSearchParams)
+beginCheckout({ reference, customer, items, currency, redirectUrl, cancelUrl?, expirationHours, saveCard, documentDescription? })
+  : Promise<ReadResult<{ redirectUrl: string; amount: SumitMoney; expiresBy: Date }>>  // moves no money; idempotency 'none'
+readCheckoutReturn(query: URLSearchParams | string)
   : { paymentId: string | null; customerId: string | null; reference: string | null }  // untrusted hint
 getPayment(paymentId)
-  : Promise<ReadResult<SumitPayment>>                   // judged read (see Judgement)
-findPaymentByReference(reference, window)
-  : Promise<ReadResult<Lookup<SumitPayment>>>           // found on Payment.ExternalIdentifier echo, if verified
-subscribeOnSavedMethod({ reference, customerId, paymentMethodId, amount, item, dateStart })
-  : Promise<MutationResult<{ recurringItemId: string; payment: SumitPayment | null; documentId: string | null }>>
+  : Promise<ReadResult<SumitBillingPayment>>            // the whole payment, read closed
+findPaymentsByReference(reference, { from, to, maxPages? })
+  : Promise<ReadResult<CheckoutPayments>>               // every attempt with our reference, judged
+checkoutOutcome(listing, expected: SumitMoney)          // pure
+  : paid | paid_more_than_once | paid_wrong_amount | not_paid { listedFrom, declined } | unknown
+subscribeOnSavedMethod({ reference, customerId, paymentMethodId, amount, item, dateStart? })
+  : Promise<MutationResult<{ recurringItemId: string; customerId: string; payment: SumitBillingPayment | null; documentId: string | null }>>
 cancelRecurring({ customerId, recurringItemId })
   : Promise<MutationResult<void>>
-findRecurringByReference(reference, customer)          // unchanged
+findRecurringByReference(reference, { id } | { externalIdentifier })
+  : Promise<ReadResult<Lookup<SumitStandingOrder>>>
 ```
 
-`paymentMethodId` comes from the judged valid first payment (`Payment.PaymentMethod.ID`), never
-from `paymentmethods/getforcustomer`. `subscribeOnSavedMethod` with a future `Date_Start` may charge nothing today: its `ok` must then
-not require a payment (open: what SUMIT answers, probe step 3).
+Ids are strings of digits (int64, never a `Number`); amounts are minor units. `paymentMethodId`
+comes from the judged valid first payment (`payment.paymentMethod.id`), never from
+`paymentmethods/getforcustomer`. With `dateStart` ahead, `ok` requires that nothing was
+charged today (no payment, no document) and exactly one standing order was created; without it,
+`ok` requires a valid payment of exactly the amount, on the pinned method when stated.
+
+`checkoutOutcome` judges the listing, not one payment: two valid attempts are
+`paid_more_than_once` and a valid attempt of another amount or currency is
+`paid_wrong_amount`, even in an incomplete listing (each is a fact); `paid` and `not_paid`
+need a complete, readable listing with no valid payment that has no reference. `not_paid` is
+stamped `listedFrom` (when reading began); SUMIT documents no visibility bound
+(`SUMIT_BILLING_CAPABILITIES`), so the app closes a checkout only after its page has expired,
+plus a margin (below).
 
 ## Requirements carried from review rounds 9 and 10
 
@@ -121,8 +135,8 @@ copied time, a bound of 0 valid.
 ## Open, from the live probes
 
 - Does the page stay payable after a successful payment (a second charge on one reference)?
-- Can `findPaymentByReference` return `found` on an exact `Payment.ExternalIdentifier` echo?
-  (A billing-page payment echoes it; a token charge does not.)
+- Does an approved page payment carry our reference in `Payment.ExternalIdentifier`, as the
+  declined ones do? (`checkoutOutcome` relies on it; recorded for declines only.)
 - `payments/get` after a paid page: `ValidPayment`, document, customer, saved card and expiry.
 - `recurring/charge` with `PaymentMethod: { ID }` and `Date_Start` ahead: charged today or
   not, the item's status, the answer's shape (`Payment` null?), and that it charges the pinned

@@ -1,0 +1,391 @@
+import { describe, expect, it } from 'vitest';
+import { lookupPermitsCreate } from '@nehorai/payments';
+import { SUMIT_BILLING_CAPABILITIES, SUMIT_BILLING_ENDPOINTS, SumitBilling, checkoutOutcome } from '../src/index.js';
+import { parseStrict, JsonNumber, JsonObject } from '../src/billing/json.js';
+import { hundredths, readAmount, readDate, readId } from '../src/billing/read.js';
+import { provablyNotSent, requestJson, RawId } from '../src/billing/transport.js';
+import {
+  AMOUNT,
+  CUSTOMER_ID,
+  METHOD_ID,
+  REFERENCE,
+  declinedTodayData,
+  envelope,
+  laterStartData,
+  listData,
+  pagePayment,
+  todayData,
+  validPagePayment,
+} from './fixtures/sumit-billing.js';
+import {
+  DECLINED_PAGE_REFERENCE,
+  EXPIRED_PAGE_REFERENCE,
+  liveBeginRedirect,
+  livePaymentsGet,
+  livePaymentsList,
+} from './fixtures/sumit-live.js';
+
+/** A fetch that answers each call with the next body, recording the requests' text. */
+function recorder(...answers: Array<unknown | { status: number; body: string }>) {
+  const sent: Array<{ url: string; body: string }> = [];
+  let n = 0;
+  const fetch = (async (url: string, init: RequestInit) => {
+    sent.push({ url, body: await new Response(init.body).text() });
+    const a = answers[n++];
+    if (a && typeof a === 'object' && 'status' in a && 'body' in a) return new Response((a as { body: string }).body, { status: (a as { status: number }).status });
+    return new Response(typeof a === 'string' ? a : JSON.stringify(a));
+  }) as unknown as typeof globalThis.fetch;
+  return { fetch, sent, client: new SumitBilling({ companyId: 7, apiKey: 'key', fetch }) };
+}
+
+const checkout = {
+  reference: REFERENCE,
+  customer: { externalIdentifier: 'user-1', name: 'Dana', email: 'd@example.test' },
+  items: [{ name: 'Credits', unitAmountMinor: 1999, quantity: 2 }],
+  currency: 'ILS' as const,
+  redirectUrl: 'https://app.test/billing/return',
+  cancelUrl: 'https://app.test/billing/cancel',
+  expirationHours: 240,
+  saveCard: false,
+};
+const subscription = {
+  reference: 'sc:sub-1',
+  customerId: CUSTOMER_ID,
+  paymentMethodId: METHOD_ID,
+  amount: AMOUNT,
+  item: { name: 'Monthly plan' },
+  dateStart: '2027-01-14',
+};
+const window = { from: new Date('2026-12-14T00:00:00Z'), to: new Date('2026-12-16T00:00:00Z') };
+
+describe('beginCheckout', () => {
+  it('sends the page request the design names, once, and returns the link, the total and its expiry', async () => {
+    const r = recorder(liveBeginRedirect);
+    const before = Date.now();
+    const res = await r.client.beginCheckout(checkout);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.value.redirectUrl).toBe(liveBeginRedirect.Data.RedirectURL);
+    expect(res.value.amount).toEqual({ amountMinor: 3998, currency: 'ILS' });
+    expect(res.value.expiresBy.getTime()).toBeGreaterThanOrEqual(before + 240 * 3_600_000);
+    expect(r.sent).toHaveLength(1);
+    expect(r.sent[0]!.url).toBe(`https://api.sumit.co.il${SUMIT_BILLING_ENDPOINTS.BEGIN_CHECKOUT}`);
+    expect(JSON.parse(r.sent[0]!.body)).toEqual({
+      Credentials: { CompanyID: 7, APIKey: 'key' },
+      Customer: { ExternalIdentifier: 'user-1', SearchMode: 2, Name: 'Dana', EmailAddress: 'd@example.test' },
+      Items: [{ Item: { Name: 'Credits' }, Quantity: 2, UnitPrice: 19.99, Currency: 0, Description: REFERENCE }],
+      VATIncluded: true,
+      RedirectURL: 'https://app.test/billing/return',
+      CancelRedirectURL: 'https://app.test/billing/cancel',
+      ExternalIdentifier: REFERENCE,
+      ExpirationHours: 240,
+      MaximumPayments: 1,
+      PreventSavingPaymentMethod: true,
+    });
+  });
+
+  it('saves the card only when asked', async () => {
+    const r = recorder(liveBeginRedirect);
+    await r.client.beginCheckout({ ...checkout, saveCard: true });
+    expect(JSON.parse(r.sent[0]!.body).PreventSavingPaymentMethod).toBe(false);
+  });
+
+  it('refuses bad input before sending anything', async () => {
+    const bad = [
+      { ...checkout, reference: '' },
+      { ...checkout, expirationHours: 0 },
+      { ...checkout, expirationHours: 241 },
+      { ...checkout, expirationHours: 1.5 },
+      { ...checkout, saveCard: undefined },
+      { ...checkout, redirectUrl: 'http://app.test/r' },
+      { ...checkout, redirectUrl: 'javascript:alert(1)' },
+      { ...checkout, cancelUrl: 'ftp://x' },
+      { ...checkout, currency: 'GBP' },
+      { ...checkout, items: [] },
+      { ...checkout, items: [{ name: 'x', unitAmountMinor: 0 }] },
+      { ...checkout, items: [{ name: 'x', unitAmountMinor: 1.5 }] },
+      { ...checkout, items: [{ name: 'x', unitAmountMinor: 100, quantity: 0 }] },
+      { ...checkout, items: [{ name: 'x', unitAmountMinor: 10_000_000_000, quantity: 2 }] },
+      { ...checkout, customer: { externalIdentifier: 'u', name: ' ' } },
+    ];
+    for (const params of bad) {
+      const r = recorder();
+      const res = await r.client.beginCheckout(params as never);
+      expect(res, JSON.stringify(params)).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
+      expect(r.sent).toHaveLength(0);
+    }
+  });
+
+  it('is unavailable when the answer is not exactly an https link', async () => {
+    for (const data of [{}, { RedirectURL: 'http://evil.test' }, { RedirectURL: 'https://pay.sumit.co.il/x', Extra: 1 }, { RedirectURL: 5 }]) {
+      const res = await recorder(envelope(data)).client.beginCheckout(checkout);
+      expect(res).toMatchObject({ ok: false, error: { kind: 'unavailable' } });
+    }
+  });
+});
+
+describe('readCheckoutReturn', () => {
+  const client = new SumitBilling({ companyId: 1, apiKey: 'k', fetch: (async () => new Response('')) as unknown as typeof fetch });
+  it('reads the three return parameters as a hint', () => {
+    expect(client.readCheckoutReturn('?OG-PaymentID=2756977053&OG-CustomerID=2756972686&OG-ExternalIdentifier=sc%3Acheckout-1')).toEqual({
+      paymentId: '2756977053',
+      customerId: '2756972686',
+      reference: 'sc:checkout-1',
+    });
+  });
+  it('drops anything that is not one well-formed value', () => {
+    expect(client.readCheckoutReturn('OG-PaymentID=0&OG-CustomerID=1&OG-CustomerID=2&OG-ExternalIdentifier=')).toEqual({ paymentId: null, customerId: null, reference: null });
+    expect(client.readCheckoutReturn(new URLSearchParams('OG-PaymentID=12abc'))).toEqual({ paymentId: null, customerId: null, reference: null });
+  });
+});
+
+describe('getPayment', () => {
+  it('reads the recorded token decline whole, with the int64 id it asked for written exactly', async () => {
+    const r = recorder(livePaymentsGet);
+    const res = await r.client.getPayment('2756962625');
+    expect(r.sent[0]!.body).toContain('"PaymentID":2756962625');
+    expect(res).toMatchObject({
+      ok: true,
+      value: {
+        paymentId: '2756962625',
+        customerId: '2756962622',
+        status: 'failed',
+        amount: { amountMinor: 100, currency: 'ILS' },
+        reference: null,
+        documentId: null,
+        authNumber: null,
+        paymentMethod: { id: '2756962623', type: 'credit_card', lastDigits: '0772', expirationMonth: 5, expirationYear: 2031 },
+        recurringItemIds: [],
+        providerStatus: '004',
+      },
+    });
+  });
+
+  it('sends an id past 2^53 as its digits', async () => {
+    const r = recorder(envelope({ Payment: pagePayment() }));
+    await r.client.getPayment('9007199254740993');
+    expect(r.sent[0]!.body).toContain('"PaymentID":9007199254740993');
+  });
+
+  it('is unavailable for another payment, an unknown field, or an unreadable value', async () => {
+    const cases = [
+      envelope({ Payment: pagePayment({ ID: 1 }) }),
+      envelope({ Payment: pagePayment({ ID: 2756977053, Refunded: true }) }),
+      envelope({ Payment: pagePayment({ ID: 2756977053 }), Extra: 1 }),
+      envelope({ Payment: pagePayment({ ID: 2756977053, Date: '2026-02-30T00:00:00' }) }),
+      envelope({ Payment: pagePayment({ ID: 2756977053, Currency: 'ILS' }) }),
+      envelope({ Payment: pagePayment({ ID: 2756977053, Amount: 1.005 }) }),
+      envelope({ Payment: validPagePayment({ ID: 2756977053, PaymentMethod: { ...(pagePayment().PaymentMethod as object), Type: 0 } }) }),
+      envelope({ Payment: pagePayment({ ID: 2756977053, PaymentMethod: { ...(pagePayment().PaymentMethod as object), CreditCard_Number: '4580' } }) }),
+      envelope({ Payment: pagePayment({ ID: 2756977053, NonFirstPaymentAmount: 0.5 }) }),
+      envelope({ Payment: pagePayment({ ID: 2756977053, PaymentMethod: { ...(pagePayment().PaymentMethod as object), CreditCard_LastDigits: '49' } }) }),
+    ];
+    for (const body of cases) {
+      const res = await recorder(body).client.getPayment('2756977053');
+      expect(res, JSON.stringify(body).slice(0, 200)).toMatchObject({ ok: false, error: { kind: 'unavailable' } });
+    }
+  });
+});
+
+describe('findPaymentsByReference and checkoutOutcome, on the recorded listing', () => {
+  it('a declined attempt on the page carries our reference; the page that hung and was rate-limited added nothing', async () => {
+    const res = await recorder(livePaymentsList).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.value).toMatchObject({ complete: true, unreadable: 0, unattributed: [] });
+    expect(res.value.attempts.map((p) => [p.paymentId, p.status, p.providerStatus])).toEqual([['2756977053', 'failed', '003']]);
+    const outcome = checkoutOutcome(res.value, AMOUNT);
+    expect(outcome.status).toBe('not_paid');
+    if (outcome.status === 'not_paid') expect(outcome.declined.map((p) => p.paymentId)).toEqual(['2756977053']);
+  });
+
+  it('the page left unpaid until it expired shows no payment at all', async () => {
+    const res = await recorder(livePaymentsList).client.findPaymentsByReference(EXPIRED_PAGE_REFERENCE, window);
+    expect(res.ok && res.value.attempts).toEqual([]);
+    if (res.ok) expect(checkoutOutcome(res.value, AMOUNT)).toMatchObject({ status: 'not_paid', declined: [] });
+  });
+
+  it('a not_paid outcome describes the listing, so it never permits a second checkout charge by itself', async () => {
+    const res = await recorder(livePaymentsList).client.findPaymentsByReference(EXPIRED_PAGE_REFERENCE, window);
+    if (!res.ok) throw new Error('read failed');
+    const o = checkoutOutcome(res.value, AMOUNT);
+    if (o.status !== 'not_paid') throw new Error(o.status);
+    expect(lookupPermitsCreate({ status: 'proven_absent', listedFrom: o.listedFrom }, SUMIT_BILLING_CAPABILITIES.subscribeOnSavedMethod, new Date(0))).toBe(false);
+  });
+
+  it('sends the window and pages by 1000', async () => {
+    const r = recorder(envelope(listData([])));
+    await r.client.findPaymentsByReference(REFERENCE, window);
+    expect(JSON.parse(r.sent[0]!.body)).toMatchObject({ Date_From: '2026-12-14T00:00:00.000Z', Date_To: '2026-12-16T00:00:00.000Z', StartIndex: 0 });
+  });
+
+  it('a valid attempt is a fact even in an incomplete listing: two are a double charge', () => {
+    const listing = {
+      listedFrom: new Date(),
+      complete: false,
+      unreadable: 1,
+      attempts: [
+        { ...validFact('1') },
+        { ...validFact('2') },
+      ],
+      unattributed: [],
+    };
+    expect(checkoutOutcome(listing, AMOUNT).status).toBe('paid_more_than_once');
+    expect(checkoutOutcome({ ...listing, attempts: [validFact('1')] }, AMOUNT).status).toBe('unknown');
+    expect(checkoutOutcome({ ...listing, complete: true, unreadable: 0, attempts: [validFact('1')] }, AMOUNT).status).toBe('paid');
+    expect(checkoutOutcome({ ...listing, complete: true, unreadable: 0, attempts: [validFact('1')] }, { amountMinor: 100, currency: 'USD' }).status).toBe('paid_wrong_amount');
+    expect(checkoutOutcome({ ...listing, complete: true, unreadable: 0, attempts: [], listedFrom: new Date(Number.NaN) }, AMOUNT).status).toBe('unknown');
+  });
+});
+
+function validFact(id: string) {
+  return {
+    paymentId: id,
+    customerId: CUSTOMER_ID,
+    status: 'succeeded' as const,
+    amount: AMOUNT,
+    reference: REFERENCE,
+    documentId: null,
+    authNumber: '1',
+    date: null,
+    paymentMethod: null,
+    recurringItemIds: [],
+    providerStatus: '000',
+    providerStatusDescription: null,
+  };
+}
+
+describe('subscribeOnSavedMethod', () => {
+  it('pins the first payment\'s method, starts a month later, and stamps our reference', async () => {
+    const r = recorder(envelope(laterStartData()));
+    const res = await r.client.subscribeOnSavedMethod(subscription);
+    expect(res).toEqual({ ok: true, value: { recurringItemId: '2756991001', customerId: CUSTOMER_ID, payment: null, documentId: null } });
+    expect(r.sent).toHaveLength(1);
+    expect(r.sent[0]!.body).toBe(
+      `{"Credentials":{"CompanyID":7,"APIKey":"key"},"Customer":{"ID":${CUSTOMER_ID}},"PaymentMethod":{"ID":${METHOD_ID}},` +
+        `"Items":[{"Item":{"Name":"Monthly plan"},"Quantity":1,"UnitPrice":1,"Currency":0,"Duration_Months":1,"Recurrence":0,"Description":"sc:sub-1","Date_Start":"2027-01-14"}],"VATIncluded":true}`
+    );
+  });
+
+  it('a charge today: ok only for a valid payment of the amount on the pinned method', async () => {
+    const today = { ...subscription, dateStart: undefined };
+    expect(await recorder(envelope(todayData())).client.subscribeOnSavedMethod(today)).toMatchObject({
+      ok: true,
+      value: { recurringItemId: '2756991001', payment: { paymentId: '2756991002', status: 'succeeded' }, documentId: '2756991003' },
+    });
+    const otherMethod = todayData(2756991001, { PaymentMethod: { ...(pagePayment().PaymentMethod as object), ID: 99 } });
+    expect(await recorder(envelope(otherMethod)).client.subscribeOnSavedMethod(today)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    expect(await recorder(envelope(todayData(2756991001, { Amount: 2 }))).client.subscribeOnSavedMethod(today)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    expect(await recorder(envelope(declinedTodayData())).client.subscribeOnSavedMethod(today)).toMatchObject({ ok: false, error: { kind: 'rejected', providerCode: '003' } });
+  });
+
+  it('a decline that reports approval, or a later start that charged today, is unclear', async () => {
+    const today = { ...subscription, dateStart: undefined };
+    const approvedDecline = { ...declinedTodayData(), Payment: pagePayment({ ID: 2756991004, ExternalIdentifier: null, Status: '000' }) };
+    expect(await recorder(envelope(approvedDecline)).client.subscribeOnSavedMethod(today)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    expect(await recorder(envelope(todayData())).client.subscribeOnSavedMethod(subscription)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    expect(await recorder(envelope({ ...laterStartData(), RecurringCustomerItemIDs: [1, 2] })).client.subscribeOnSavedMethod(subscription)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    expect(await recorder(envelope({ ...laterStartData(), CustomerID: 5 })).client.subscribeOnSavedMethod(subscription)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('keeps int64 ids past 2^53 exactly in evidence', async () => {
+    const body = JSON.stringify(envelope({ ...laterStartData(), RecurringCustomerItemIDs: [1, 2] })).replace('"RecurringCustomerItemIDs":[1,2]', '"RecurringCustomerItemIDs":[9007199254740993,9007199254740995]');
+    const res = await recorder(body).client.subscribeOnSavedMethod(subscription);
+    expect(res).toMatchObject({ ok: false, error: { kind: 'unknown_outcome', evidence: { 'Data.RecurringCustomerItemIDs': '9007199254740993,9007199254740995' } } });
+  });
+
+  it('HTTP 403 with a body that shows a charge, even without a readable id, is unknown_outcome', async () => {
+    const body = JSON.stringify(envelope({ Payment: { ValidPayment: true, ID: 'x' } }));
+    expect(await recorder({ status: 403, body }).client.subscribeOnSavedMethod(subscription)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    expect(await recorder({ status: 403, body: 'Forbidden' }).client.subscribeOnSavedMethod(subscription)).toMatchObject({ ok: false, error: { kind: 'unauthorized' } });
+  });
+
+  it('refuses bad input before sending anything', async () => {
+    for (const params of [
+      { ...subscription, paymentMethodId: undefined },
+      { ...subscription, paymentMethodId: '0' },
+      { ...subscription, customerId: '1e3' },
+      { ...subscription, dateStart: '2027-02-30' },
+      { ...subscription, amount: { amountMinor: 1, currency: 'GBP' } },
+    ]) {
+      const r = recorder();
+      expect(await r.client.subscribeOnSavedMethod(params as never)).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
+      expect(r.sent).toHaveLength(0);
+    }
+  });
+});
+
+describe('cancelRecurring', () => {
+  it('ok only from a clean empty answer', async () => {
+    const r = recorder(envelope({}));
+    expect(await r.client.cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '2756991001' })).toEqual({ ok: true, value: undefined });
+    expect(JSON.parse(r.sent[0]!.body)).toMatchObject({ Customer: { ID: 2756972686 }, RecurringCustomerItemID: 2756991001 });
+    expect(await recorder(envelope({ Canceled: true })).client.cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' })).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+});
+
+describe('the strict reader', () => {
+  it('keeps every number as its text and reports a key named twice', () => {
+    const { tree, duplicateKey } = parseStrict('{"a":9007199254740993,"b":[1.005,{"c":null}],"a":2}');
+    expect(duplicateKey).toBe(true);
+    expect(tree).toBeInstanceOf(JsonObject);
+    const a = (tree as JsonObject).entries.get('a')!;
+    expect(a.map((x) => (x as JsonNumber).literal)).toEqual(['9007199254740993', '2']);
+  });
+
+  it('reads the same values JSON.parse does, for every shape', () => {
+    const plain = (t: unknown): unknown =>
+      t instanceof JsonNumber ? Number(t.literal) : t instanceof JsonObject ? Object.fromEntries([...t.entries].map(([k, v]) => [k, plain(v[v.length - 1])])) : Array.isArray(t) ? t.map(plain) : t;
+    for (const text of ['{}', '[]', '[[],{}]', '"a\\"b\\\\"', '{"x":{"y":[1,-2.5e3,true,false,null,"\\u00e9"]}}', ' { "k" : [ 1 , 2 ] } ', '0', '"}"', '{"a":"]","b":"\\""}']) {
+      expect(plain(parseStrict(text).tree), text).toEqual(JSON.parse(text));
+    }
+    expect(() => parseStrict('{"a":1,}')).toThrow(SyntaxError);
+  });
+
+  it('reads 1 000 000 levels of nesting without recursion', () => {
+    const n = 1_000_000;
+    expect(() => parseStrict('{"a":'.repeat(n) + '1' + '}'.repeat(n))).not.toThrow();
+  });
+
+  it('reads ids and amounts from the text, never a rounded double', () => {
+    expect(readId(new JsonNumber('9007199254740993'))).toEqual({ state: 'value', value: '9007199254740993' });
+    expect(readId(new JsonNumber('9223372036854775808')).state).toBe('unreadable');
+    expect(readId(new JsonNumber('1.0')).state).toBe('unreadable');
+    expect(readId(new JsonNumber('0')).state).toBe('absent');
+    expect(readId('5').state).toBe('unreadable');
+    expect(hundredths('19.99')).toBe(1999n);
+    expect(hundredths('1E2')).toBe(10000n);
+    expect(hundredths('0.10')).toBe(10n);
+    expect(hundredths('1.005')).toBeNull();
+    expect(hundredths('1e-999')).toBeNull();
+    expect(readAmount(new JsonNumber('1.00000000000000001')).state).toBe('unreadable');
+    expect(readAmount(new JsonNumber('-1')).state).toBe('unreadable');
+    expect(readAmount(new JsonNumber('1e999999')).state).toBe('unreadable');
+    expect(readDate('2026-12-14T22:51:29.6271797+02:00').state).toBe('value');
+    expect(readDate('2026-02-29T00:00:00').state).toBe('unreadable');
+    expect(readDate('2026-12-14').state).toBe('unreadable');
+  });
+});
+
+describe('the transport', () => {
+  const refused = () => Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' });
+  it('proves "not sent" only from fetch\'s own TypeError around refused connects', () => {
+    expect(provablyNotSent(new TypeError('fetch failed', { cause: refused() }))).toBe(true);
+    expect(provablyNotSent(new TypeError('fetch failed', { cause: new AggregateError([refused(), refused()]) }))).toBe(true);
+    class Sub extends TypeError {}
+    expect(provablyNotSent(new Sub('fetch failed', { cause: refused() }))).toBe(false);
+    const timeout = Object.assign(new DOMException('timed out', 'TimeoutError'), { errors: [refused()] });
+    expect(provablyNotSent(timeout)).toBe(false);
+    const lookalike = Object.assign(new Error('x'), { errors: [refused()] });
+    expect(provablyNotSent(new TypeError('fetch failed', { cause: lookalike }))).toBe(false);
+    const getter = Object.defineProperty(new Error('x'), 'code', { get: () => 'ECONNREFUSED' });
+    Object.assign(getter, { syscall: 'connect' });
+    expect(provablyNotSent(new TypeError('fetch failed', { cause: getter }))).toBe(false);
+    expect(provablyNotSent(new TypeError('fetch failed', { cause: Object.assign(refused(), { cause: new Error('later') }) }))).toBe(false);
+  });
+
+  it('writes RawIds as their digits and nothing else', () => {
+    expect(requestJson({ a: new RawId('9007199254740993'), s: '\u0000rawid0\u0000' })).toBe('{"a":9007199254740993,"s":"\\u0000rawid0\\u0000"}');
+    expect(() => new RawId('01')).toThrow();
+  });
+});

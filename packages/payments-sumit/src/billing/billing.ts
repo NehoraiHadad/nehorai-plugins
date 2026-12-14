@@ -1,0 +1,386 @@
+/**
+ * SUMIT billing (design D18 option B, docs/billing-flow-design.md): the buyer pays on SUMIT's
+ * hosted billing page; our server confirms by reading the payment, and bills a subscription on
+ * the card that payment saved, pinned by its id.
+ *
+ * Every method returns a typed result and never throws for a provider failure. Field names are
+ * from the swagger published on 2026-12-14; each request names its schema. Inputs are copied
+ * value by value before the first `await`, and the copy is what is checked, sent and judged
+ * against.
+ *
+ * UNVERIFIED until the SUMIT test organization shows it (docs/sandbox-checklist.md): an approved
+ * payment on the page (its return, its `ExternalIdentifier`, its saved method); what
+ * `recurring/charge` answers for a later `Date_Start`; that a pinned `PaymentMethod.ID` is the
+ * card charged; the paging and time zone of `/billing/payments/list/`.
+ */
+import { providerError, providerOk, type Lookup, type MutationResult, type ReadResult } from '@nehorai/payments';
+import { SUMIT_API_BASE } from '../sumit-types.js';
+import { classifyCheckoutPayments } from './checkout.js';
+import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
+import { moneyEvidence, readPayment } from './payment.js';
+import { CURRENCY_CODE } from './read.js';
+import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
+import { RawId, callSumit, type SumitTransportConfig } from './transport.js';
+import {
+  SUMIT_MAX_AMOUNT_MINOR,
+  type BeginCheckoutParams,
+  type BeginCheckoutValue,
+  type CheckoutPayments,
+  type ListWindow,
+  type SubscribeOnSavedMethodParams,
+  type SubscribeOnSavedMethodValue,
+  type SumitBillingConfig,
+  type SumitCheckoutReturn,
+  type SumitCurrency,
+  type SumitCustomerRef,
+  type SumitMoney,
+  type SumitBillingPayment,
+  type SumitStandingOrder,
+} from './types.js';
+
+export const SUMIT_BILLING_ENDPOINTS = Object.freeze({
+  /** swagger `Payments_BeginRedirect_Request` → Data.RedirectURL */
+  BEGIN_CHECKOUT: '/billing/payments/beginredirect/',
+  /** swagger `Payments_Get_Request` → Data.Payment */
+  GET_PAYMENT: '/billing/payments/get/',
+  /** swagger `Payments_List_Request` → Data.Payments, Data.HasNextPage (pages of 1000) */
+  LIST_PAYMENTS: '/billing/payments/list/',
+  /** swagger `Recurring_Charge_Request` → Data.Payment, RecurringCustomerItemIDs, CustomerID, DocumentID, DocumentDownloadURL */
+  RECURRING_CHARGE: '/billing/recurring/charge/',
+  /** swagger `Recurring_Cancel_Request` → Data (no fields) */
+  RECURRING_CANCEL: '/billing/recurring/cancel/',
+  /** swagger `Recurring_ListForCustomer_Request` → Data.RecurringItems */
+  RECURRING_LIST: '/billing/recurring/listforcustomer/',
+} as const);
+
+/** swagger `Accounting_Typed_CustomerSearchMode.ExternalIdentifier`. */
+const SEARCH_BY_EXTERNAL_IDENTIFIER = 2;
+/** AbortSignal.timeout accepts at most a 32-bit millisecond count. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+const MAX_LINES = 100;
+const MAX_QUANTITY = 1_000_000;
+
+const invalid = (message: string) => providerError('invalid_request', message);
+const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 1000;
+const isPositiveSafeInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+const isId = (v: unknown): v is string => typeof v === 'string' && /^[1-9]\d{0,18}$/.test(v) && BigInt(v) <= 9_223_372_036_854_775_807n;
+/** Minor units as SUMIT's decimal major units (two decimals for these currencies), exact. */
+const toMajor = (amountMinor: number): number => amountMinor / 100;
+
+function httpsUrl(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' || (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function snapshotMoney(m: unknown): SumitMoney | string {
+  if (!m || typeof m !== 'object') return 'amount is required';
+  const { amountMinor, currency } = m as SumitMoney;
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > SUMIT_MAX_AMOUNT_MINOR) {
+    return `amount.amountMinor must be an integer from 1 to ${SUMIT_MAX_AMOUNT_MINOR}`;
+  }
+  if (!CURRENCY_CODE.has(currency)) return `currency must be one of ${[...CURRENCY_CODE.keys()].join(', ')}`;
+  return { amountMinor, currency };
+}
+
+function customerBody(c: unknown): Record<string, unknown> | string {
+  if (!c || typeof c !== 'object') return 'customer is required';
+  const { externalIdentifier, name, email, phone } = c as Record<string, unknown>;
+  if (!isText(externalIdentifier)) return 'customer.externalIdentifier is required';
+  if (!isText(name)) return 'customer.name is required';
+  return {
+    ExternalIdentifier: externalIdentifier,
+    SearchMode: SEARCH_BY_EXTERNAL_IDENTIFIER,
+    Name: name,
+    ...(isText(email) ? { EmailAddress: email } : {}),
+    ...(isText(phone) ? { Phone: phone } : {}),
+  };
+}
+
+function customerRefBody(customer: unknown): Record<string, unknown> | undefined {
+  if (!customer || typeof customer !== 'object') return undefined;
+  const { id, externalIdentifier } = customer as { id?: unknown; externalIdentifier?: unknown };
+  if (id !== undefined) return isId(id) ? { ID: new RawId(id) } : undefined;
+  return isText(externalIdentifier) ? { ExternalIdentifier: externalIdentifier, SearchMode: SEARCH_BY_EXTERNAL_IDENTIFIER } : undefined;
+}
+
+/** `YYYY-MM-DD`, a real calendar day. */
+function isDay(v: unknown): v is string {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
+const lostAnswer = (what: string, why: string, lookup: string, evidence: Record<string, string>) =>
+  providerError('unknown_outcome', `SUMIT ${what}: ${why}; reconcile with ${lookup}`, { evidence });
+
+export class SumitBilling {
+  private readonly transport: SumitTransportConfig;
+
+  constructor(config: SumitBillingConfig) {
+    if (!isPositiveSafeInt(config.companyId)) throw new Error('SumitBilling: companyId must be a positive integer');
+    if (!isText(config.apiKey)) throw new Error('SumitBilling: apiKey is required');
+    const timeoutMs = config.timeoutMs ?? 60_000;
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
+      throw new Error(`SumitBilling: timeoutMs must be a whole number from 1 to ${MAX_TIMEOUT_MS}`);
+    }
+    const f = config.fetch ?? globalThis.fetch;
+    if (typeof f !== 'function') throw new Error('SumitBilling: no fetch available');
+    this.transport = { companyId: config.companyId, apiKey: config.apiKey, baseUrl: (config.baseUrl ?? SUMIT_API_BASE).replace(/\/+$/, ''), timeoutMs, fetch: f };
+  }
+
+  /**
+   * Open SUMIT's hosted billing page (`/billing/payments/beginredirect/`) for the lines, in one
+   * payment (`MaximumPayments: 1`), with our reference. Moves no money: a failure is `unavailable`
+   * and may be retried with the same reference (a page whose answer was lost has a link nobody
+   * holds).
+   */
+  async beginCheckout(params: BeginCheckoutParams): Promise<ReadResult<BeginCheckoutValue>> {
+    if (!params || typeof params !== 'object') return invalid('the checkout is required');
+    const { reference, customer, items, currency, redirectUrl, cancelUrl, expirationHours, saveCard, documentDescription } = params;
+    if (!isText(reference)) return invalid('reference is required');
+    const Customer = customerBody(customer);
+    if (typeof Customer === 'string') return invalid(Customer);
+    if (!CURRENCY_CODE.has(currency)) return invalid(`currency must be one of ${[...CURRENCY_CODE.keys()].join(', ')}`);
+    const redirect = httpsUrl(redirectUrl);
+    if (!redirect) return invalid('redirectUrl must be an https URL');
+    const cancel = cancelUrl === undefined ? undefined : httpsUrl(cancelUrl);
+    if (cancel === null) return invalid('cancelUrl must be an https URL');
+    if (!Number.isInteger(expirationHours) || expirationHours < 1 || expirationHours > 240) return invalid('expirationHours must be 1 to 240 (swagger)');
+    if (typeof saveCard !== 'boolean') return invalid('saveCard must be true or false');
+    if (!Array.isArray(items) || items.length === 0 || items.length > MAX_LINES) return invalid(`items must have 1 to ${MAX_LINES} lines`);
+    const lines: Array<{ name: string; id?: number; unit: number; quantity: number }> = [];
+    let total = 0;
+    for (const line of [...items]) {
+      if (!line || typeof line !== 'object') return invalid('each item needs a name and a price');
+      const { name, id, unitAmountMinor, quantity = 1 } = line;
+      if (!isText(name)) return invalid('item.name is required');
+      if (id !== undefined && !isPositiveSafeInt(id)) return invalid('item.id must be a positive integer');
+      if (!Number.isSafeInteger(unitAmountMinor) || unitAmountMinor <= 0) return invalid('item.unitAmountMinor must be a positive integer');
+      if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > MAX_QUANTITY) return invalid(`item.quantity must be 1 to ${MAX_QUANTITY}`);
+      total += unitAmountMinor * quantity;
+      if (total > SUMIT_MAX_AMOUNT_MINOR) return invalid(`the total must be at most ${SUMIT_MAX_AMOUNT_MINOR} minor units`);
+      lines.push({ name, ...(id !== undefined ? { id } : {}), unit: unitAmountMinor, quantity });
+    }
+
+    const r = await callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.BEGIN_CHECKOUT, {
+      Customer,
+      // swagger `ChargeItem`: UnitPrice is required and is the price; the line's description carries our reference.
+      Items: lines.map((l) => ({
+        Item: { Name: l.name, ...(l.id !== undefined ? { ID: l.id } : {}) },
+        Quantity: l.quantity,
+        UnitPrice: toMajor(l.unit),
+        Currency: CURRENCY_CODE.get(currency),
+        Description: reference,
+      })),
+      // The prices are final; SUMIT's own default is false (VAT added on top).
+      VATIncluded: true,
+      RedirectURL: redirect,
+      ...(cancel ? { CancelRedirectURL: cancel } : {}),
+      ExternalIdentifier: reference,
+      ExpirationHours: expirationHours,
+      MaximumPayments: 1,
+      PreventSavingPaymentMethod: !saveCard,
+      ...(isText(documentDescription) ? { DocumentDescription: documentDescription } : {}),
+    });
+    const answeredAt = Date.now();
+    if (!r.ok) return r;
+    const data = r.value;
+    const url = data instanceof JsonObject && unknownKeys(data, ['RedirectURL']).length === 0 ? httpsUrl(field(data, 'RedirectURL')) : null;
+    if (!url) return providerError('unavailable', 'SUMIT beginredirect: Success without exactly an https Data.RedirectURL');
+    return providerOk({ redirectUrl: url, amount: { amountMinor: total, currency }, expiresBy: new Date(answeredAt + expirationHours * 3_600_000) });
+  }
+
+  /**
+   * What the page's return URL says (`OG-PaymentID`, `OG-CustomerID`, `OG-ExternalIdentifier`).
+   * Unsigned and may never arrive: use it only to choose which payment to read (getPayment).
+   */
+  readCheckoutReturn(query: URLSearchParams | string): SumitCheckoutReturn {
+    const q = typeof query === 'string' ? new URLSearchParams(query.startsWith('?') ? query.slice(1) : query) : query;
+    const one = (k: string) => {
+      const all = q.getAll(k);
+      return all.length === 1 && all[0] !== '' ? all[0]! : null;
+    };
+    const paymentId = one('OG-PaymentID');
+    const customerId = one('OG-CustomerID');
+    return { paymentId: isId(paymentId) ? paymentId : null, customerId: isId(customerId) ? customerId : null, reference: one('OG-ExternalIdentifier') };
+  }
+
+  /** One payment (`/billing/payments/get/`), read whole; `unavailable` when it cannot be. */
+  async getPayment(paymentId: string): Promise<ReadResult<SumitBillingPayment>> {
+    if (!isId(paymentId)) return invalid('paymentId must be a positive integer id, as a string');
+    const r = await callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.GET_PAYMENT, { PaymentID: new RawId(paymentId) });
+    if (!r.ok) return r;
+    const data = r.value;
+    if (!(data instanceof JsonObject) || unknownKeys(data, ['Payment']).length > 0) return providerError('unavailable', 'SUMIT payments/get: Data is not { Payment }');
+    const p = readPayment(field(data, 'Payment'));
+    if (!p.ok) return providerError('unavailable', `SUMIT payments/get: ${p.why}`);
+    if (p.payment.paymentId !== paymentId) return providerError('unavailable', `SUMIT payments/get: asked for ${paymentId}, got ${p.payment.paymentId}`);
+    return providerOk(p.payment);
+  }
+
+  /**
+   * Every payment in the window that bears on the checkout `reference`
+   * (`/billing/payments/list/`, at most `maxPages` requests). Judge it with checkoutOutcome.
+   */
+  async findPaymentsByReference(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
+    if (!isText(reference)) return invalid('reference is required');
+    if (!window || typeof window !== 'object') return invalid('the window is required');
+    const { from, to, maxPages = 20 } = window;
+    const fromMs = from instanceof Date ? from.getTime() : NaN;
+    const toMs = to instanceof Date ? to.getTime() : NaN;
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs > toMs) return invalid('from and to must be valid dates with from <= to');
+    if (!Number.isInteger(maxPages) || maxPages < 1) return invalid('maxPages must be a positive integer');
+    const range = { Date_From: new Date(fromMs).toISOString(), Date_To: new Date(toMs).toISOString() };
+
+    const listedFrom = new Date();
+    const payments: SumitBillingPayment[] = [];
+    let unreadable = 0;
+    let complete = false;
+    let offset = 0;
+    for (let request = 0; request < maxPages; request++) {
+      const r = await callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.LIST_PAYMENTS, { ...range, StartIndex: offset });
+      if (!r.ok) return r;
+      const data = r.value;
+      if (!(data instanceof JsonObject) || unknownKeys(data, ['Payments', 'HasNextPage']).length > 0) {
+        return providerError('unavailable', 'SUMIT payments/list: Data is not { Payments, HasNextPage }');
+      }
+      const rows = field(data, 'Payments');
+      const next = field(data, 'HasNextPage');
+      if (!Array.isArray(rows) || typeof next !== 'boolean') return providerError('unavailable', 'SUMIT payments/list: Success without Payments and HasNextPage');
+      for (const raw of rows) {
+        const p = readPayment(raw);
+        if (p.ok) payments.push(p.payment);
+        else unreadable++;
+      }
+      if (!next) {
+        complete = true;
+        break;
+      }
+      // swagger: "Add 1000 to StartIndex to request the next page"; a page promising more but
+      // shorter than that cannot be continued safely.
+      if (rows.length !== 1000) break;
+      offset += rows.length;
+    }
+    return providerOk({ listedFrom, complete, unreadable, ...classifyCheckoutPayments(reference, payments) });
+  }
+
+  /**
+   * A monthly standing order on the first payment's card (`/billing/recurring/charge/`, with
+   * `PaymentMethod.ID` pinned: never the customer's current method). See judgeRecurringCharge.
+   * - `ok`: exactly one standing order; with `dateStart`, nothing charged today.
+   * - `rejected`: a charge today, cleanly declined, that created nothing.
+   * - `unknown_outcome` (with `evidence`): anything else. Resolve with findRecurringByReference.
+   */
+  async subscribeOnSavedMethod(params: SubscribeOnSavedMethodParams): Promise<MutationResult<SubscribeOnSavedMethodValue>> {
+    if (!params || typeof params !== 'object') return invalid('the subscription is required');
+    const { reference, customerId, paymentMethodId, amount, item, dateStart } = params;
+    if (!isText(reference)) return invalid('reference is required');
+    if (!isId(customerId)) return invalid('customerId must be a positive integer id, as a string');
+    if (!isId(paymentMethodId)) return invalid('paymentMethodId must be a positive integer id, as a string');
+    const money = snapshotMoney(amount);
+    if (typeof money === 'string') return invalid(money);
+    if (!item || typeof item !== 'object') return invalid('item.name is required');
+    const { name, id } = item;
+    if (!isText(name)) return invalid('item.name is required');
+    if (id !== undefined && !isPositiveSafeInt(id)) return invalid('item.id must be a positive integer');
+    if (dateStart !== undefined && !isDay(dateStart)) return invalid('dateStart must be a YYYY-MM-DD day');
+
+    const r = await callSumit(
+      this.transport,
+      'mutation',
+      SUMIT_BILLING_ENDPOINTS.RECURRING_CHARGE,
+      {
+        Customer: { ID: new RawId(customerId) },
+        // swagger `Typed.PaymentMethod.ID`: "When positive, supported operations select/reactivate that saved method".
+        PaymentMethod: { ID: new RawId(paymentMethodId) },
+        // swagger `ChargeRecurringItem`: Recurrence 0 = continuous; Description is the "Recurring record description".
+        Items: [
+          {
+            Item: { Name: name, ...(id !== undefined ? { ID: id } : {}) },
+            Quantity: 1,
+            UnitPrice: toMajor(money.amountMinor),
+            Currency: CURRENCY_CODE.get(money.currency as SumitCurrency),
+            Duration_Months: 1,
+            Recurrence: 0,
+            Description: reference,
+            ...(dateStart !== undefined ? { Date_Start: dateStart } : {}),
+          },
+        ],
+        VATIncluded: true,
+      },
+      moneyEvidence
+    );
+    const lookup = 'findRecurringByReference';
+    if (!r.ok) return r;
+    const j = judgeRecurringCharge(r.value, { customerId, paymentMethodId, amount: money, startsLater: dateStart !== undefined });
+    const evidence = r.value === undefined ? {} : moneyEvidence(r.value).ids;
+    if (j.verdict === 'unclear') return lostAnswer('recurring/charge', j.why, lookup, evidence);
+    if (j.verdict === 'rejected') {
+      const p = j.payment;
+      return providerError('rejected', `SUMIT recurring/charge: declined${p.providerStatusDescription ? `: ${p.providerStatusDescription}` : ''}`, {
+        ...(p.providerStatus ? { providerCode: p.providerStatus } : {}),
+      });
+    }
+    return providerOk({ recurringItemId: j.recurringItemId, customerId: j.customerId, payment: j.payment, documentId: j.documentId });
+  }
+
+  /**
+   * Cancel a standing order (`/billing/recurring/cancel/`). `ok` only from a clean Success with no
+   * data (the schema has none). Anything else is `unknown_outcome`: read the item's status with
+   * findRecurringByReference; repeating the cancel is harmless.
+   */
+  async cancelRecurring(params: { customerId: string; recurringItemId: string }): Promise<MutationResult<void>> {
+    if (!params || typeof params !== 'object') return invalid('the standing order is required');
+    const { customerId, recurringItemId } = params;
+    if (!isId(customerId) || !isId(recurringItemId)) return invalid('customerId and recurringItemId must be positive integer ids, as strings');
+    const r = await callSumit(this.transport, 'mutation', SUMIT_BILLING_ENDPOINTS.RECURRING_CANCEL, {
+      Customer: { ID: new RawId(customerId) },
+      RecurringCustomerItemID: new RawId(recurringItemId),
+    });
+    if (!r.ok) return r;
+    const data = r.value;
+    if (data === undefined || data === null || (data instanceof JsonObject && data.entries.size === 0)) return providerOk(undefined);
+    return lostAnswer('recurring/cancel', 'Success with data the swagger does not have', 'findRecurringByReference', {});
+  }
+
+  /**
+   * The standing order our reference created, among the customer's items
+   * (`/billing/recurring/listforcustomer/` with `IncludeInactive`; one response, no paging).
+   * `found` when exactly one item carries our reference as its `Description` and every item could
+   * be read; `proven_absent` only from a readable listing in which no item may be ours; otherwise
+   * `unknown` with candidates. An item with another description is not ours: references are
+   * operation keys, and SUMIT keeps the description we send (unverified; until then such items are
+   * candidates).
+   */
+  async findRecurringByReference(reference: string, customer: SumitCustomerRef): Promise<ReadResult<Lookup<SumitStandingOrder>>> {
+    if (!isText(reference)) return invalid('reference is required');
+    const ref = customerRefBody(customer);
+    if (!ref) return invalid('customer needs a positive integer id (as a string) or an externalIdentifier');
+    const listedFrom = new Date();
+    const r = await callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.RECURRING_LIST, { Customer: ref, IncludeInactive: true });
+    if (!r.ok) return r;
+    const data = r.value;
+    const rows: JsonTree | undefined = data instanceof JsonObject && unknownKeys(data, ['RecurringItems']).length === 0 ? field(data, 'RecurringItems') : undefined;
+    if (!Array.isArray(rows)) return providerError('unavailable', 'SUMIT recurring/listforcustomer: Data is not { RecurringItems }');
+    const items: SumitStandingOrder[] = [];
+    let unreadable = 0;
+    for (const raw of rows) {
+      const item = readRecurringItem(raw);
+      if (item) items.push(item);
+      else unreadable++;
+    }
+    const proven = items.filter((i) => i.description === reference);
+    const possible = items.filter((i) => i.description !== reference);
+    const candidates = [...proven, ...possible];
+    if (proven.length > 1) return providerOk({ status: 'unknown', reason: `${proven.length} standing orders carry this reference`, candidates });
+    if (unreadable > 0) return providerOk({ status: 'unknown', reason: `${unreadable} item(s) could not be read`, candidates });
+    if (possible.length > 0) return providerOk({ status: 'unknown', reason: `${possible.length} item(s) without proof either way may be ours`, candidates });
+    if (proven.length === 1) return providerOk({ status: 'found', value: proven[0]! });
+    return providerOk({ status: 'proven_absent', listedFrom });
+  }
+}

@@ -1,0 +1,198 @@
+/**
+ * Reading a SUMIT payment (swagger `Typed.Payment` and `Typed.PaymentMethod`, as published on
+ * 2026-12-14), closed and whole.
+ *
+ * Both schemas are `additionalProperties: false`, so every field a payment may carry is known.
+ * A payment is read only when every field is one the schema has and every value is in its
+ * documented form; otherwise it is not a payment we can hold, and the caller fails (a read) or
+ * counts it as unreadable (a listing). So no field is ever ignored, and one field cannot hide
+ * what another says.
+ *
+ * Roles:
+ * - judged: `ID`, `ValidPayment`, `Amount`, `Currency`, `ExternalIdentifier`, the instalment
+ *   amounts (a split payment is not one we sold), `PaymentMethod.ID` / `Type`;
+ * - information, any value in its documented form: the rest;
+ * - must say nothing: the card number, CVV, track 2 and the direct-debit details. SUMIT returns
+ *   none of them on the test organization; a payment that does is not one we can hold.
+ */
+import { field, unknownKeys, valuesAt, type JsonObject, type JsonTree } from './json.js';
+import {
+  DOCUMENT_CURRENCY,
+  PAYMENT_METHOD_TYPE,
+  idText,
+  is,
+  isAbsent,
+  readAmount,
+  readBool,
+  readDate,
+  readEnum,
+  readId,
+  readIdList,
+  readInt,
+  readLastDigits,
+  readObject,
+  readString,
+  readableIds,
+  valueOrNull,
+  type Read,
+} from './read.js';
+import type { AnswerEvidence } from './transport.js';
+import type { SumitBillingPayment, SumitBillingPaymentMethod } from './types.js';
+
+/** swagger `Typed.Payment` (2026-12-14). */
+export const PAYMENT_FIELDS: readonly string[] = Object.freeze([
+  'ID', 'CustomerID', 'Date', 'ValidPayment', 'Status', 'StatusDescription', 'Amount', 'Currency',
+  'PaymentMethod', 'AuthNumber', 'FirstPaymentAmount', 'NonFirstPaymentAmount', 'RecurringCustomerItemIDs',
+  'ExternalIdentifier', 'DocumentID',
+]);
+/** swagger `Typed.PaymentMethod` (2026-12-14). */
+export const METHOD_FIELDS: readonly string[] = Object.freeze([
+  'ID', 'CustomerID', 'CreditCard_Number', 'CreditCard_LastDigits', 'CreditCard_ExpirationMonth',
+  'CreditCard_ExpirationYear', 'CreditCard_CVV', 'CreditCard_Track2', 'CreditCard_CitizenID',
+  'CreditCard_CardMask', 'CreditCard_Token', 'DirectDebit_Bank', 'DirectDebit_Branch',
+  'DirectDebit_Account', 'DirectDebit_ExpirationDate', 'DirectDebit_MaximumAmount', 'Type',
+]);
+/** Fields that must say nothing: absent, null or the empty string. */
+const METHOD_SAYS_NOTHING: readonly string[] = Object.freeze([
+  'CreditCard_Number', 'CreditCard_CVV', 'CreditCard_Track2', 'DirectDebit_Bank', 'DirectDebit_Branch',
+  'DirectDebit_Account', 'DirectDebit_ExpirationDate', 'DirectDebit_MaximumAmount',
+]);
+
+export type PaymentRead = { ok: true; payment: SumitBillingPayment } | { ok: false; why: string };
+
+const saysNothing = (v: JsonTree | undefined) => v === undefined || v === null || v === '';
+
+/** Reads one `Typed.Payment`. */
+export function readPayment(raw: JsonTree | undefined): PaymentRead {
+  const fail = (why: string): PaymentRead => ({ ok: false, why });
+  const payObj = readObject(raw);
+  if (payObj.state !== 'value') return fail('the payment is not an object');
+  const pay = payObj.value;
+  const methodObj = readObject(field(pay, 'PaymentMethod'));
+  if (methodObj.state === 'unreadable') return fail('Payment.PaymentMethod is not an object');
+  const pm: JsonObject | null = valueOrNull(methodObj);
+
+  const extra = [...unknownKeys(pay, PAYMENT_FIELDS).map((k) => `Payment.${k}`), ...(pm ? unknownKeys(pm, METHOD_FIELDS).map((k) => `PaymentMethod.${k}`) : [])];
+  if (extra.length > 0) return fail(`fields the swagger does not have: ${extra.join(', ')}`);
+  const speaking = pm ? METHOD_SAYS_NOTHING.filter((k) => !saysNothing(field(pm, k))) : [];
+  if (speaking.length > 0) return fail(`the payment method names ${speaking.join(', ')}`);
+
+  const p = (k: string) => field(pay, k);
+  const m = (k: string) => (pm ? field(pm, k) : undefined);
+  const f = {
+    'Payment.ID': readId(p('ID')),
+    'Payment.CustomerID': readId(p('CustomerID')),
+    'Payment.Date': readDate(p('Date')),
+    'Payment.ValidPayment': readBool(p('ValidPayment')),
+    'Payment.Status': readString(p('Status')),
+    'Payment.StatusDescription': readString(p('StatusDescription')),
+    'Payment.Amount': readAmount(p('Amount')),
+    'Payment.Currency': readEnum(p('Currency'), DOCUMENT_CURRENCY),
+    'Payment.AuthNumber': readString(p('AuthNumber')),
+    'Payment.FirstPaymentAmount': readAmount(p('FirstPaymentAmount')),
+    'Payment.NonFirstPaymentAmount': readAmount(p('NonFirstPaymentAmount')),
+    'Payment.RecurringCustomerItemIDs': readIdList(p('RecurringCustomerItemIDs')),
+    'Payment.ExternalIdentifier': readString(p('ExternalIdentifier')),
+    'Payment.DocumentID': readId(p('DocumentID')),
+    'PaymentMethod.ID': readId(m('ID')),
+    'PaymentMethod.CustomerID': readId(m('CustomerID')),
+    'PaymentMethod.CreditCard_LastDigits': readLastDigits(m('CreditCard_LastDigits')),
+    'PaymentMethod.CreditCard_ExpirationMonth': readInt(m('CreditCard_ExpirationMonth'), 1, 12),
+    'PaymentMethod.CreditCard_ExpirationYear': readInt(m('CreditCard_ExpirationYear'), 2000, 2200),
+    'PaymentMethod.CreditCard_CitizenID': readString(m('CreditCard_CitizenID')),
+    'PaymentMethod.CreditCard_CardMask': readString(m('CreditCard_CardMask')),
+    'PaymentMethod.CreditCard_Token': readString(m('CreditCard_Token')),
+    'PaymentMethod.Type': readEnum(m('Type'), PAYMENT_METHOD_TYPE),
+  } satisfies Record<string, Read<unknown>>;
+
+  const unreadable = Object.entries(f).filter(([, r]) => r.state === 'unreadable').map(([k]) => k);
+  if (unreadable.length > 0) return fail(`unreadable ${unreadable.join(', ')}`);
+  const id = f['Payment.ID'];
+  if (id.state !== 'value') return fail('the payment has no id');
+  const at = `payment ${id.value}`;
+  const valid = f['Payment.ValidPayment'];
+  if (valid.state !== 'value') return fail(`${at} has no ValidPayment`);
+  const amount = f['Payment.Amount'];
+  const currency = f['Payment.Currency'];
+  if (amount.state !== 'value' || currency.state !== 'value') return fail(`${at} has no amount and currency`);
+  // One payment of the whole amount: the first instalment is the amount or unstated, and there is no other.
+  const first = f['Payment.FirstPaymentAmount'];
+  if ((!isAbsent(first) && !is(first, amount.value)) || !isAbsent(f['Payment.NonFirstPaymentAmount'])) return fail(`${at} is split into instalments`);
+  const customers = new Set([f['Payment.CustomerID'], f['PaymentMethod.CustomerID']].flatMap((r) => (r.state === 'value' ? [r.value] : [])));
+  if (customers.size > 1) return fail(`${at} names customers ${[...customers].join(', ')}`);
+  // A valid payment says positively that it is a card payment.
+  if (valid.value && !is(f['PaymentMethod.Type'], 'credit_card')) return fail(`${at} is valid but does not state a credit card`);
+  const status = f['Payment.Status'];
+  const description = f['Payment.StatusDescription'];
+
+  const method: SumitBillingPaymentMethod | null = pm
+    ? {
+        id: valueOrNull(f['PaymentMethod.ID']),
+        type: valueOrNull(f['PaymentMethod.Type']),
+        lastDigits: valueOrNull(f['PaymentMethod.CreditCard_LastDigits']),
+        expirationMonth: valueOrNull(f['PaymentMethod.CreditCard_ExpirationMonth']),
+        expirationYear: valueOrNull(f['PaymentMethod.CreditCard_ExpirationYear']),
+      }
+    : null;
+  const recurring = f['Payment.RecurringCustomerItemIDs'];
+  return {
+    ok: true,
+    payment: {
+      paymentId: id.value,
+      customerId: [...customers][0] ?? null,
+      status: valid.value ? 'succeeded' : 'failed',
+      amount: { amountMinor: amount.value, currency: currency.value },
+      reference: valueOrNull(f['Payment.ExternalIdentifier']),
+      documentId: valueOrNull(f['Payment.DocumentID']),
+      authNumber: valueOrNull(f['Payment.AuthNumber']),
+      date: valueOrNull(f['Payment.Date']),
+      paymentMethod: method,
+      recurringItemIds: recurring.state === 'value' ? recurring.value : [],
+      providerStatus: valueOrNull(status),
+      providerStatusDescription: valueOrNull(description),
+    },
+  };
+}
+
+/**
+ * A declined payment that shows an approval, a document or a standing order is not a clean
+ * decline: SUMIT's own text or ids then contradict `ValidPayment: false`. Issuer status "000"
+ * means approved (Shva), so a decline reporting it is contradictory too.
+ */
+export function declineContradiction(p: SumitBillingPayment): string | undefined {
+  if (p.status !== 'failed') return undefined;
+  if (p.authNumber !== null) return 'an authorization number';
+  if (p.documentId !== null) return 'a document';
+  if (p.recurringItemIds.length > 0) return 'a standing order';
+  if (p.providerStatus === '000') return 'issuer status 000 (approved)';
+  return undefined;
+}
+
+/**
+ * The ids a money answer names, and whether it shows the call carried out, from one `Data`
+ * tree. Every occurrence of a key named twice is read; ids come from their literal text. Card
+ * data never is.
+ */
+export function moneyEvidence(data: JsonTree): AnswerEvidence {
+  const ids: Record<string, string> = {};
+  const add = (key: string, found: string[]) => {
+    const all = [...new Set([...(ids[key]?.split(',') ?? []), ...found])];
+    if (all.length > 0) ids[key] = all.join(',');
+  };
+  const one = (path: string[]) => valuesAt(data, path).flatMap((v) => (idText(v) === null ? [] : [idText(v)!]));
+  const list = (path: string[]) => valuesAt(data, path).flatMap((v) => readableIds(v));
+  add('Data.CustomerID', one(['CustomerID']));
+  add('Data.DocumentID', one(['DocumentID']));
+  add('Data.RecurringCustomerItemIDs', list(['RecurringCustomerItemIDs']));
+  add('Payment.ID', one(['Payment', 'ID']));
+  add('Payment.CustomerID', one(['Payment', 'CustomerID']));
+  add('Payment.DocumentID', one(['Payment', 'DocumentID']));
+  add('Payment.RecurringCustomerItemIDs', list(['Payment', 'RecurringCustomerItemIDs']));
+  add('Payment.PaymentMethod.ID', one(['Payment', 'PaymentMethod', 'ID']));
+  const executed =
+    valuesAt(data, ['Payment', 'ValidPayment']).some((v) => v === true) ||
+    valuesAt(data, ['Payment', 'AuthNumber']).some((v) => typeof v === 'string' && v !== '') ||
+    valuesAt(data, ['DocumentDownloadURL']).some((v) => typeof v === 'string' && v !== '') ||
+    Object.keys(ids).some((k) => k !== 'Data.CustomerID' && k !== 'Payment.CustomerID' && k !== 'Payment.PaymentMethod.ID');
+  return { ids, executed };
+}

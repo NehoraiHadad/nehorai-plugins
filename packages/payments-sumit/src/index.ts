@@ -118,5 +118,5 @@ export {
   mapSumitError,
 } from './sumit-types.js';
 
-// Token payments (design D18): hosted TokenizeOnly page, then one typed server call.
-export * from './token/index.js';
+// Billing (design D18 option B): SUMIT's hosted billing page, then typed reads and a pinned standing order.
+export * from './billing/index.js';
