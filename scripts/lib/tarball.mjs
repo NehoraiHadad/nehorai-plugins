@@ -21,10 +21,11 @@ const MANIFEST = 'package/package.json';
  * One path segment as a file system that folds case and normalization might store it: NFC, then
  * upper and lower case repeated until nothing changes, then without trailing dots and spaces.
  * One pass of upper-then-lower already joins pairs lower case alone keeps apart (final and
- * medial sigma); repeating it joins chains such as "ẞ" → "ß" → "ss". The result joins every
- * pair that Unicode full case folding joins, and some it keeps apart (dotless "ı" and "i"):
- * this is deliberately stricter than any one file system, and a stricter rule only refuses an
- * archive npm pack would not make. The mappings are the runtime's (its ICU Unicode version).
+ * medial sigma); repeating it joins chains such as "ẞ" → "ß" → "ss". It is not Unicode case
+ * folding: it uses the runtime's case mappings (its ICU Unicode version) and joins some pairs
+ * folding keeps apart (dotless "ı" and "i"). No file system's exact rule is reproduced here;
+ * the aim is to be at least as strict as the ones npm packages land on, and a stricter rule only
+ * refuses an archive npm pack would not make.
  */
 function foldSegment(segment) {
   let s = segment.normalize('NFC');
