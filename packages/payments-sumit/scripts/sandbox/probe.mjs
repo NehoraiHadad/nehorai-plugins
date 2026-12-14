@@ -17,11 +17,11 @@
 //                          records the return like `tokenize`.
 //   raw <path> <json>      one call to a read endpoint listed in READ_PATHS (Credentials added),
 //                          printed redacted. Any other path is refused: nothing here moves money.
-//   billing <port> [abandon]
+//   billing <port> [abandon|wait] [hours]
 //                          SUMIT's hosted billing page (/billing/payments/beginredirect/, design
 //                          D18 option B) for 1 ILS: a new customer (ExternalIdentifier
 //                          probe-user-<ts>), one item, our reference as ExternalIdentifier,
-//                          ExpirationHours 1, return and cancel URLs on the listener. The owner
+//                          ExpirationHours <hours> (1-240, default 1), return and cancel URLs. The owner
 //                          pays on the page; nothing is charged here. With "abandon" it only
 //                          prints the link and the reference (the page is left unpaid).
 //   recurring-saved <customerId>
@@ -266,7 +266,8 @@ async function tokenEcho(identifier, paymentId) {
   console.log(redact({ paymentTokenIsTheReturnedToken: pm?.CreditCard_Token === token, customerTokenIsTheReturnedToken: c?.Data?.PaymentMethod?.CreditCard_Token === token }));
 }
 
-async function billing(port, abandon) {
+async function billing(port, abandon, hours = 1) {
+  if (!Number.isInteger(hours) || hours < 1 || hours > 240) throw new Error('ExpirationHours is 1-240 (swagger)');
   const now = Date.now();
   const reference = `probe-b-${now}`;
   const data = await post('/billing/payments/beginredirect/', {
@@ -274,7 +275,7 @@ async function billing(port, abandon) {
     Items: [{ Item: { Name: 'Sandbox probe B' }, Quantity: 1, UnitPrice: 1, Currency: 'ILS', Description: reference }],
     VATIncluded: true,
     ExternalIdentifier: reference,
-    ExpirationHours: 1,
+    ExpirationHours: hours,
     RedirectURL: `http://localhost:${port}/return`,
     CancelRedirectURL: `http://localhost:${port}/cancel`,
   });
@@ -320,7 +321,7 @@ if (command === 'tokenize') await tokenize(Number(args[0] ?? 8787));
 else if (command === 'redirect') await redirect(Number(args[0]), Number(args[1] ?? 8789));
 else if (command === 'raw') await raw(args[0], args[1]);
 else if (command === 'charge') await charge(args[0], args[1]);
-else if (command === 'billing') await billing(Number(args[0] ?? 8793), args[1] === 'abandon');
+else if (command === 'billing') await billing(Number(args[0] ?? 8793), args[1] === 'abandon', Number(args[2] ?? 1));
 else if (command === 'recurring-saved') await recurringSaved(args[0]);
 else if (command === 'recurring-cancel') await recurringCancel(args[0], args[1]);
 else if (command === 'token-echo') await tokenEcho(args[0], args[1]);
