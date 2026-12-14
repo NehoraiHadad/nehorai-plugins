@@ -224,6 +224,32 @@ test('readTarballManifest refuses entries that differ only in Unicode normalizat
   await assert.rejects(readTarballManifest(buf), /collide/);
 });
 
+// A name cannot be a file and a directory at once: unpacking one would fail or replace the other.
+test('readTarballManifest refuses a file whose path is also a directory, in either order', async () => {
+  const m = ['package/package.json', manifest('1.0.0')];
+  for (const entries of [
+    [m, ['package/dist', 'x'], ['package/dist/foo.js', 'y']],
+    [m, ['package/dist/foo.js', 'y'], ['package/dist', 'x']],
+    [m, ['package/DIST', 'x'], ['package/dist/foo.js', 'y']],
+    [['package/package.json/x.js', 'y'], m],
+  ]) {
+    await assert.rejects(readTarballManifest(makeTgz(entries)), /both a file and a directory/, JSON.stringify(entries.map((e) => e[0])));
+  }
+  assert.match(await readTarballManifest(makeTgz([m, ['package/dist/a.js', 'a'], ['package/dist/b.js', 'b']])), /1\.0\.0/);
+});
+
+// Case folding beyond ASCII: final and medial sigma, and other characters whose cases do not
+// round-trip one to one, fold to one name.
+test('readTarballManifest refuses names equal under full Unicode case folding', async () => {
+  for (const [a, b] of [
+    ['package/\u03c3.js', 'package/\u03c2.js'],
+    ['package/\u03a3.js', 'package/\u03c2.js'],
+  ]) {
+    const buf = makeTgz([['package/package.json', manifest('1.0.0')], [a, 'a'], [b, 'b']]);
+    await assert.rejects(readTarballManifest(buf), /collide/, a + ' ' + b);
+  }
+});
+
 // Unpacking the same path twice keeps the last bytes: an archive that lists any file twice says
 // two things about it, so it is refused, not only when the file is the manifest.
 test('readTarballManifest refuses any path listed twice', async () => {

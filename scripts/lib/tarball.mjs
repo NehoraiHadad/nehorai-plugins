@@ -11,18 +11,27 @@
 // normalization forms, so "package/Package.json" would land on the manifest there. Every entry
 // must land on its own file: two entries with one folded path are refused, and so is a path
 // listed twice (unpacking keeps the last bytes, so the archive says two things about that file).
+// A name is also either a file or a directory, never both: "package/dist" and
+// "package/dist/a.js" cannot both be unpacked.
 import { Parser } from 'tar';
 
 const MANIFEST = 'package/package.json';
 
-/** The path an entry lands on where names fold case and normalization and lose a trailing dot or space. */
+/**
+ * The path an entry lands on where names fold case and normalization and lose a trailing dot or
+ * space. Upper then lower case folds pairs that lower case alone keeps apart (final and medial
+ * sigma); being stricter than a file system only refuses an archive npm pack would not make.
+ */
 const folded = (path) =>
   path
     .replace(/\/$/, '')
     .normalize('NFC')
     .split('/')
-    .map((s) => s.toLowerCase().replace(/[. ]+$/, ''))
+    .map((s) => s.toUpperCase().toLowerCase().replace(/[. ]+$/, ''))
     .join('/');
+
+/** Every proper parent of a folded path: "a/b/c" -> ["a", "a/b"]. */
+const parentsOf = (key) => key.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'));
 
 /** package/<segment>/..., each segment non-empty and not "." or "..". */
 function isCanonical(path, isDirectory) {
@@ -47,6 +56,9 @@ export function readTarballManifest(tgz) {
     });
     /** folded path -> the first exact path seen for it */
     const seen = new Map();
+    /** folded paths that must be directories, and folded paths of entries that are not */
+    const dirs = new Set();
+    const files = new Set();
     parser.on('entry', (entry) => {
       const path = entry.path;
       if (!isCanonical(path, entry.type === 'Directory')) {
@@ -68,6 +80,16 @@ export function readTarballManifest(tgz) {
         return;
       }
       seen.set(key, path);
+      const isDir = entry.type === 'Directory';
+      const parents = parentsOf(key);
+      if ((!isDir && dirs.has(key)) || (isDir && files.has(key)) || parents.some((p) => files.has(p))) {
+        reject(new Error(`tarball entry ${JSON.stringify(path)} names a path that is both a file and a directory`));
+        entry.resume();
+        return;
+      }
+      for (const p of parents) dirs.add(p);
+      if (isDir) dirs.add(key);
+      else files.add(key);
       if (path !== MANIFEST) {
         entry.resume();
         return;
