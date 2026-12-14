@@ -34,7 +34,8 @@ async function failuresOf(target: ConformanceTarget): Promise<string[]> {
 /** Not sent: a DNS lookup or a connect failed, on every address tried. */
 function notSent(c: unknown): boolean {
   const { code, syscall, errors } = (c ?? {}) as { code?: string; syscall?: string; errors?: unknown[] };
-  if (Array.isArray(errors)) return errors.length > 0 && errors.every(notSent);
+  if (syscall === undefined && Array.isArray(errors)) return errors.length > 0 && errors.every(notSent);
+  if (errors !== undefined) return false;
   return (
     (syscall === 'getaddrinfo' && (code === 'ENOTFOUND' || code === 'EAI_AGAIN')) ||
     (syscall === 'connect' && (code === 'ECONNREFUSED' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH'))

@@ -6,24 +6,24 @@
  * from the official swagger, https://api.sumit.co.il/swagger/v1/swagger.json (the June 2026 copy);
  * each request names its schema.
  *
- * A money call is `ok` only when SUMIT clearly reports exactly the result asked for: a valid
- * payment of the amount and currency sent, with nothing in the response that contradicts the
- * request. `rejected` only when the payment is reported invalid (`ValidPayment: false`) and the
- * response shows nothing else was created. Anything else is `unknown_outcome`, resolved by the
- * lookups (whose rules are in evidence.ts), never by sending again.
+ * A money call is `ok` only when SUMIT clearly reports exactly the result asked for, and
+ * `rejected` only when it clearly reports a decline that created nothing. Anything else is
+ * `unknown_outcome`, carrying as `evidence` the ids the response named, and is resolved by the
+ * lookups (whose rules are in evidence.ts), never by sending again. A field SUMIT sent that
+ * cannot be read, or that contradicts another, makes the answer unclear.
  *
  * Inputs are copied before the first `await`: what is sent and what the answer is checked
  * against are the same values, whatever the caller does to its objects meanwhile.
  *
  * UNVERIFIED until the SUMIT test organization shows it (docs/sandbox-checklist.md):
- * - which parameters the tokenize return URL carries (token, expiration, `Identifier`);
- * - whether the hosted page performs 3-D Secure;
- * - the token's lifetime, and whether it can be used again (for example for renewals);
- * - whether a declined `/billing/recurring/charge/` still creates a standing order;
+ * - which parameters the tokenize return URL carries, whether the hosted page performs 3-D
+ *   Secure, and whether its link expires;
+ * - the token's lifetime, and whether it can be used again;
+ * - whether a declined `/billing/recurring/charge/` still creates a standing order or a document;
  * - what a BusinessError on a money call means (today `unknown_outcome`);
  * - that `Payment.Amount` is the amount charged (VAT included);
- * - the paging of `/billing/payments/list/` (`StartIndex` taken as a row offset);
- * - that `RecurringCustomerItem.Description` echoes what we sent.
+ * - the paging and time zone of `/billing/payments/list/`;
+ * - that `RecurringCustomerItem.Description` keeps what we sent.
  */
 import {
   providerError,
@@ -56,9 +56,9 @@ import {
 export const SUMIT_TOKEN_ENDPOINTS = {
   /** swagger `CreditGuy_Gateway_BeginRedirect_Request` → Data.RedirectURL */
   BEGIN_TOKENIZE: '/creditguy/gateway/beginredirect/',
-  /** swagger `Payments_Charge_Request` → Data.Payment, Data.CustomerID, Data.DocumentID */
+  /** swagger `Payments_Charge_Request` → Data.Payment, CustomerID, DocumentID, DocumentNumber, DocumentDownloadURL */
   CHARGE: '/billing/payments/charge/',
-  /** swagger `Recurring_Charge_Request` → Data.Payment, Data.RecurringCustomerItemIDs, Data.CustomerID, Data.DocumentID */
+  /** swagger `Recurring_Charge_Request` → Data.Payment, RecurringCustomerItemIDs, CustomerID, DocumentID, DocumentDownloadURL */
   RECURRING_CHARGE: '/billing/recurring/charge/',
   /** swagger `Payments_List_Request` → Data.Payments, Data.HasNextPage */
   PAYMENTS_LIST: '/billing/payments/list/',
@@ -83,14 +83,19 @@ const DOCUMENT_CURRENCY = new Map<unknown, SumitTokenCurrency>([
   ['USD', 'USD'],
   ['EUR', 'EUR'],
 ]);
+/** swagger `Typed.PaymentMethodType`: Other 0, CreditCard 1, DirectDebit 2, as the number or the name. */
+const PAYMENT_METHOD_TYPE = new Map<unknown, 'other' | 'credit_card' | 'direct_debit'>([
+  [0, 'other'],
+  [1, 'credit_card'],
+  [2, 'direct_debit'],
+  ['Other', 'other'],
+  ['CreditCard', 'credit_card'],
+  ['DirectDebit', 'direct_debit'],
+]);
 /** swagger `CustomerSearchMode.ExternalIdentifier`. */
 const SEARCH_BY_EXTERNAL_IDENTIFIER = 2;
-/** swagger `PaymentMethod.Type.CreditCard`. */
+/** swagger `PaymentMethodType.CreditCard`. */
 const PAYMENT_METHOD_CREDIT_CARD = 1;
-/** swagger `CreditGuy_Gateway_BeginRedirect_Request.RedirectURL`: max length 255. */
-const REDIRECT_URL_MAX = 255;
-/** SUMIT documents that the redirect record expires after 15 minutes. */
-const TOKENIZE_PAGE_TTL_MS = 15 * 60 * 1000;
 /** AbortSignal.timeout accepts at most a 32-bit millisecond count. */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
@@ -106,16 +111,43 @@ function idOrNull(v: unknown): string | null {
   return null;
 }
 
-/** A list of ids: null when absent, 'unreadable' when present but not all positive integer ids. */
-function idListOrNull(v: unknown): string[] | 'unreadable' | null {
-  if (v === undefined || v === null) return null;
-  if (!Array.isArray(v)) return 'unreadable';
-  const ids = v.map(idOrNull);
-  return ids.every((x): x is string => x !== null) ? ids : 'unreadable';
+/**
+ * One field as read: absent, a value, or sent but unreadable. For an int64 field the swagger
+ * types as non-nullable, 0 is .NET's default and so means "none".
+ */
+type Read<T> = { state: 'absent' } | { state: 'value'; value: T } | { state: 'unreadable' };
+const ABSENT = { state: 'absent' } as const;
+const UNREADABLE = { state: 'unreadable' } as const;
+
+function readId(v: unknown): Read<string> {
+  if (v === undefined || v === null || v === 0) return ABSENT;
+  const id = idOrNull(v);
+  return id === null ? UNREADABLE : { state: 'value', value: id };
 }
 
-/** A list that names at least one id, or cannot be read (and so may name one). */
-const namesAny = (ids: string[] | 'unreadable' | null) => ids === 'unreadable' || (ids !== null && ids.length > 0);
+function readIdList(v: unknown): Read<string[]> {
+  if (v === undefined || v === null) return ABSENT;
+  if (!Array.isArray(v)) return UNREADABLE;
+  const ids = v.map(idOrNull);
+  return ids.every((x): x is string => x !== null) ? { state: 'value', value: ids } : UNREADABLE;
+}
+
+function readEnum<T>(v: unknown, map: ReadonlyMap<unknown, T>): Read<T> {
+  if (v === undefined || v === null) return ABSENT;
+  const value = map.get(v);
+  return value === undefined ? UNREADABLE : { state: 'value', value };
+}
+
+/** SUMIT's decimal amount in minor units: absent when 0 or missing, a value only when exact cents. */
+function readAmount(v: unknown): Read<number> {
+  if (v === undefined || v === null || v === 0) return ABSENT;
+  const amount = numOrNull(v);
+  if (amount === null || amount < 0) return UNREADABLE;
+  const minor = Math.round(amount * 100);
+  return minor > 0 && minor <= SUMIT_MAX_AMOUNT_MINOR && toMajor(minor) === amount ? { state: 'value', value: minor } : UNREADABLE;
+}
+
+const valueOrNull = <T>(r: Read<T>): T | null => (r.state === 'value' ? r.value : null);
 
 function invalid(message: string) {
   return providerError('invalid_request', message);
@@ -131,14 +163,6 @@ function checkMoney(m: SumitMoney | undefined, what: string): string | undefined
 
 /** Minor units to SUMIT's decimal amount (two decimals for these currencies). */
 const toMajor = (amountMinor: number): number => amountMinor / 100;
-
-/** SUMIT's decimal amount to minor units, only when it is exactly a positive number of cents. */
-function toMinorOrNull(v: unknown): number | null {
-  const amount = numOrNull(v);
-  if (amount === null || amount <= 0) return null;
-  const minor = Math.round(amount * 100);
-  return minor > 0 && minor <= SUMIT_MAX_AMOUNT_MINOR && toMajor(minor) === amount ? minor : null;
-}
 
 /** A purchase, validated and copied: what is sent and what the answer is checked against. */
 interface Purchase {
@@ -208,56 +232,132 @@ function purchaseBody(p: Purchase) {
   };
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
 /** swagger `Typed.Payment`. Returns null when it has no usable id. */
 export function parseSumitPayment(raw: unknown): SumitTokenPayment | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const p = raw as Record<string, unknown>;
-  const paymentId = idOrNull(p.ID);
+  if (!isObject(raw)) return null;
+  const paymentId = idOrNull(raw.ID);
   if (paymentId === null) return null;
-  const amountMinor = toMinorOrNull(p.Amount);
-  const currency = DOCUMENT_CURRENCY.get(p.Currency);
+  const unreadable: string[] = [];
+  const note = <T>(field: string, r: Read<T>): Read<T> => {
+    if (r.state === 'unreadable') unreadable.push(field);
+    return r;
+  };
+  const customerId = note('Payment.CustomerID', readId(raw.CustomerID));
+  const amount = note('Payment.Amount', readAmount(raw.Amount));
+  const currency = note('Payment.Currency', readEnum(raw.Currency, DOCUMENT_CURRENCY));
+  const recurring = note('Payment.RecurringCustomerItemIDs', readIdList(raw.RecurringCustomerItemIDs));
+  let paymentMethod: SumitTokenPayment['paymentMethod'] = null;
+  if (isObject(raw.PaymentMethod)) {
+    const type = note('Payment.PaymentMethod.Type', readEnum(raw.PaymentMethod.Type, PAYMENT_METHOD_TYPE));
+    const pmCustomer = note('Payment.PaymentMethod.CustomerID', readId(raw.PaymentMethod.CustomerID));
+    paymentMethod = { type: valueOrNull(type), customerId: valueOrNull(pmCustomer) };
+  } else if (raw.PaymentMethod !== undefined && raw.PaymentMethod !== null) {
+    unreadable.push('Payment.PaymentMethod');
+  }
+  const minor = valueOrNull(amount);
+  const cur = valueOrNull(currency);
   return {
     paymentId,
-    customerId: idOrNull(p.CustomerID),
-    status: mapPaymentStatus(p.ValidPayment),
-    amount: amountMinor !== null && currency ? { amountMinor, currency } : null,
-    authNumber: strOrNull(p.AuthNumber),
-    date: strOrNull(p.Date),
-    recurringItemIds: idListOrNull(p.RecurringCustomerItemIDs),
-    providerStatus: strOrNull(p.Status),
-    providerStatusDescription: strOrNull(p.StatusDescription),
+    customerId: valueOrNull(customerId),
+    status: mapPaymentStatus(raw.ValidPayment),
+    amount: minor !== null && cur !== null ? { amountMinor: minor, currency: cur } : null,
+    authNumber: strOrNull(raw.AuthNumber),
+    date: strOrNull(raw.Date),
+    paymentMethod,
+    recurringItemIds: recurring.state === 'value' ? recurring.value : recurring.state === 'unreadable' ? 'unreadable' : null,
+    providerStatus: strOrNull(raw.Status),
+    providerStatusDescription: strOrNull(raw.StatusDescription),
+    unreadable,
   };
 }
 
 /** swagger `RecurringCustomerItem`. Returns null when it has no usable id. */
 export function parseSumitRecurringItem(raw: unknown): SumitTokenRecurringItem | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  const recurringItemId = idOrNull(r.ID);
+  if (!isObject(raw)) return null;
+  const recurringItemId = idOrNull(raw.ID);
   if (recurringItemId === null) return null;
   return {
     recurringItemId,
-    status: mapRecurringStatus(r.Status),
-    providerStatus: typeof r.Status === 'number' || typeof r.Status === 'string' ? String(r.Status) : null,
-    description: strOrNull(r.Description),
-    unitPrice: numOrNull(r.UnitPrice),
-    quantity: numOrNull(r.Quantity),
-    dateStart: strOrNull(r.Date_Start),
-    dateNextBilling: strOrNull(r.Date_NextBilling),
+    status: mapRecurringStatus(raw.Status),
+    providerStatus: typeof raw.Status === 'number' || typeof raw.Status === 'string' ? String(raw.Status) : null,
+    description: strOrNull(raw.Description),
+    unitPrice: numOrNull(raw.UnitPrice),
+    quantity: numOrNull(raw.Quantity),
+    dateStart: strOrNull(raw.Date_Start),
+    dateNextBilling: strOrNull(raw.Date_NextBilling),
   };
 }
 
 const sameMoney = (a: SumitMoney | null, b: SumitMoney) => !!a && a.amountMinor === b.amountMinor && a.currency === b.currency;
 const describeMoney = (m: SumitMoney | null) => (m ? `${m.amountMinor} ${m.currency} minor units` : 'missing or unreadable');
 
-/** Two ids that are both present and differ. */
-const conflict = (a: string | null, b: string | null) => a !== null && b !== null && a !== b;
+/** A money call's `Data`, read field by field: what it says, what it could not say. */
+interface MoneyAnswer {
+  payment: SumitTokenPayment | null;
+  customerId: string | null;
+  documentId: string | null;
+  /** `RecurringCustomerItemIDs` of a recurring charge; absent for a one-off charge. */
+  created: Read<string[]>;
+  /** A document was made: an id, a number or a download link. */
+  documentMade: boolean;
+  unreadable: string[];
+  /** Every id the answer named, for the error's evidence. */
+  evidence: Record<string, string>;
+}
 
-/** A response's `Data`, as an object. */
-const dataOf = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+/**
+ * Reads only the fields the endpoint's response schema has: `Payments_Charge_Response` (Payment,
+ * DocumentID, DocumentNumber, CustomerID, DocumentDownloadURL) or `Recurring_Charge_Response`
+ * (Payment, DocumentID, CustomerID, DocumentDownloadURL, RecurringCustomerItemIDs).
+ */
+function readMoneyAnswer(v: unknown, endpoint: 'charge' | 'recurring'): MoneyAnswer {
+  const data = isObject(v) ? v : {};
+  const payment = parseSumitPayment(data.Payment);
+  const unreadable = [...(payment?.unreadable ?? [])];
+  if (data.Payment !== undefined && data.Payment !== null && payment === null) unreadable.push('Payment');
+  const read = <T>(field: string, r: Read<T>): Read<T> => {
+    if (r.state === 'unreadable') unreadable.push(field);
+    return r;
+  };
+  const customerId = read('CustomerID', readId(data.CustomerID));
+  const documentId = read('DocumentID', readId(data.DocumentID));
+  const documentNumber: Read<string> = endpoint === 'charge' ? read('DocumentNumber', readId(data.DocumentNumber)) : ABSENT;
+  const created: Read<string[]> = endpoint === 'recurring' ? read('RecurringCustomerItemIDs', readIdList(data.RecurringCustomerItemIDs)) : ABSENT;
+  const evidence: Record<string, string> = {};
+  if (payment) evidence.paymentId = payment.paymentId;
+  if (customerId.state === 'value') evidence.customerId = customerId.value;
+  if (documentId.state === 'value') evidence.documentId = documentId.value;
+  if (created.state === 'value' && created.value.length > 0) evidence.recurringItemIds = created.value.join(',');
+  if (payment && Array.isArray(payment.recurringItemIds) && payment.recurringItemIds.length > 0) {
+    evidence.paymentRecurringItemIds = payment.recurringItemIds.join(',');
+  }
+  return {
+    payment,
+    customerId: valueOrNull(customerId),
+    documentId: valueOrNull(documentId),
+    created,
+    documentMade: documentId.state !== 'absent' || documentNumber.state !== 'absent' || isNonEmpty(data.DocumentDownloadURL),
+    unreadable,
+    evidence,
+  };
+}
 
-function unclear(what: string, why: string, lookup: string) {
-  return providerError('unknown_outcome', `SUMIT ${what}: ${why}; reconcile with ${lookup}`);
+/** Facts in the answer that contradict each other or the request; empty when there are none. */
+function contradictions(a: MoneyAnswer, p: Purchase): string[] {
+  const found: string[] = [];
+  const pay = a.payment;
+  if (!pay) return found;
+  const customers = new Set([a.customerId, pay.customerId, pay.paymentMethod?.customerId ?? null].filter((x): x is string => x !== null));
+  if (customers.size > 1) found.push(`it names customers ${[...customers].join(', ')}`);
+  if (pay.paymentMethod?.type && pay.paymentMethod.type !== 'credit_card') found.push(`the payment method is ${pay.paymentMethod.type}, not the card sent`);
+  if (pay.amount && !sameMoney(pay.amount, p.amount)) found.push(`the payment is ${describeMoney(pay.amount)}, not the ${describeMoney(p.amount)} sent`);
+  return found;
+}
+
+function unclear(what: string, why: string, lookup: string, answer?: MoneyAnswer) {
+  return providerError('unknown_outcome', `SUMIT ${what}: ${why}; reconcile with ${lookup}`, answer ? { evidence: answer.evidence } : {});
 }
 
 function declined(what: string, payment: SumitTokenPayment) {
@@ -266,8 +366,11 @@ function declined(what: string, payment: SumitTokenPayment) {
   });
 }
 
+/** A list that names at least one id. */
+const namesAny = (ids: string[] | 'unreadable' | null) => ids === 'unreadable' || (ids !== null && ids.length > 0);
+
 function customerRefBody(customer: SumitCustomerRef | undefined): Record<string, unknown> | undefined {
-  if (!customer || typeof customer !== 'object') return undefined;
+  if (!isObject(customer)) return undefined;
   if ('id' in customer) {
     const id = typeof customer.id === 'string' ? idOrNull(customer.id) : null;
     return id === null ? undefined : { ID: Number(id) };
@@ -299,14 +402,13 @@ export class SumitTokenPayments {
   }
 
   /**
-   * Open SUMIT's hosted card page in `Mode=TokenizeOnly`. Moves no money; an abandoned page
-   * expires after 15 minutes, so a failure here is a read-like `unavailable` and may be retried.
+   * Open SUMIT's hosted card page in `Mode=TokenizeOnly`. Moves no money, so a failure here is a
+   * read-like `unavailable` and may be retried. The page is treated as never expiring (rule N32):
+   * the swagger documents no expiry.
    */
   async beginTokenize(params: BeginTokenizeParams): Promise<ReadResult<BeginTokenizeValue>> {
     if (!params || !isNonEmpty(params.identifier)) return invalid('identifier is required');
-    if (!isNonEmpty(params.redirectUrl) || params.redirectUrl.length > REDIRECT_URL_MAX) {
-      return invalid(`redirectUrl is required and at most ${REDIRECT_URL_MAX} characters`);
-    }
+    if (!isNonEmpty(params.redirectUrl)) return invalid('redirectUrl is required');
     const currency = params.currency === undefined ? undefined : GATEWAY_CURRENCY.get(params.currency);
     if (params.currency !== undefined && currency === undefined) return invalid(`currency must be one of ${[...GATEWAY_CURRENCY.keys()].join(', ')}`);
 
@@ -318,17 +420,18 @@ export class SumitTokenPayments {
       ...(params.merchantNumber ? { MerchantNumber: params.merchantNumber } : {}),
     });
     if (!r.ok) return r;
-    const url = dataOf(r.value).RedirectURL;
+    const url = isObject(r.value) ? r.value.RedirectURL : undefined;
     if (!isNonEmpty(url)) return providerError('unavailable', 'SUMIT beginredirect: Success without Data.RedirectURL');
-    return providerOk({ redirectUrl: url, expiresAt: new Date(Date.now() + TOKENIZE_PAGE_TTL_MS) });
+    return providerOk({ redirectUrl: url });
   }
 
   /**
    * One charge with a card token (`/billing/payments/charge/`).
-   * - `ok`: a valid payment of exactly `amount`, tied to no standing order, whose customer agrees
-   *   with the response's.
-   * - `rejected`: the payment is reported invalid (`ValidPayment: false`), with nothing contradictory.
-   * - `unknown_outcome`: anything else. Resolve with findPaymentByReference, never by charging again.
+   * - `ok`: a valid card payment of exactly `amount`, tied to no standing order, with every field
+   *   readable and nothing contradictory.
+   * - `rejected`: the payment is reported invalid (`ValidPayment: false`), no document was made,
+   *   and nothing is contradictory or unreadable.
+   * - `unknown_outcome` (with `evidence`): anything else. Resolve with findPaymentByReference.
    */
   async chargeWithToken(params: ChargeWithTokenParams): Promise<MutationResult<ChargeWithTokenValue>> {
     const p = snapshotPurchase(params);
@@ -347,32 +450,32 @@ export class SumitTokenPayments {
     if (!r.ok) return r;
     const what = 'payments/charge';
     const lookup = 'findPaymentByReference';
-    const data = dataOf(r.value);
-    const payment = parseSumitPayment(data.Payment);
-    if (!payment) return unclear(what, 'Success without a readable Data.Payment', lookup);
+    const a = readMoneyAnswer(r.value, 'charge');
+    const pay = a.payment;
+    if (!pay) return unclear(what, 'Success without a readable Data.Payment', lookup, a);
+    if (a.unreadable.length > 0) return unclear(what, `unreadable ${a.unreadable.join(', ')}`, lookup, a);
+    const bad = contradictions(a, p);
     // swagger `Typed.Payment.RecurringCustomerItemIDs`: "Relevant only for payments originating
     // from recurring payments". On a one-off charge any id contradicts the request.
-    if (namesAny(payment.recurringItemIds)) return unclear(what, `payment ${payment.paymentId} names standing orders`, lookup);
-    const customerId = idOrNull(data.CustomerID);
-    if (conflict(customerId, payment.customerId)) {
-      return unclear(what, `the response names customer ${customerId} and the payment customer ${payment.customerId}`, lookup);
+    if (namesAny(pay.recurringItemIds)) bad.push('the payment names standing orders');
+    if (bad.length > 0) return unclear(what, bad.join('; '), lookup, a);
+    if (pay.status === 'failed') {
+      return a.documentMade ? unclear(what, `payment ${pay.paymentId} is declined but a document was made`, lookup, a) : declined(what, pay);
     }
-    if (payment.status === 'failed') return declined(what, payment);
-    if (payment.status !== 'succeeded') return unclear(what, `payment ${payment.paymentId} has no ValidPayment`, lookup);
-    if (!sameMoney(payment.amount, p.amount)) {
-      return unclear(what, `payment ${payment.paymentId} is valid but its amount (${describeMoney(payment.amount)}) is not the ${describeMoney(p.amount)} sent`, lookup);
-    }
-    return providerOk({ payment, customerId: customerId ?? payment.customerId, documentId: idOrNull(data.DocumentID) });
+    if (pay.status !== 'succeeded') return unclear(what, `payment ${pay.paymentId} has no ValidPayment`, lookup, a);
+    if (!pay.amount) return unclear(what, `payment ${pay.paymentId} is valid but has no amount`, lookup, a);
+    return providerOk({ payment: pay, customerId: a.customerId ?? pay.customerId, documentId: a.documentId });
   }
 
   /**
    * One monthly standing order with a card token (`/billing/recurring/charge/`); SUMIT charges the
    * first month now (`Date_Start` omitted: swagger "Defaults to the current date").
-   * - `ok`: a valid first payment of exactly `amount` and exactly one standing order, named
-   *   consistently by the response and the payment, with agreeing customers.
-   * - `rejected`: the payment is invalid and SUMIT says, with an explicit empty list and no ids on
-   *   the payment, that it created no standing order.
-   * - `unknown_outcome`: anything else. Resolve with findRecurringByReference.
+   * - `ok`: a valid card payment of exactly `amount` and exactly one standing order, named
+   *   consistently by the answer and the payment, every field readable, nothing contradictory.
+   * - `rejected`: the payment is invalid, SUMIT says with an explicit empty list (and no ids on the
+   *   payment) that it created no standing order, no document was made, and nothing else is unclear.
+   * - `unknown_outcome` (with `evidence`): anything else. Resolve the standing order with
+   *   findRecurringByReference and the first payment with findPaymentByReference.
    */
   async subscribeWithToken(params: SubscribeWithTokenParams): Promise<MutationResult<SubscribeWithTokenValue>> {
     const p = snapshotPurchase(params);
@@ -399,32 +502,30 @@ export class SumitTokenPayments {
     });
     if (!r.ok) return r;
     const what = 'recurring/charge';
-    const lookup = 'findRecurringByReference';
-    const data = dataOf(r.value);
-    const payment = parseSumitPayment(data.Payment);
-    if (!payment) return unclear(what, 'Success without a readable Data.Payment', lookup);
-    const customerId = idOrNull(data.CustomerID);
-    if (conflict(customerId, payment.customerId)) {
-      return unclear(what, `the response names customer ${customerId} and the payment customer ${payment.customerId}`, lookup);
-    }
-    const created = idListOrNull(data.RecurringCustomerItemIDs);
-    const onPayment = payment.recurringItemIds;
+    const lookup = 'findRecurringByReference and findPaymentByReference';
+    const a = readMoneyAnswer(r.value, 'recurring');
+    const pay = a.payment;
+    if (!pay) return unclear(what, 'Success without a readable Data.Payment', lookup, a);
+    if (a.unreadable.length > 0) return unclear(what, `unreadable ${a.unreadable.join(', ')}`, lookup, a);
+    const bad = contradictions(a, p);
+    if (bad.length > 0) return unclear(what, bad.join('; '), lookup, a);
+    const created = a.created.state === 'value' ? a.created.value : null;
+    const onPayment = pay.recurringItemIds;
 
-    if (payment.status === 'failed' && Array.isArray(created) && created.length === 0 && !namesAny(onPayment)) {
-      return declined(what, payment);
+    if (pay.status === 'failed') {
+      if (created !== null && created.length === 0 && !namesAny(onPayment) && !a.documentMade) return declined(what, pay);
+      return unclear(what, `payment ${pay.paymentId} is declined but a standing order or document may exist`, lookup, a);
     }
-    if (!Array.isArray(created) || created.length !== 1) {
-      return unclear(what, `standing orders: ${created === null ? 'missing' : created === 'unreadable' ? 'unreadable' : created.length}`, lookup);
+    if (created === null || created.length !== 1) {
+      return unclear(what, `standing orders: ${created === null ? 'missing' : created.length}`, lookup, a);
     }
     const one = created[0];
     if (onPayment !== null && !(Array.isArray(onPayment) && onPayment.length === 1 && onPayment[0] === one)) {
-      return unclear(what, `the payment names other standing orders than the response (${one})`, lookup);
+      return unclear(what, `the payment names other standing orders than the answer (${one})`, lookup, a);
     }
-    if (payment.status !== 'succeeded') return unclear(what, `standing order ${one} was created but payment ${payment.paymentId} is ${payment.status}`, lookup);
-    if (!sameMoney(payment.amount, p.amount)) {
-      return unclear(what, `payment ${payment.paymentId} is valid but its amount (${describeMoney(payment.amount)}) is not the ${describeMoney(p.amount)} sent`, lookup);
-    }
-    return providerOk({ recurringItemId: one, payment, customerId: customerId ?? payment.customerId, documentId: idOrNull(data.DocumentID) });
+    if (pay.status !== 'succeeded') return unclear(what, `standing order ${one} was created but payment ${pay.paymentId} is ${pay.status}`, lookup, a);
+    if (!pay.amount) return unclear(what, `payment ${pay.paymentId} is valid but has no amount`, lookup, a);
+    return providerOk({ recurringItemId: one, payment: pay, customerId: a.customerId ?? pay.customerId, documentId: a.documentId });
   }
 
   /**
@@ -433,9 +534,9 @@ export class SumitTokenPayments {
    *
    * No payment field carries our reference (swagger `Typed.Payment`), so no payment can be proven
    * ours and this never returns `found`. It returns `proven_absent` only when the listing is
-   * complete, readable and empty: nothing at all was charged in the window. Otherwise `unknown`,
-   * with every payment in the window as a candidate, for an operator to decide. The window shows
-   * what SUMIT lists now; SUMIT documents no visibility bound (rule N2). See evidence.ts.
+   * complete, readable and empty. Otherwise `unknown`, with every payment in the window as a
+   * candidate. `proven_absent` describes the listing now; whether it permits charging again is
+   * the core's lookupPermitsCreate, which says no without a visibility bound (rule N2).
    */
   async findPaymentByReference(reference: string, params: FindPaymentByReferenceParams): Promise<ReadResult<Lookup<SumitTokenPayment>>> {
     if (!isNonEmpty(reference)) return invalid('reference is required');
@@ -453,7 +554,7 @@ export class SumitTokenPayments {
     for (let request = 0; request < maxPages; request++) {
       const r = await callSumit(this.transport, 'read', SUMIT_TOKEN_ENDPOINTS.PAYMENTS_LIST, { ...window, StartIndex: offset });
       if (!r.ok) return r;
-      const data = dataOf(r.value);
+      const data = isObject(r.value) ? r.value : {};
       const rows = data.Payments;
       if (!Array.isArray(rows)) return providerError('unavailable', 'SUMIT payments/list: Success without Data.Payments');
       for (const raw of rows) {
@@ -478,8 +579,9 @@ export class SumitTokenPayments {
    * Find the standing order our reference created, among the customer's items
    * (`/billing/recurring/listforcustomer/` with `IncludeInactive`; one response, no paging).
    * `found` when exactly one item carries our reference as its `Description` and nothing else in
-   * the listing may be ours; `proven_absent` only from a readable listing with nothing that may
-   * be ours; otherwise `unknown` with candidates. See evidence.ts.
+   * the listing may be ours; `proven_absent` only from a readable listing with no items; otherwise
+   * `unknown` with candidates. See evidence.ts and, for whether absence permits a create, the
+   * core's lookupPermitsCreate (rule N2).
    * UNVERIFIED: whether canceled items are listed with `IncludeInactive`; whether a customer that
    * does not exist is a BusinessError (`rejected`).
    */
@@ -490,7 +592,7 @@ export class SumitTokenPayments {
 
     const r = await callSumit(this.transport, 'read', SUMIT_TOKEN_ENDPOINTS.RECURRING_LIST, { Customer: ref, IncludeInactive: true });
     if (!r.ok) return r;
-    const rows = dataOf(r.value).RecurringItems;
+    const rows = isObject(r.value) ? r.value.RecurringItems : undefined;
     if (!Array.isArray(rows)) return providerError('unavailable', 'SUMIT recurring/listforcustomer: Success without Data.RecurringItems');
     const items: SumitTokenRecurringItem[] = [];
     let unreadable = 0;

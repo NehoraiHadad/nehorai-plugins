@@ -66,17 +66,18 @@ export interface BeginTokenizeParams {
    * how the token is bound to our pending checkout.
    */
   identifier: string;
-  /** Where SUMIT sends the buyer back. At most 255 characters (swagger). */
+  /** Where SUMIT sends the buyer back (swagger: "Leave this empty to use the default RedirectURL"). */
   redirectUrl: string;
   currency?: SumitTokenCurrency;
   merchantNumber?: string;
 }
 
+/**
+ * The hosted page to send the buyer to. The swagger documents no expiry for it (UNVERIFIED in the
+ * sandbox checklist), so none is returned: the app treats the link as never expiring (rule N32).
+ */
 export interface BeginTokenizeValue {
-  /** The hosted page to send the buyer to. */
   redirectUrl: string;
-  /** SUMIT documents that the redirect record expires after 15 minutes. */
-  expiresAt: Date;
 }
 
 export interface ChargeWithTokenParams {
@@ -122,6 +123,11 @@ export interface SumitTokenPayment {
   /** As SUMIT sent it. */
   date: string | null;
   /**
+   * `Payment.PaymentMethod`: its `Type` (swagger `PaymentMethodType`: Other 0, CreditCard 1,
+   * DirectDebit 2) and `CustomerID`; null when absent.
+   */
+  paymentMethod: { type: 'credit_card' | 'direct_debit' | 'other' | null; customerId: string | null } | null;
+  /**
    * `Payment.RecurringCustomerItemIDs`: the standing orders this payment belongs to. null when
    * absent; 'unreadable' when present but not a list of positive integer ids.
    */
@@ -129,6 +135,12 @@ export interface SumitTokenPayment {
   /** SUMIT's free-text `Status` / `StatusDescription`, for logs only. */
   providerStatus: string | null;
   providerStatusDescription: string | null;
+  /**
+   * Fields SUMIT sent that could not be read (for example `Payment.CustomerID` past 2^53, or an
+   * Amount that is not a whole number of cents). Each is a fact that may decide the outcome, so a
+   * money call with any of them is `unknown_outcome`.
+   */
+  unreadable: string[];
 }
 
 export interface ChargeWithTokenValue {

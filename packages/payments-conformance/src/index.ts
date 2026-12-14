@@ -76,6 +76,49 @@ export const TRANSPORT_FAULTS: readonly Fault[] = Object.freeze([
     mutation: 'unknown_outcome',
     read: 'unavailable',
   },
+  {
+    name: 'reset on one address, refused on another',
+    reply: { throws: aggregateError(['ECONNRESET', 'read'], ['ECONNREFUSED', 'connect']) },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    name: 'refused, reset, refused',
+    reply: { throws: aggregateError(['ECONNREFUSED', 'connect'], ['ECONNRESET', 'read'], ['ECONNREFUSED', 'connect']) },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  {
+    name: 'a not-sent code in the wrong phase, listing refused connects',
+    reply: {
+      throws: () =>
+        Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('ECONNREFUSED'), {
+            code: 'ECONNREFUSED',
+            syscall: 'read',
+            errors: [Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' })],
+          }),
+        }),
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
+  { name: 'a connect that timed out', reply: { throws: socketError('ETIMEDOUT', 'connect') }, mutation: 'unknown_outcome', read: 'unavailable' },
+  {
+    name: 'a read error that also lists refused connects',
+    reply: {
+      throws: () =>
+        Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('ECONNRESET'), {
+            code: 'ECONNRESET',
+            syscall: 'read',
+            errors: [Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' })],
+          }),
+        }),
+    },
+    mutation: 'unknown_outcome',
+    read: 'unavailable',
+  },
   { name: 'a not-sent code without its system call', reply: { throws: socketError('ECONNREFUSED') }, mutation: 'unknown_outcome', read: 'unavailable' },
   { name: 'host unreachable while reading', reply: { throws: socketError('EHOSTUNREACH', 'read') }, mutation: 'unknown_outcome', read: 'unavailable' },
   { name: 'connection reset', reply: { throws: socketError('ECONNRESET', 'read') }, mutation: 'unknown_outcome', read: 'unavailable' },

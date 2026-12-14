@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { lookupPermitsCreate } from '@nehorai/payments';
 import {
   SumitTokenPayments,
   SUMIT_TOKEN_CAPABILITIES,
@@ -12,7 +13,9 @@ import {
   beginRedirectData,
   businessError,
   chargeData,
+  declinedChargeData,
   declinedPayment,
+  declinedRecurringData,
   envelope,
   paymentsListData,
   recurringChargeData,
@@ -58,12 +61,9 @@ const window = { from: new Date('2026-12-14T00:00:00Z'), to: new Date('2026-12-1
 describe('beginTokenize', () => {
   it('opens the hosted page in TokenizeOnly mode with our identifier', async () => {
     const { fetch, sent } = fakeFetch({ body: envelope(beginRedirectData) });
-    const before = Date.now();
     const r = await client(fetch).beginTokenize({ identifier: 'sc:pack:op-1', redirectUrl: 'https://app.test/return', currency: 'EUR' });
-    expect(r.ok).toBe(true);
-    if (!r.ok) return;
-    expect(r.value.redirectUrl).toBe(beginRedirectData.RedirectURL);
-    expect(r.value.expiresAt.getTime()).toBeGreaterThanOrEqual(before + 15 * 60 * 1000);
+    // No expiry: the swagger documents none (rule N32).
+    expect(r).toEqual({ ok: true, value: { redirectUrl: beginRedirectData.RedirectURL } });
     expect(sent[0].url).toBe('https://api.sumit.co.il/creditguy/gateway/beginredirect/');
     expect(sent[0].body).toEqual({
       Credentials: { CompanyID: 12345, APIKey: 'k' },
@@ -74,10 +74,16 @@ describe('beginTokenize', () => {
     });
   });
 
-  it('refuses a redirect URL longer than 255 characters without calling SUMIT', async () => {
+  it('sends a long redirect URL as it is: the swagger documents no length limit', async () => {
+    const { fetch, sent } = fakeFetch({ body: envelope(beginRedirectData) });
+    const redirectUrl = `https://a.test/${'x'.repeat(300)}`;
+    expect(await client(fetch).beginTokenize({ identifier: 'x', redirectUrl })).toMatchObject({ ok: true });
+    expect(sent[0].body.RedirectURL).toBe(redirectUrl);
+  });
+
+  it('refuses an empty redirect URL without calling SUMIT', async () => {
     const { fetch, sent } = fakeFetch();
-    const r = await client(fetch).beginTokenize({ identifier: 'x', redirectUrl: `https://a.test/${'x'.repeat(250)}` });
-    expect(r).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
+    expect(await client(fetch).beginTokenize({ identifier: 'x', redirectUrl: ' ' })).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
     expect(sent).toHaveLength(0);
   });
 
@@ -129,11 +135,31 @@ describe('chargeWithToken', () => {
     });
   });
 
-  it('a declined payment is rejected, with SUMIT status as the provider code', async () => {
-    const { fetch } = fakeFetch({ body: envelope(chargeData(declinedPayment)) });
+  it('a clean decline is rejected, with SUMIT status as the provider code', async () => {
+    const { fetch } = fakeFetch({ body: envelope(declinedChargeData()) });
     expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({
       ok: false,
       error: { kind: 'rejected', retryable: false, providerCode: '033' },
+    });
+  });
+
+  it.each([
+    ['a document id', { ...declinedChargeData(), DocumentID: 600000001 }],
+    ['a document number', { ...declinedChargeData(), DocumentNumber: 40001 }],
+    ['a document link', { ...declinedChargeData(), DocumentDownloadURL: 'https://app.sumit.co.il/x' }],
+    ['another amount', { ...declinedChargeData(), Payment: { ...declinedPayment, Amount: 12 } }],
+    ['another customer', { ...declinedChargeData(), CustomerID: 9 }],
+    ['an unreadable customer', { ...declinedChargeData(), CustomerID: -1 }],
+  ])('a decline with %s is unknown_outcome: it is not clean', async (_case, data) => {
+    const { fetch } = fakeFetch({ body: envelope(data) });
+    expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('an unclear answer carries the ids it named, for reconciliation', async () => {
+    const { fetch } = fakeFetch({ body: envelope(chargeData({ ...validPayment, Amount: 59.9 })) });
+    expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({
+      ok: false,
+      error: { kind: 'unknown_outcome', evidence: { paymentId: '900000001', customerId: '800000001', documentId: '600000001' } },
     });
   });
 
@@ -146,6 +172,11 @@ describe('chargeWithToken', () => {
     ['a standing order on a one-off charge', { ...validPayment, RecurringCustomerItemIDs: [87] }],
     ['an unreadable standing-order list', { ...validPayment, RecurringCustomerItemIDs: 'x' }],
     ['another customer than the response', { ...validPayment, CustomerID: 8 }],
+    ['a customer id past 2^53', { ...validPayment, CustomerID: 9007199254740992 }],
+    ['a direct-debit payment method', { ...validPayment, PaymentMethod: { ...validPayment.PaymentMethod, Type: 2 } }],
+    ['an unknown payment method type', { ...validPayment, PaymentMethod: { ...validPayment.PaymentMethod, Type: 9 } }],
+    ['a payment method of another customer', { ...validPayment, PaymentMethod: { ...validPayment.PaymentMethod, CustomerID: 9 } }],
+    ['a payment method that is not an object', { ...validPayment, PaymentMethod: 'card' }],
     ['no readable id', { ...validPayment, ID: 0 }],
   ])('a payment with %s is unknown_outcome, never success or decline', async (_case, payment) => {
     const { fetch } = fakeFetch({ body: envelope(chargeData(payment)) });
@@ -184,6 +215,11 @@ describe('chargeWithToken', () => {
   ])('%s is unknown_outcome: SUMIT does not document that nothing was applied', async (_case, body) => {
     const { fetch } = fakeFetch({ body });
     expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it.each([202, 203, 206])('HTTP %i with a success body is unknown_outcome: only 200 is a final answer', async (status) => {
+    const { fetch } = fakeFetch({ status, body: envelope(chargeData()) });
+    expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome', httpStatus: status } });
   });
 
   it('a redirect is not followed and is unknown_outcome', async () => {
@@ -237,11 +273,22 @@ describe('subscribeWithToken', () => {
     const { fetch, sent } = fakeFetch({ body: envelope(recurringChargeData(validRecurringPayment, [500000001])) });
     const r = await client(fetch).subscribeWithToken(purchase);
     expect(r).toMatchObject({ ok: true, value: { recurringItemId: '500000001', customerId: '800000001', documentId: '600000001', payment: { status: 'succeeded' } } });
+    expect(sent).toHaveLength(1);
     expect(sent[0].url).toBe('https://api.sumit.co.il/billing/recurring/charge/');
-    expect(sent[0].body.VATIncluded).toBe(true);
-    expect(sent[0].body.Items).toEqual([
-      { Item: { Name: 'Credit pack' }, Quantity: 1, UnitPrice: 49.9, Currency: 'ILS', Duration_Months: 1, Recurrence: 0, Description: 'sc:pack:op-1' },
-    ]);
+    expect(sent[0].init.redirect).toBe('manual');
+    expect(sent[0].body).toEqual({
+      Credentials: { CompanyID: 12345, APIKey: 'k' },
+      Customer: { ExternalIdentifier: 'user-1', SearchMode: 2, Name: 'Dana', EmailAddress: 'dana@example.com' },
+      PaymentMethod: {
+        Type: 1,
+        CreditCard_Token: purchase.card.token,
+        CreditCard_ExpirationMonth: 7,
+        CreditCard_ExpirationYear: 2029,
+        CreditCard_CitizenID: '000000018',
+      },
+      Items: [{ Item: { Name: 'Credit pack' }, Quantity: 1, UnitPrice: 49.9, Currency: 'ILS', Duration_Months: 1, Recurrence: 0, Description: 'sc:pack:op-1' }],
+      VATIncluded: true,
+    });
   });
 
   it('a payment that does not name the standing order is accepted when the response does', async () => {
@@ -249,15 +296,41 @@ describe('subscribeWithToken', () => {
     expect(await client(fetch).subscribeWithToken(purchase)).toMatchObject({ ok: true });
   });
 
-  it('declined, with an explicit empty list and no ids on the payment, is rejected', async () => {
-    const { fetch } = fakeFetch({ body: envelope(recurringChargeData(declinedPayment, [])) });
+  it('declined, with an explicit empty list, no ids on the payment and no document, is rejected', async () => {
+    const { fetch } = fakeFetch({ body: envelope(declinedRecurringData([])) });
     expect(await client(fetch).subscribeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'rejected' } });
   });
 
+  it('checks the answer against what was sent, not against the caller object changed meanwhile', async () => {
+    const params = fresh();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const fetch = (async () => {
+      await gate;
+      return new Response(JSON.stringify(envelope(recurringChargeData({ ...validRecurringPayment, Amount: 75 }, [500000001]))));
+    }) as unknown as typeof globalThis.fetch;
+    const pending = client(fetch).subscribeWithToken(params);
+    params.amount.amountMinor = 7500;
+    release();
+    expect(await pending).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('an unclear answer names the payment and the standing order it saw', async () => {
+    const { fetch } = fakeFetch({ body: envelope(recurringChargeData(validPayment, [])) });
+    expect(await client(fetch).subscribeWithToken(purchase)).toMatchObject({
+      ok: false,
+      error: { kind: 'unknown_outcome', evidence: { paymentId: '900000001', customerId: '800000001', documentId: '600000001' } },
+    });
+  });
+
   it.each([
-    ['declined, ids absent', recurringChargeData(declinedPayment, 'absent')],
-    ['declined, ids null', recurringChargeData(declinedPayment, null)],
-    ['declined, ids not a list', recurringChargeData(declinedPayment, 'none')],
+    ['declined, ids absent', declinedRecurringData('absent')],
+    ['declined, ids null', declinedRecurringData(null)],
+    ['declined, ids not a list', declinedRecurringData('none')],
+    ['declined, an empty list, but a document was made', { ...declinedRecurringData([]), DocumentID: 600000001 }],
+    ['paid, the payment says it belongs to no standing order', recurringChargeData({ ...validPayment, RecurringCustomerItemIDs: [] }, [500000001])],
+    ['paid, a direct-debit payment method', recurringChargeData({ ...validRecurringPayment, PaymentMethod: { ...validPayment.PaymentMethod, Type: 2 } }, [500000001])],
+    ['paid, a customer id past 2^53 on the payment', recurringChargeData({ ...validRecurringPayment, CustomerID: 9007199254740992 }, [500000001])],
     ['declined, but a standing order was created', recurringChargeData(declinedPayment, [500000001])],
     ['declined, an empty list, but the payment names one', recurringChargeData({ ...declinedPayment, RecurringCustomerItemIDs: [500000001] }, [])],
     ['declined, an empty list, but the payment list is unreadable', recurringChargeData({ ...declinedPayment, RecurringCustomerItemIDs: ['x'] }, [])],
@@ -291,15 +364,14 @@ describe('findPaymentByReference', () => {
   });
 
   it('advances StartIndex by the rows each page returned, and never proves a payment ours', async () => {
-    const { fetch, sent } = fakeFetch(
-      { body: envelope(paymentsListData([{ ...validPayment, ID: 1 }], true)) },
-      { body: envelope(paymentsListData([{ ...validPayment, ID: 2 }, { ...validPayment, ID: 3 }], false)) }
-    );
+    const page = (ids: number[], more: boolean) => ({ body: envelope(paymentsListData(ids.map((ID) => ({ ...validPayment, ID })), more)) });
+    const { fetch, sent } = fakeFetch(page([1, 2], true), page([3, 4, 5], true), page([6], false));
     const r = await client(fetch).findPaymentByReference(ref, window);
-    expect(sent.map((s) => s.body.StartIndex)).toEqual([0, 1]);
+    expect(sent.map((s) => s.body.StartIndex)).toEqual([0, 2, 5]);
     expect(r).toMatchObject({ ok: true, value: { status: 'unknown' } });
-    if (r.ok && r.value.status === 'unknown') expect(r.value.candidates.map((p) => p.paymentId).sort()).toEqual(['1', '2', '3']);
+    if (r.ok && r.value.status === 'unknown') expect(r.value.candidates.map((p) => p.paymentId).sort()).toEqual(['1', '2', '3', '4', '5', '6']);
   });
+
 
   it('any payment in the window is a candidate, whatever its amount or customer', async () => {
     const { fetch } = fakeFetch({ body: envelope(paymentsListData([{ ...validPayment, Amount: 59.9, CustomerID: 9 }], false)) });
@@ -343,7 +415,7 @@ describe('findRecurringByReference', () => {
   const ref = 'sc:sub:op-1';
 
   it('lists the customer, inactive items included, and finds our Description', async () => {
-    const { fetch, sent } = fakeFetch({ body: envelope(recurringListData([recurringItem({ Status: 3 }), recurringItem({ ID: 2, Description: 'other' })])) });
+    const { fetch, sent } = fakeFetch({ body: envelope(recurringListData([recurringItem({ Status: 3 })])) });
     const r = await client(fetch).findRecurringByReference(ref, { externalIdentifier: 'user-1' });
     expect(r).toMatchObject({ ok: true, value: { status: 'found', value: { recurringItemId: '500000001', status: 'blocked' } } });
     expect(sent[0].url).toBe('https://api.sumit.co.il/billing/recurring/listforcustomer/');
@@ -361,7 +433,10 @@ describe('findRecurringByReference', () => {
     ['an item has no description', [recurringItem({ Description: null })], ['500000001']],
     ['ours next to an item without a description', [recurringItem(), recurringItem({ ID: 2, Description: null })], ['2', '500000001']],
     ['ours next to an unreadable item', [recurringItem(), { ID: null }], ['500000001']],
-    ['only other descriptions: the echo of ours is not shown', [recurringItem({ Description: 'other' })], ['500000001']],
+    ['only another description', [recurringItem({ Description: 'other' })], ['500000001']],
+    ['ours next to another description: SUMIT is not verified to keep descriptions', [recurringItem(), recurringItem({ ID: 2, Description: 'edited' })], ['2', '500000001']],
+    ['ours next to a blank description', [recurringItem(), recurringItem({ ID: 2, Description: ' ' })], ['2', '500000001']],
+    ['ours listed twice with different statuses', [recurringItem({ Status: 1 }), recurringItem({ Status: 0 })], ['500000001', '500000001']],
   ])('%s: unknown, with the candidates', async (_case, rows, ids) => {
     const { fetch } = fakeFetch({ body: envelope(recurringListData(rows)) });
     const r = await client(fetch).findRecurringByReference(ref, { id: '1' });
@@ -393,12 +468,16 @@ describe('evidence', () => {
     expect(decideLookup({ complete: true, unreadable: 1 }, [], [])).toMatchObject({ status: 'unknown', candidates: [] });
   });
 
-  it('another description rules an item out only once our reference is shown to be echoed', () => {
+  it('what one item shows never rules out another; only verified behaviour can', () => {
     const item = (description: string | null) => ({ description });
     expect(classifyRecurringItems('r', [item('x')])).toEqual({ proven: [], possible: [item('x')] });
-    expect(classifyRecurringItems('r', [item('r'), item('x')])).toEqual({ proven: [item('r')], possible: [] });
+    expect(classifyRecurringItems('r', [item('r'), item('x')])).toEqual({ proven: [item('r')], possible: [item('x')] });
     expect(classifyRecurringItems('r', [item('r'), item(null)])).toEqual({ proven: [item('r')], possible: [item(null)] });
+    // Once the sandbox verifies that SUMIT keeps descriptions, another description rules out.
+    const kept = { recurringDescriptionKept: true };
+    expect(classifyRecurringItems('r', [item('r'), item('x'), item(null), item(' ')], kept)).toEqual({ proven: [item('r')], possible: [item(null), item(' ')] });
   });
+
 });
 
 describe('parsing and capabilities', () => {
@@ -420,5 +499,16 @@ describe('parsing and capabilities', () => {
     expect(SUMIT_TOKEN_CAPABILITIES.chargeWithToken).toEqual({ idempotency: 'reference_lookup', visibilityBoundDocumented: false, movesMoney: true });
     expect(SUMIT_TOKEN_CAPABILITIES.subscribeWithToken.movesMoney).toBe(true);
     expect(SUMIT_TOKEN_CAPABILITIES.beginTokenize).toEqual({ idempotency: 'none', visibilityBoundDocumented: false, movesMoney: false });
+  });
+});
+
+describe('rule N2 for SUMIT', () => {
+  it('an empty, complete listing never permits charging again: SUMIT documents no visibility bound', async () => {
+    const { fetch } = fakeFetch({ body: envelope(paymentsListData([], false)) });
+    const r = await client(fetch).findPaymentByReference('sc:op-1', { from: new Date('2026-01-01'), to: new Date('2026-01-02') });
+    expect(r).toEqual({ ok: true, value: { status: 'proven_absent' } });
+    if (!r.ok) return;
+    expect(lookupPermitsCreate(r.value, SUMIT_TOKEN_CAPABILITIES.chargeWithToken)).toBe(false);
+    expect(lookupPermitsCreate(r.value, SUMIT_TOKEN_CAPABILITIES.subscribeWithToken)).toBe(false);
   });
 });

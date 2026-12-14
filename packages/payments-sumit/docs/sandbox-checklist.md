@@ -47,12 +47,15 @@ Assumed today: unknown. D18 condition (a) blocks go-live until this is shown.
 - [ ] After `recurring/charge`, are the renewals charged by SUMIT from its own stored card,
       with no further token from us?
 
-Assumed today: the swagger's "Reusable SUMIT card token". The app must still consume each
-token once (D18), so reuse is never relied on.
+Assumed today: nothing about reuse or lifetime; the swagger documents neither. The app consumes
+each token once (D18), so reuse is never relied on.
 
 ## 4. Abandoned page
 
-- [ ] Open `beginTokenize`, then abandon the page. After 15 minutes, does SUMIT keep any record
+- [ ] Does the hosted page's link expire? After how long, and what does the buyer see then?
+      (The swagger documents no expiry, so `beginTokenize` returns none: rule N32.)
+- [ ] Is there a length limit on `RedirectURL` or `Identifier`? (None is documented.)
+- [ ] Open `beginTokenize`, then abandon the page. A day later, does SUMIT keep any record
       (customer, payment method, document)? Does anything appear in `payments/list`?
 
 Assumed today: `beginTokenize` moves no money and is safe to repeat (`idempotency: 'none'`).
@@ -84,6 +87,17 @@ object ours, and only a field with verified meaning rules one out.
       `Items[].Description` (for example the document's lines)? Until one does,
       `findPaymentByReference` never returns `found`, and proves absence only from a complete,
       empty window: a lost charge in a window with any payment becomes an operator hold.
+- [ ] `accounting/documents/list` (or the document a charge makes): does a document's line carry
+      our `Items[].Description`, and does the document name its payment? If so, it could prove
+      a charge ours by reference; record the field names from the swagger first.
+- [ ] A declined charge: are `DocumentID` and `DocumentNumber` 0 (or absent), and is
+      `DocumentDownloadURL` null? (Today any document id, number or link on a decline makes it
+      `unknown_outcome`: something was created.)
+- [ ] `Payment.PaymentMethod`: is `Type` 1 (CreditCard) for a token charge, as the number or the
+      name, and is its `CustomerID` the payment's customer? (Today another type or customer is
+      `unknown_outcome`.)
+- [ ] Does SUMIT ever answer these calls with an HTTP status other than 200 and a body? (Today only
+      200 is a final answer; any other status is `unknown_outcome` for a money call.)
 - [ ] Which payment fields can rule a payment out once their meaning is recorded here: the
       amount with `VATIncluded: true` (section 8), the currency, `CustomerID` for a customer
       matched by `ExternalIdentifier` (always the same customer, or sometimes a new one)?
@@ -92,8 +106,10 @@ object ours, and only a field with verified meaning rules one out.
       far, and an empty page that promises more ends the listing as incomplete.)
 - [ ] `payments/list` window: which time zone do `Date_From` / `Date_To` use?
 - [ ] `recurring/charge`: is our reference (`ChargeRecurringItem.Description`) returned unchanged
-      as the item's `Description` by `listforcustomer`? (Today an item with another description
-      is ruled out only when another item in the same listing echoes our reference.)
+      as the item's `Description` by `listforcustomer`, for every item? (Today an item with
+      another description is never ruled out: one echo does not prove another item kept its
+      description. Once verified, set `SUMIT_VERIFIED.recurringDescriptionKept` in
+      `src/token/evidence.ts` with a test.)
 - [ ] How long after the call do the payment and the standing order appear in the listings?
       (No bound is documented, rule N2.)
 - [ ] What does `listforcustomer` return for an `ExternalIdentifier` that has no customer

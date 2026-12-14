@@ -67,6 +67,27 @@ export const declinedPayment = {
   AuthNumber: null,
 };
 
+/**
+ * Payments_Charge_Response.Data of a clean decline: the swagger types DocumentID, DocumentNumber
+ * and CustomerID as non-nullable int64, so "none" arrives as 0.
+ */
+export const declinedChargeData = () => ({
+  Payment: declinedPayment,
+  DocumentID: 0,
+  DocumentNumber: 0,
+  CustomerID: 800000001,
+  DocumentDownloadURL: null,
+});
+
+/** Recurring_Charge_Response.Data of a clean decline, with the standing-order list given. */
+export const declinedRecurringData = (ids: unknown) => ({
+  Payment: declinedPayment,
+  DocumentID: 0,
+  CustomerID: 800000001,
+  DocumentDownloadURL: null,
+  ...(ids === 'absent' ? {} : { RecurringCustomerItemIDs: ids }),
+});
+
 /** Payments_Charge_Response.Data */
 export const chargeData = (payment: unknown = validPayment) => ({
   Payment: payment,

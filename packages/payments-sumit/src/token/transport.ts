@@ -11,9 +11,10 @@
  * - the connection was never made: a DNS lookup (`getaddrinfo`) or a connect (`connect`) failed
  *   with one of the codes below, both named on the same error           → `not_sent`
  * - HTTP 401 / 403                                                     → `unauthorized`
- * - anything else that is not a well-formed Success: a timeout, a reset, a socket error in any
- *   other phase, a redirect, any other non-2xx (5xx, 429, 400, ...), a body that is not JSON or
- *   not an envelope, TechnicalError, an unrecognized Status, and BusinessError
+ * - anything else that is not a well-formed Success in an HTTP 200 (the only response the swagger
+ *   documents for these operations): a timeout, a reset, a socket error in any other phase, a
+ *   redirect, any other status (202, 206, 5xx, 429, 400, ...), a body that is not JSON or not an
+ *   envelope, TechnicalError, an unrecognized Status, and BusinessError
  *                                                                       → `unknown_outcome`
  *
  * A mutation that was sent and not clearly answered may have been applied. It is resolved by a
@@ -67,14 +68,25 @@ function errorCode(e: unknown): string | undefined {
   return undefined;
 }
 
-/** Whether the error proves the request never left: see NOT_SENT. */
+const isNotSentPair = (code: unknown, syscall: unknown) =>
+  typeof code === 'string' && typeof syscall === 'string' && Object.hasOwn(NOT_SENT, syscall) && NOT_SENT[syscall].includes(code);
+const NOT_SENT_CODES = new Set(Object.values(NOT_SENT).flat());
+
+/**
+ * Whether the error proves the request never left: see NOT_SENT. Every fact on the way must agree:
+ * an error with a system call must be a not-sent pair; an AggregateError (which carries its first
+ * attempt's code and no system call) must carry a not-sent code, and every attempt in it must be
+ * provably not sent.
+ */
 function provablyNotSent(e: unknown, depth = 0): boolean {
   if (!e || typeof e !== 'object' || depth > 5) return false;
   const { code, syscall, errors, cause } = e as { code?: unknown; syscall?: unknown; errors?: unknown; cause?: unknown };
-  if (Array.isArray(errors)) return errors.length > 0 && errors.every((x) => provablyNotSent(x, depth + 1));
-  if (typeof code === 'string') {
-    return typeof syscall === 'string' && Object.hasOwn(NOT_SENT, syscall) && NOT_SENT[syscall].includes(code);
+  if (syscall !== undefined) return isNotSentPair(code, syscall) && errors === undefined;
+  if (Array.isArray(errors)) {
+    if (code !== undefined && !(typeof code === 'string' && NOT_SENT_CODES.has(code))) return false;
+    return errors.length > 0 && errors.every((x) => provablyNotSent(x, depth + 1));
   }
+  if (code !== undefined) return false;
   return provablyNotSent(cause, depth + 1);
 }
 
@@ -133,7 +145,7 @@ export async function callSumit<C extends CallKind>(
   if (res.status === 401 || res.status === 403) {
     return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${res.status}`, { httpStatus: res.status });
   }
-  if (res.status < 200 || res.status > 299) return lost(`SUMIT ${path}: HTTP ${res.status}`, { httpStatus: res.status });
+  if (res.status !== 200) return lost(`SUMIT ${path}: HTTP ${res.status}`, { httpStatus: res.status });
 
   let envelope: unknown;
   try {

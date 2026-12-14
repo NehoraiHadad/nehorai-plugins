@@ -56,6 +56,12 @@ const sumitFaults: Fault[] = [
   { name: 'no Status', reply: reply({ Data: {} }), mutation: 'unknown_outcome', read: 'unavailable' },
   { name: 'Success with Data null', reply: reply(envelope(null)), mutation: 'unknown_outcome', read: 'unavailable' },
   { name: 'HTTP 400', reply: reply('Bad Request', 400), mutation: 'unknown_outcome', read: 'unavailable' },
+  // Only HTTP 200 is a final answer (the only response the swagger documents): a success body
+  // under any other status decides nothing.
+  { name: 'HTTP 202 with a success body', reply: reply(envelope(successLookingData), 202), mutation: 'unknown_outcome', read: 'unavailable' },
+  { name: 'HTTP 206 with a success body', reply: reply(envelope(successLookingData), 206), mutation: 'unknown_outcome', read: 'unavailable' },
+  { name: 'HTTP 500 with a success body', reply: reply(envelope(successLookingData), 500), mutation: 'unknown_outcome', read: 'unavailable' },
+  { name: 'HTTP 404 with a success body', reply: reply(envelope(successLookingData), 404), mutation: 'unknown_outcome', read: 'unavailable' },
   { name: 'HTTP 404', reply: reply('Not Found', 404), mutation: 'unknown_outcome', read: 'unavailable' },
   { name: 'HTTP 429', reply: reply('Too Many Requests', 429), mutation: 'unknown_outcome', read: 'unavailable' },
 ];
@@ -125,6 +131,11 @@ runConformance(
             expect: { status: 'unknown', candidateIds: ['900000001'], calls: 1 },
           },
           {
+            name: 'a payment whose ExternalIdentifier is our reference: the field is not in the schema',
+            replies: [reply(envelope(paymentsListData([{ ...validPayment, ExternalIdentifier: 'sc:op-1' }], false)))],
+            expect: { status: 'unknown', candidateIds: ['900000001'], calls: 1 },
+          },
+          {
             name: 'payments across two pages',
             replies: [
               reply(envelope(paymentsListData([{ ...validPayment, ID: 1 }], true))),
@@ -160,9 +171,24 @@ runConformance(
           { name: 'no items', replies: [reply(envelope(recurringListData([])))], expect: { status: 'proven_absent', calls: 1 } },
           { name: 'our item', replies: [reply(envelope(recurringListData([recurringItem()])))], expect: { status: 'found', id: '500000001', calls: 1 } },
           {
-            name: 'our item and another description',
+            name: 'our item and another description: SUMIT is not verified to keep descriptions',
             replies: [reply(envelope(recurringListData([recurringItem(), recurringItem({ ID: 2, Description: 'other' })])))],
-            expect: { status: 'found', id: '500000001', calls: 1 },
+            expect: { status: 'unknown', candidateIds: ['2', '500000001'], calls: 1 },
+          },
+          {
+            name: 'our item second in the listing, after an undescribed one',
+            replies: [reply(envelope(recurringListData([recurringItem({ ID: 7, Description: null }), recurringItem({ ID: 8, Description: 'sc:sub:op-1' })])))],
+            expect: { status: 'unknown', candidateIds: ['7', '8'], calls: 1 },
+          },
+          {
+            name: 'our item alone, second id',
+            replies: [reply(envelope(recurringListData([recurringItem({ ID: 8 })])))],
+            expect: { status: 'found', id: '8', calls: 1 },
+          },
+          {
+            name: 'one id listed twice',
+            replies: [reply(envelope(recurringListData([recurringItem(), recurringItem({ Status: 1 })])))],
+            expect: { status: 'unknown', candidateIds: ['500000001', '500000001'], calls: 1 },
           },
           {
             name: 'only another description: the echo is not shown',
