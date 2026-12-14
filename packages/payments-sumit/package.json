@@ -29,15 +29,16 @@
     "test:watch": "vitest",
     "prepublishOnly": "pnpm build"
   },
-  "dependencies": {
-    "@nehorai/payments": "workspace:^"
-  },
   "devDependencies": {
+    "@nehorai/payments": "workspace:*",
     "@types/node": "^22.13.4",
     "tsup": "^8.0.0",
     "typescript": "^5.7.3",
     "vitest": "^3.0.5"
   },
   "license": "MIT",
-  "author": "Nehorai Hadad"
+  "author": "Nehorai Hadad",
+  "peerDependencies": {
+    "@nehorai/payments": "workspace:^"
+  }
 }

@@ -33,21 +33,24 @@
       "require": "./dist/factory.cjs"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "prepublishOnly": "pnpm build"
   },
-  "dependencies": {
-    "@nehorai/payments": "workspace:*"
-  },
   "devDependencies": {
+    "@nehorai/payments": "workspace:*",
     "typescript": "^5.7.3",
     "tsup": "^8.0.0",
     "@types/node": "^22.13.4"
   },
   "license": "MIT",
-  "author": "Nehorai Hadad"
+  "author": "Nehorai Hadad",
+  "peerDependencies": {
+    "@nehorai/payments": "workspace:^"
+  }
 }
