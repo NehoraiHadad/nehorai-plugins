@@ -6,7 +6,7 @@ export {
   parseSumitRecurringItem,
 } from './token-payments.js';
 export { mapPaymentStatus, mapRecurringStatus } from './status.js';
-export { SUMIT_TOKEN_CAPABILITIES } from './types.js';
+export { SUMIT_MAX_AMOUNT_MINOR, SUMIT_TOKEN_CAPABILITIES } from './types.js';
 export type {
   BeginTokenizeParams,
   BeginTokenizeValue,
@@ -17,7 +17,7 @@ export type {
   SumitCardToken,
   SumitCustomerRef,
   SumitMoney,
-  SumitRecurringItem,
+  SumitTokenRecurringItem,
   SumitTokenCurrency,
   SumitTokenCustomer,
   SumitTokenItem,

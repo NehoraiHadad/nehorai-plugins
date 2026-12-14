@@ -78,9 +78,10 @@ For each money call, simulate a lost response (send the call, drop the connectio
 reading the response, for example with a proxy), then reconcile.
 
 - [ ] `payments/charge`: does `Payment.ExternalIdentifier` carry anything we sent (it has no
-      request field of that name)? Is the reference visible in `payments/list` at all? If not,
-      `findPaymentByReference` can only return `unknown` with candidates (amount, currency,
-      customer) for a lost charge, and every lost charge becomes an operator hold.
+      request field of that name)? Is the reference visible in `payments/list` at all? Until this
+      is answered, every payment that matches the binding (amount, currency, customer) is a
+      candidate whatever its `ExternalIdentifier`, so a lost charge with such a payment is
+      `unknown` and becomes an operator hold.
 - [ ] `recurring/charge`: is our reference (`ChargeRecurringItem.Description`) returned as the
       item's `Description` by `listforcustomer`?
 - [ ] How long after the call do the payment and the standing order appear in the listings?
@@ -93,14 +94,21 @@ reading the response, for example with a proxy), then reconcile.
 - [ ] A declined card on `payments/charge`: is it `Status` Success with `ValidPayment: false`,
       or a BusinessError? Record both if both occur.
 - [ ] A declined first payment on `recurring/charge`: does it still create a standing order
-      (`RecurringCustomerItemIDs` non-empty, or an item in `listforcustomer`)?
-- [ ] Is a BusinessError ever returned after money moved? (Today BusinessError is `rejected`:
-      nothing applied.)
+      (`RecurringCustomerItemIDs` or `Payment.RecurringCustomerItemIDs` non-empty, or an item in
+      `listforcustomer`)? Is `RecurringCustomerItemIDs` an explicit empty list on a decline, or
+      absent? (Today only an explicit empty list, with no ids on the payment, is `rejected`; an
+      absent or null list is `unknown_outcome`.)
+- [ ] Is a BusinessError ever returned after money moved? Does a BusinessError ever carry
+      `Data`? (Today a BusinessError without `Data` is `rejected`, nothing applied; one with
+      `Data` is `unknown_outcome`.)
+- [ ] Does any endpoint answer with a redirect (3xx)? Redirects are not followed; a money call
+      that gets one is `unknown_outcome`.
 - [ ] Invalid credentials: HTTP 401/403, or a 200 with BusinessError/TechnicalError?
 
 ## 8. Amounts and VAT
 
-- [ ] With `VATIncluded: true`, is `Payment.Amount` the amount charged (the `UnitPrice` sent)?
+- [ ] With `VATIncluded: true` (always sent), is `Payment.Amount` the amount charged (the
+      `UnitPrice` sent)? A valid payment of any other amount or currency is `unknown_outcome`.
 - [ ] USD and EUR: `UnitPrice` and `Currency` as sent, and `Payment.Currency` as returned.
 
 Recording each answer here, with the date, closes the item.

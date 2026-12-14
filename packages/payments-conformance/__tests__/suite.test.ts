@@ -66,8 +66,17 @@ const good: ConformanceTarget = {
   },
   lookups: {
     find: {
-      call: async () => providerOk({ status: 'unknown', reason: 'incomplete', candidates: [] }),
-      incomplete: [{ name: 'cap hit', replies: [] }],
+      call: async (f) => {
+        const r = await f('https://toy.test/list');
+        const page = (await r.json()) as { items: string[]; complete: boolean };
+        if (!page.complete) return providerOk({ status: 'unknown', reason: 'incomplete', candidates: page.items });
+        return providerOk(page.items.length === 1 ? { status: 'found', value: page.items[0] } : { status: 'proven_absent' });
+      },
+      scenarios: [
+        { name: 'cap hit', replies: [reply({ items: [], complete: false })], expect: { status: 'unknown', candidates: 0, calls: 1 }, incomplete: true },
+        { name: 'ours', replies: [reply({ items: ['a'], complete: true })], expect: { status: 'found', calls: 1 } },
+        { name: 'none', replies: [reply({ items: [], complete: true })], expect: { status: 'proven_absent', calls: 1 } },
+      ],
     },
   },
 };
@@ -86,13 +95,17 @@ describe('the conformance suite', () => {
     const retrying = {
       ...good,
       mutations: {
+        // Retries, then reports the first result: only the request count shows the retry.
         charge: async (f: typeof fetch) => {
           const first = await classify(f, 'mutation');
-          return first.ok ? first : classify(f, 'mutation').catch(() => first);
+          if (!first.ok) await classify(f, 'mutation').catch(() => undefined);
+          return first;
         },
       },
     };
-    expect((await failuresOf(retrying)).length).toBeGreaterThan(0);
+    const failures = await failuresOf(retrying);
+    expect(failures.length).toBeGreaterThan(0);
+    expect(failures.every((n) => n.includes('mutation charge'))).toBe(true);
   });
 
   it('fails a status map that guesses an undocumented value', async () => {
@@ -103,8 +116,31 @@ describe('the conformance suite', () => {
   it('fails a lookup that proves absence from an incomplete listing', async () => {
     const proving = {
       ...good,
-      lookups: { find: { call: async () => providerOk({ status: 'proven_absent' as const }), incomplete: [{ name: 'cap hit', replies: [] }] } },
+      lookups: { find: { ...good.lookups!.find, call: async (f: typeof fetch) => (await f('x'), providerOk({ status: 'proven_absent' as const })) } },
     };
-    expect(await failuresOf(proving)).toEqual(['toy conformance > lookup find > cap hit: never proven_absent']);
+    expect(await failuresOf(proving)).toContain('toy conformance > lookup find > cap hit → unknown in 1 request(s)');
+  });
+
+  it('fails a lookup that always answers found', async () => {
+    const finding = {
+      ...good,
+      lookups: { find: { ...good.lookups!.find, call: async (f: typeof fetch) => (await f('x'), providerOk({ status: 'found' as const, value: 'a' })) } },
+    };
+    const failures = await failuresOf(finding);
+    expect(failures).toContain('toy conformance > lookup find > none → proven_absent in 1 request(s)');
+    expect(failures).toContain('toy conformance > lookup find > cap hit → unknown in 1 request(s)');
+  });
+
+  it('fails a lookup that pages more than it should', async () => {
+    const paging = {
+      ...good,
+      lookups: { find: { ...good.lookups!.find, call: async (f: typeof fetch) => { await f('x'); return good.lookups!.find.call(f); } } },
+    };
+    expect((await failuresOf(paging)).length).toBeGreaterThan(0);
+  });
+
+  it('fails a target without an incomplete lookup scenario', async () => {
+    const noIncomplete = { ...good, lookups: { find: { ...good.lookups!.find, scenarios: good.lookups!.find.scenarios.filter((s) => !s.incomplete) } } };
+    expect(await failuresOf(noIncomplete)).toEqual(['toy conformance > lookup find > has a scenario where the listing is incomplete']);
   });
 });

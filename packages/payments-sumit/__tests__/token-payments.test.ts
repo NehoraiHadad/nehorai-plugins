@@ -43,7 +43,6 @@ const purchase = {
   card: { token: '0b8c6a4e-1111-2222-3333-444455556666', expirationMonth: 7, expirationYear: 2029, citizenId: '000000018' },
   amount: { amountMinor: 4990, currency: 'ILS' as const },
   item: { name: 'Credit pack' },
-  vatIncluded: true,
 };
 
 describe('beginTokenize', () => {
@@ -143,7 +142,9 @@ describe('chargeWithToken', () => {
     ['no reference', { reference: ' ' }],
     ['no token', { card: { ...purchase.card, token: '' } }],
     ['a bad month', { card: { ...purchase.card, expirationMonth: 13 } }],
-    ['vatIncluded missing', { vatIncluded: undefined }],
+    ['an amount past the maximum', { amount: { amountMinor: Number.MAX_SAFE_INTEGER, currency: 'ILS' } }],
+    ['a five-digit expiration year', { card: { ...purchase.card, expirationYear: 10000 } }],
+    ['an item id that is not a positive integer', { item: { name: 'x', id: Number.NaN } }],
   ])('refuses %s without calling SUMIT', async (_case, over) => {
     const { fetch, sent } = fakeFetch();
     const r = await client(fetch).chargeWithToken({ ...purchase, ...(over as object) } as typeof purchase);
@@ -205,9 +206,15 @@ describe('findPaymentByReference', () => {
     expect(sent[0].body).toMatchObject({ Date_From: '2026-12-14T00:00:00.000Z', Date_To: '2026-12-15T00:00:00.000Z' });
   });
 
-  it('a complete listing with no match and no unreferenced candidate is proven_absent', async () => {
+  it('a complete listing with nothing that matches the binding is proven_absent', async () => {
+    const { fetch } = fakeFetch({ body: envelope(paymentsListData([{ ...validPayment, Amount: 12 }], false)) });
+    const r = await client(fetch).findPaymentByReference(ref, { ...window, binding: { amount: { amountMinor: 4990, currency: 'ILS' } } });
+    expect(r).toEqual({ ok: true, value: { status: 'proven_absent' } });
+  });
+
+  it('without a binding, any payment in the window is a candidate', async () => {
     const { fetch } = fakeFetch({ body: envelope(paymentsListData([{ ...validPayment, ExternalIdentifier: 'other' }], false)) });
-    expect(await client(fetch).findPaymentByReference(ref, window)).toEqual({ ok: true, value: { status: 'proven_absent' } });
+    expect(await client(fetch).findPaymentByReference(ref, window)).toMatchObject({ ok: true, value: { status: 'unknown' } });
   });
 
   it('an unreferenced payment matching the binding makes it unknown, with the candidate', async () => {
@@ -280,15 +287,133 @@ describe('parsing and capabilities', () => {
   });
 
   it('matchPayment never proves absence from an incomplete listing', () => {
-    expect(matchPayment('r', [], false, undefined)).toMatchObject({ status: 'unknown' });
-    expect(matchPayment('r', [], true, undefined)).toEqual({ status: 'proven_absent' });
+    expect(matchPayment('r', [], { complete: false, unreadable: 0 }, undefined)).toMatchObject({ status: 'unknown' });
+    expect(matchPayment('r', [], { complete: true, unreadable: 1 }, undefined)).toMatchObject({ status: 'unknown' });
+    expect(matchPayment('r', [], { complete: true, unreadable: 0 }, undefined)).toEqual({ status: 'proven_absent' });
     const p = parseSumitPayment(validPayment) as SumitTokenPayment;
-    expect(matchPayment('r', [p], true, undefined)).toMatchObject({ status: 'unknown', candidates: [p] });
+    expect(matchPayment('r', [p], { complete: true, unreadable: 0 }, undefined)).toMatchObject({ status: 'unknown', candidates: [p] });
   });
 
   it('money calls rely on reference lookup; SUMIT documents no visibility bound', () => {
     expect(SUMIT_TOKEN_CAPABILITIES.chargeWithToken).toEqual({ idempotency: 'reference_lookup', visibilityBoundDocumented: false, movesMoney: true });
     expect(SUMIT_TOKEN_CAPABILITIES.subscribeWithToken.movesMoney).toBe(true);
     expect(SUMIT_TOKEN_CAPABILITIES.beginTokenize).toEqual({ idempotency: 'none', visibilityBoundDocumented: false, movesMoney: false });
+  });
+});
+
+// Codex review round 5: each case below failed on the first version of the client.
+describe('money safety', () => {
+  const purchaseOk = () => fakeFetch({ body: envelope(chargeData()) });
+
+  it('a BusinessError that carries a payment is unknown_outcome, not rejected', async () => {
+    const { fetch } = fakeFetch({ body: { ...businessError(), Data: chargeData(validPayment) } });
+    expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    const { fetch: f2 } = fakeFetch({ body: businessError() });
+    expect(await client(f2).chargeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'rejected' } });
+  });
+
+  it('a redirect is never followed; for a money call it is unknown_outcome', async () => {
+    const { fetch, sent } = fakeFetch({ status: 307, body: '' });
+    expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome', httpStatus: 307 } });
+    expect(sent).toHaveLength(1);
+    const init = (fetch as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0][1];
+    expect(init.redirect).toBe('manual');
+  });
+
+  it.each([
+    ['another amount', { ...validPayment, Amount: 1.01 }],
+    ['another currency', { ...validPayment, Currency: 1 }],
+    ['no amount', { ...validPayment, Amount: null }],
+    ['an amount that is not whole cents', { ...validPayment, Amount: 49.901 }],
+  ])('a valid payment of %s is unknown_outcome, never success', async (_case, payment) => {
+    const { fetch } = fakeFetch({ body: envelope(chargeData(payment)) });
+    expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('the exact amount and currency is success', async () => {
+    const { fetch } = purchaseOk();
+    expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ['ids missing', recurringChargeData(declinedPayment, undefined)],
+    ['ids null', recurringChargeData(declinedPayment, null)],
+    ['ids not a list', recurringChargeData(declinedPayment, 'none')],
+    ['an empty list, but the payment names a standing order', recurringChargeData({ ...declinedPayment, RecurringCustomerItemIDs: [500000001] }, [])],
+    ['an empty list, but the payment has an unreadable id list', recurringChargeData({ ...declinedPayment, RecurringCustomerItemIDs: ['x'] }, [])],
+  ])('a declined subscribe with %s is unknown_outcome (a standing order may exist)', async (_case, data) => {
+    const { fetch } = fakeFetch({ body: envelope(data) });
+    expect(await client(fetch).subscribeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it.each([
+    ['id 0', [0]],
+    ['id -1', [-1]],
+    ['an id past 2^53', [9007199254740993]],
+  ])('a subscribe that returns %s is unknown_outcome', async (_case, ids) => {
+    const { fetch } = fakeFetch({ body: envelope(recurringChargeData(validPayment, ids)) });
+    expect(await client(fetch).subscribeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('a subscribe whose payment names another standing order than the response is unknown_outcome', async () => {
+    const { fetch } = fakeFetch({ body: envelope(recurringChargeData({ ...validPayment, RecurringCustomerItemIDs: [7] }, [500000001])) });
+    expect(await client(fetch).subscribeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('a malformed Status never throws', async () => {
+    const { fetch } = fakeFetch({ body: { Status: { toString: 0 }, Data: null } });
+    expect(await client(fetch).chargeWithToken(purchase)).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('a prototype key as a currency is not a currency', () => {
+    expect(parseSumitPayment({ ...validPayment, Currency: 'constructor' })?.amount).toBeNull();
+  });
+
+  it('a timeout that is not a whole number of milliseconds is refused at construction', () => {
+    expect(() => new SumitTokenPayments({ companyId: 1, apiKey: 'k', timeoutMs: 1.5 })).toThrow(/timeoutMs/);
+  });
+});
+
+describe('lookups prove nothing they cannot', () => {
+  const window = { from: new Date('2026-12-14T00:00:00Z'), to: new Date('2026-12-15T00:00:00Z') };
+  const ref = 'sc:pack:op-1';
+  const binding = { amount: { amountMinor: 4990, currency: 'ILS' as const } };
+
+  it('a payment with another ExternalIdentifier that matches the binding is a candidate', async () => {
+    const { fetch } = fakeFetch({ body: envelope(paymentsListData([{ ...validPayment, ExternalIdentifier: 'something-else' }], false)) });
+    expect(await client(fetch).findPaymentByReference(ref, { ...window, binding })).toMatchObject({ ok: true, value: { status: 'unknown' } });
+  });
+
+  it('our reference on an incomplete listing is unknown, not found (a duplicate may follow)', async () => {
+    const { fetch } = fakeFetch({ body: envelope(paymentsListData([{ ...validPayment, ExternalIdentifier: ref }], true)) });
+    expect(await client(fetch).findPaymentByReference(ref, { ...window, maxPages: 1 })).toMatchObject({
+      ok: true,
+      value: { status: 'unknown', candidates: [{ paymentId: '900000001' }] },
+    });
+  });
+
+  it('our reference next to an unreadable row is unknown', async () => {
+    const { fetch } = fakeFetch({ body: envelope(paymentsListData([{ ...validPayment, ExternalIdentifier: ref }, { ID: 'x', ExternalIdentifier: ref }], false)) });
+    expect(await client(fetch).findPaymentByReference(ref, window)).toMatchObject({ ok: true, value: { status: 'unknown' } });
+  });
+
+  it('our reference on a payment of another amount is unknown', async () => {
+    const { fetch } = fakeFetch({ body: envelope(paymentsListData([{ ...validPayment, ExternalIdentifier: ref, Amount: 10 }], false)) });
+    expect(await client(fetch).findPaymentByReference(ref, { ...window, binding })).toMatchObject({ ok: true, value: { status: 'unknown' } });
+  });
+
+  it.each(['9007199254740993', '0', '-5', '12a'])('customer id %s is refused without calling SUMIT', async (id) => {
+    const { fetch, sent } = fakeFetch();
+    expect(await client(fetch).findRecurringByReference('r', { id })).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
+    expect(await client(fetch).findPaymentByReference('r', { ...window, binding: { ...binding, customerId: id } })).toMatchObject({
+      ok: false,
+      error: { kind: 'invalid_request' },
+    });
+    expect(sent).toHaveLength(0);
+  });
+
+  it('our standing order next to an unreadable item is unknown', async () => {
+    const { fetch } = fakeFetch({ body: envelope(recurringListData([recurringItem({ Description: 'sc:sub:op-1' }), { ID: 'x' }])) });
+    expect(await client(fetch).findRecurringByReference('sc:sub:op-1', { id: '1' })).toMatchObject({ ok: true, value: { status: 'unknown' } });
   });
 });

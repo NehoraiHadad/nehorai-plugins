@@ -4,20 +4,24 @@
  * SUMIT answers every call with the envelope `{ Status, UserErrorMessage, TechnicalErrorDetails,
  * Data }`, where `Status` is `Teva.Common.ResponseStatus`: Success 0, BusinessError 1,
  * TechnicalError 2 (swagger: https://api.sumit.co.il/swagger/v1/swagger.json). .NET serializes
- * an enum as its number or its name, so both are accepted.
+ * an enum as its number or its name, so both are accepted, and nothing else.
  *
  * Mutations (calls that may move money or create a standing order):
+ * - the request could not be built (our input)                        → `invalid_request`, nothing sent
  * - the connection was never made (DNS failure, connection refused)   → `not_sent`
  * - HTTP 401 / 403                                                     → `unauthorized`
- * - `Status` BusinessError                                             → `rejected`
- * - anything else that is not a well-formed Success: a timeout, a reset, any other non-2xx
- *   (5xx, 429, 400, ...), a body that is not JSON or not an envelope, TechnicalError, an
- *   unrecognized Status                                                → `unknown_outcome`
+ * - `Status` BusinessError with no `Data`                              → `rejected`
+ * - anything else that is not a well-formed Success: a timeout, a reset, a redirect, any other
+ *   non-2xx (5xx, 429, 400, ...), a body that is not JSON or not an envelope, TechnicalError, an
+ *   unrecognized Status, a BusinessError that carries `Data` (it may describe a payment or
+ *   standing order that was made)                                       → `unknown_outcome`
  *
  * A mutation that was sent and not clearly answered may have been applied. It is resolved by a
- * reference lookup, never by sending it again (rule M3). UNVERIFIED: that BusinessError means
- * SUMIT applied nothing. It is the documented "business" refusal (a decline, invalid input), and
- * is mapped to `rejected` on that basis; the sandbox checklist confirms it.
+ * reference lookup, never by sending it again (rule M3). UNVERIFIED: that a BusinessError without
+ * Data means SUMIT applied nothing. It is the documented "business" refusal (a decline, invalid
+ * input), and is mapped to `rejected` on that basis; the sandbox checklist confirms it.
+ *
+ * Redirects are not followed (`redirect: 'manual'`): following one would send the POST again.
  *
  * Reads: every failure but 401/403 and BusinessError is `unavailable`, never `not_sent` or
  * `unknown_outcome`, since a read changes nothing.
@@ -62,6 +66,14 @@ function statusOf(v: unknown): 'success' | 'business' | 'technical' | undefined 
   return undefined;
 }
 
+/** `Data` that says anything at all: not absent, null, or an empty object or array. */
+function hasData(v: unknown): boolean {
+  if (v === undefined || v === null) return false;
+  if (Array.isArray(v)) return v.length > 0;
+  if (typeof v === 'object') return Object.keys(v as object).length > 0;
+  return true;
+}
+
 type Kind<C extends CallKind> = C extends 'read' ? ReadErrorKind : MutationErrorKind;
 
 /**
@@ -75,53 +87,65 @@ export async function callSumit<C extends CallKind>(
   body: Record<string, unknown>
 ): Promise<ProviderResult<unknown, Kind<C>>> {
   const isRead = kind === 'read';
-  const lost = (message: string, httpStatus?: number) =>
-    providerError((isRead ? 'unavailable' : 'unknown_outcome') as Kind<C>, message, { httpStatus });
+  const lost = (message: string, extra: { httpStatus?: number; providerCode?: string } = {}) =>
+    providerError((isRead ? 'unavailable' : 'unknown_outcome') as Kind<C>, message, extra);
 
-  let res: Response;
+  // Everything that can fail before sending is done here, outside the network try: such a
+  // failure is ours, and nothing reached SUMIT.
+  let init: RequestInit;
   try {
-    res = await config.fetch(`${config.baseUrl}${path}`, {
+    init = {
       method: 'POST',
+      redirect: 'manual',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ Credentials: { CompanyID: config.companyId, APIKey: config.apiKey }, ...body }),
       signal: AbortSignal.timeout(config.timeoutMs),
-    });
+    };
+  } catch (e) {
+    return providerError('invalid_request' as Kind<C>, `SUMIT ${path}: the request could not be built (${e instanceof Error ? e.message : String(e)})`);
+  }
+
+  let res: Response;
+  try {
+    res = await config.fetch(`${config.baseUrl}${path}`, init);
   } catch (e) {
     const code = errorCode(e);
     const message = `SUMIT ${path}: ${e instanceof Error ? e.message : String(e)}${code ? ` (${code})` : ''}`;
     if (code && NOT_SENT_CODES.has(code)) {
       return providerError((isRead ? 'unavailable' : 'not_sent') as Kind<C>, message, { providerCode: code });
     }
-    return lost(message);
+    return lost(message, code ? { providerCode: code } : {});
   }
 
   if (res.status === 401 || res.status === 403) {
     return providerError('unauthorized' as Kind<C>, `SUMIT ${path}: HTTP ${res.status}`, { httpStatus: res.status });
   }
-  if (res.status < 200 || res.status > 299) return lost(`SUMIT ${path}: HTTP ${res.status}`, res.status);
+  if (res.status < 200 || res.status > 299) return lost(`SUMIT ${path}: HTTP ${res.status}`, { httpStatus: res.status });
 
   let envelope: unknown;
   try {
     envelope = JSON.parse(await res.text());
   } catch (e) {
-    return lost(`SUMIT ${path}: the response is not JSON (${e instanceof Error ? e.message : String(e)})`, res.status);
+    return lost(`SUMIT ${path}: the response is not JSON (${e instanceof Error ? e.message : String(e)})`, { httpStatus: res.status });
   }
-  if (!envelope || typeof envelope !== 'object') return lost(`SUMIT ${path}: the response is not an envelope`, res.status);
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+    return lost(`SUMIT ${path}: the response is not an envelope`, { httpStatus: res.status });
+  }
   const env = envelope as Record<string, unknown>;
   const status = statusOf(env.Status);
   const detail = str(env.UserErrorMessage) ?? str(env.TechnicalErrorDetails);
-  const providerCode = env.Status === undefined ? undefined : String(env.Status);
+  const providerCode = typeof env.Status === 'number' || typeof env.Status === 'string' ? String(env.Status) : undefined;
+  const extra = { httpStatus: res.status, ...(providerCode !== undefined ? { providerCode } : {}) };
 
   if (status === 'success') return providerOk(env.Data);
-  if (status === 'business') {
-    return providerError('rejected' as Kind<C>, `SUMIT ${path}: ${detail ?? 'BusinessError'}`, {
-      providerCode,
-      httpStatus: res.status,
-    });
+  if (status === 'business' && (isRead || !hasData(env.Data))) {
+    return providerError('rejected' as Kind<C>, `SUMIT ${path}: ${detail ?? 'BusinessError'}`, extra);
   }
-  const why = status === 'technical' ? `TechnicalError${detail ? `: ${detail}` : ''}` : `unrecognized Status ${providerCode}`;
-  return providerError((isRead ? 'unavailable' : 'unknown_outcome') as Kind<C>, `SUMIT ${path}: ${why}`, {
-    providerCode,
-    httpStatus: res.status,
-  });
+  const why =
+    status === 'business'
+      ? `BusinessError that carries Data${detail ? ` (${detail})` : ''}; it may describe work that was done`
+      : status === 'technical'
+        ? `TechnicalError${detail ? `: ${detail}` : ''}`
+        : `unrecognized Status ${providerCode ?? typeof env.Status}`;
+  return lost(`SUMIT ${path}: ${why}`, extra);
 }

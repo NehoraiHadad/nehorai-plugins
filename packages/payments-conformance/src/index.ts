@@ -93,8 +93,20 @@ export interface ConformanceTarget {
   reads: Record<string, Call<unknown>>;
   recurringStatus?: { map: (v: unknown) => RecurringStatus; documented: ReadonlyArray<readonly [unknown, RecurringStatus]> };
   paymentStatus?: { map: (v: unknown) => ProviderPaymentStatus; documented: ReadonlyArray<readonly [unknown, ProviderPaymentStatus]> };
-  /** Lookups, each with reply sequences that make the listing incomplete. */
-  lookups?: Record<string, { call: Call<Lookup<unknown>>; incomplete: ReadonlyArray<{ name: string; replies: readonly FakeReply[] }> }>;
+  /**
+   * Lookups, each with reply sequences and the exact result each must give: its status, how
+   * many candidates (for `unknown`), and how many requests it makes. Include sequences where the
+   * listing is incomplete or unreadable: those must never be `proven_absent`.
+   */
+  lookups?: Record<string, { call: Call<Lookup<unknown>>; scenarios: ReadonlyArray<LookupScenario> }>;
+}
+
+export interface LookupScenario {
+  name: string;
+  replies: readonly FakeReply[];
+  expect: { status: 'found' | 'proven_absent' | 'unknown'; candidates?: number; calls: number };
+  /** True when the replies leave the listing incomplete or unreadable. */
+  incomplete?: boolean;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -108,7 +120,11 @@ export interface TestApi {
 const RECURRING: readonly RecurringStatus[] = ['active', 'pending_first_payment', 'in_dunning', 'blocked', 'canceled', 'ended', 'unknown'];
 const PAYMENT: readonly ProviderPaymentStatus[] = ['succeeded', 'failed', 'unknown'];
 /** Values no provider documents. A total map sends each to `unknown`. */
-const UNDOCUMENTED: readonly unknown[] = [undefined, null, -1, 99, 2.5, '', 'Foo', ' 0', '00', {}, [], true, false, Number.NaN];
+const UNDOCUMENTED: readonly unknown[] = [
+  undefined, null, -1, 0, 1, 99, 2.5, Number.NaN,
+  '', 'Foo', '0', '1', ' 0', '00', 'true', 'false', 'constructor', '__proto__', 'toString',
+  {}, [], true, false,
+];
 
 function checkError(expect: TestApi['expect'], r: ProviderResult<unknown>, kind: ProviderErrorKind, where: string) {
   expect(r.ok, `${where}: must fail`).toBe(false);
@@ -156,7 +172,10 @@ export function runConformance(target: ConformanceTarget, { describe, it, expect
           for (const [v, want] of rs.documented) expect(rs.map(v), `recurring ${String(v)}`).toBe(want);
         });
         it('maps every undocumented value to unknown', () => {
-          for (const v of UNDOCUMENTED) expect(rs.map(v), `recurring ${JSON.stringify(v)}`).toBe('unknown');
+          const documented = new Set(rs.documented.map(([x]) => x));
+          for (const v of UNDOCUMENTED.filter((x) => !documented.has(x))) {
+            expect(rs.map(v), `recurring ${JSON.stringify(v)}`).toBe('unknown');
+          }
         });
         it('returns only core statuses', () => {
           for (const v of [...rs.documented.map(([x]) => x), ...UNDOCUMENTED]) expect(RECURRING.includes(rs.map(v))).toBe(true);
@@ -180,11 +199,21 @@ export function runConformance(target: ConformanceTarget, { describe, it, expect
 
     for (const [name, lookup] of Object.entries(target.lookups ?? {})) {
       describe(`lookup ${name}`, () => {
-        for (const scenario of lookup.incomplete) {
-          it(`${scenario.name}: never proven_absent`, async () => {
-            const { fetch } = faultFetch(scenario.replies);
+        it('has a scenario where the listing is incomplete', () => {
+          expect(lookup.scenarios.some((s) => s.incomplete), `${name}: no incomplete scenario`).toBe(true);
+        });
+        for (const scenario of lookup.scenarios) {
+          it(`${scenario.name} → ${scenario.expect.status} in ${scenario.expect.calls} request(s)`, async () => {
+            const { fetch, calls } = faultFetch(scenario.replies);
             const r = await lookup.call(fetch);
-            expect(r.ok && r.value.status === 'proven_absent', 'absence is proven only by a complete listing').toBe(false);
+            expect(r.ok, `${name} / ${scenario.name}: must answer`).toBe(true);
+            if (!r.ok) return;
+            if (scenario.incomplete) expect(r.value.status, 'absence is proven only by a complete listing').not.toBe('proven_absent');
+            expect(r.value.status, `${name} / ${scenario.name}`).toBe(scenario.expect.status);
+            if (r.value.status === 'unknown' && scenario.expect.candidates !== undefined) {
+              expect(r.value.candidates.length, `${name} / ${scenario.name}: candidates`).toBe(scenario.expect.candidates);
+            }
+            expect(calls(), `${name} / ${scenario.name}: requests`).toBe(scenario.expect.calls);
           });
         }
       });

@@ -5,8 +5,14 @@ import type { OperationCapabilities, ProviderPaymentStatus, RecurringStatus } fr
 
 export type SumitTokenCurrency = 'ILS' | 'USD' | 'EUR';
 
+/** 100 000 000.00: SUMIT's amounts are decimals in major units, exact in a double up to here. */
+export const SUMIT_MAX_AMOUNT_MINOR = 10_000_000_000;
+
 export interface SumitMoney {
-  /** In the currency's minor unit (agorot, cents). A positive safe integer. */
+  /**
+   * In the currency's minor unit (agorot, cents): a positive integer up to
+   * {@link SUMIT_MAX_AMOUNT_MINOR}. It is the final amount the card is charged, VAT included.
+   */
   amountMinor: number;
   currency: SumitTokenCurrency;
 }
@@ -17,8 +23,8 @@ export interface SumitTokenPaymentsConfig {
   /** Defaults to https://api.sumit.co.il */
   baseUrl?: string;
   /**
-   * Per-call timeout. A mutation that times out is `unknown_outcome`, so prefer a long one.
-   * Defaults to 60 000 ms.
+   * Per-call timeout, a whole number of milliseconds. A mutation that times out is
+   * `unknown_outcome`, so prefer a long one. Defaults to 60 000.
    */
   timeoutMs?: number;
   /** Defaults to the global fetch. */
@@ -47,7 +53,7 @@ export interface SumitCardToken {
   cvv?: string;
 }
 
-/** The line being sold. `id` is a SUMIT income item id; without it SUMIT uses `name`. */
+/** The line being sold. `id` is a SUMIT income item id (a positive integer); without it SUMIT uses `name`. */
 export interface SumitTokenItem {
   name: string;
   id?: number;
@@ -80,10 +86,9 @@ export interface ChargeWithTokenParams {
   reference: string;
   customer: SumitTokenCustomer;
   card: SumitCardToken;
+  /** The final amount charged. Sent with `VATIncluded: true`, and checked against the response. */
   amount: SumitMoney;
   item: SumitTokenItem;
-  /** Whether `amount` includes VAT. SUMIT's own default is false (VAT added on top). */
-  vatIncluded: boolean;
   /** The document's description. */
   description?: string;
 }
@@ -96,10 +101,9 @@ export interface SubscribeWithTokenParams {
   reference: string;
   customer: SumitTokenCustomer;
   card: SumitCardToken;
-  /** The price of each monthly charge, the first one included. */
+  /** The final amount of each monthly charge, the first one included (`VATIncluded: true`). */
   amount: SumitMoney;
   item: SumitTokenItem;
-  vatIncluded: boolean;
 }
 
 /** swagger `Typed.Payment`, normalized. Ids are strings (SUMIT ids are int64). */
@@ -115,6 +119,11 @@ export interface SumitTokenPayment {
   documentId: string | null;
   /** As SUMIT sent it. */
   date: string | null;
+  /**
+   * `Payment.RecurringCustomerItemIDs`: the standing orders this payment belongs to. null when
+   * absent; 'unreadable' when present but not a list of positive integer ids.
+   */
+  recurringItemIds: string[] | 'unreadable' | null;
   /** SUMIT's free-text `Status` / `StatusDescription`, for logs only. */
   providerStatus: string | null;
   providerStatusDescription: string | null;
@@ -129,7 +138,7 @@ export interface SubscribeWithTokenValue {
 }
 
 /** swagger `RecurringCustomerItem`, normalized. */
-export interface SumitRecurringItem {
+export interface SumitTokenRecurringItem {
   recurringItemId: string;
   status: RecurringStatus;
   /** SUMIT's status as sent, for logs. */
@@ -143,6 +152,7 @@ export interface SumitRecurringItem {
   dateNextBilling: string | null;
 }
 
+/** A SUMIT customer: its id (a positive integer, as a string) or our ExternalIdentifier. */
 export type SumitCustomerRef = { id: string } | { externalIdentifier: string };
 
 export interface FindPaymentByReferenceParams {
@@ -150,8 +160,9 @@ export interface FindPaymentByReferenceParams {
   from: Date;
   to: Date;
   /**
-   * What an unreferenced payment must match to count as a possible match. Without it every
-   * unreferenced payment in the window is a candidate, so absence is never proven.
+   * What a payment without our reference must match to count as a possible match: the final
+   * amount charged, and the SUMIT customer when known. Without it every payment in the window is
+   * a candidate, so absence is never proven.
    */
   binding?: { amount: SumitMoney; customerId?: string };
   /** At most this many pages of 1000 (default 20). Beyond it the listing is incomplete. */
