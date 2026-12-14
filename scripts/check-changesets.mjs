@@ -1,37 +1,30 @@
 #!/usr/bin/env node
 // CI: every package whose shipped files changed since the base branch has an added changeset.
 //   node scripts/check-changesets.mjs <base-ref>        e.g. origin/main
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { checkChangesetCoverage, parseChangeset } from './lib/changeset-coverage.mjs';
+import { git as gitRaw, packagesAt } from './lib/git-tree.mjs';
+import { checkChangesetCoverage, parseChangeset, parseNameStatusZ } from './lib/changeset-coverage.mjs';
 
 const base = process.argv[2];
 if (!base) {
   console.error('usage: node scripts/check-changesets.mjs <base-ref>');
   process.exit(2);
 }
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8' });
+const git = (...args) => gitRaw(args);
 const mergeBase = git('merge-base', base, 'HEAD').trim();
 
-const changes = git('diff', '--name-status', '--no-renames', mergeBase, 'HEAD')
-  .split('\n')
-  .filter(Boolean)
-  .map((l) => {
-    const [status, file] = l.split('\t');
-    return { status, file };
-  });
+const changes = parseNameStatusZ(git('diff', '--name-status', '--no-renames', '-z', mergeBase, 'HEAD'));
 
-const packageDirs = {};
-for (const d of fs.readdirSync('packages')) {
-  const f = path.join('packages', d, 'package.json');
-  if (fs.existsSync(f)) packageDirs[`packages/${d}`] = JSON.parse(fs.readFileSync(f, 'utf8')).name;
-}
+const packageDirs = Object.fromEntries(packagesAt('HEAD').map((p) => [p.dir, p.name]));
 
 const addedChangesets = {};
+const parseErrors = [];
 for (const { status, file } of changes) {
   if (status === 'A' && /^\.changeset\/[^/]+\.md$/.test(file) && file !== '.changeset/README.md') {
-    addedChangesets[file] = parseChangeset(fs.readFileSync(file, 'utf8'));
+    try {
+      addedChangesets[file] = parseChangeset(git('show', `HEAD:${file}`));
+    } catch (e) {
+      parseErrors.push(`${file}: ${e.message.split('\n')[0]} Quote scoped names: "@nehorai/payments": patch`);
+    }
   }
 }
 
@@ -40,18 +33,18 @@ for (const { status, file } of changes) {
   const m = /^(packages\/[^/]+)\/package\.json$/.exec(file);
   if (!m || status !== 'M') continue;
   const before = JSON.parse(git('show', `${mergeBase}:${file}`));
-  const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const after = JSON.parse(git('show', `HEAD:${file}`));
   delete before.version;
   delete after.version;
   if (JSON.stringify(before) === JSON.stringify(after)) versionOnly.add(packageDirs[m[1]]);
 }
 
-const errors = checkChangesetCoverage({
+const errors = [...parseErrors, ...checkChangesetCoverage({
   changedFiles: changes.map((c) => c.file),
   packageDirs,
   addedChangesets,
   versionOnly,
-});
+})];
 if (errors.length) {
   console.error('Changeset check failed:\n- ' + errors.join('\n- '));
   process.exit(1);

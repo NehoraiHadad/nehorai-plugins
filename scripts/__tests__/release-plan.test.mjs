@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planRelease } from '../lib/release-plan.mjs';
+import { checkPacked, planRelease } from '../lib/release-plan.mjs';
 
 const pkg = (name, version, extra = {}) => ({ name, version, dir: `packages/${name}`, ...extra });
 const HEAD = 'a'.repeat(40);
@@ -54,10 +54,16 @@ test('pending changesets are refused', () => {
   assert.match(errorsOf(f), /Unreleased changesets/);
 });
 
-test('a version whose tag exists only locally (not on origin) is refused', () => {
+test('an untagged version is not an error: the tag is pushed only after everything passed', () => {
   const f = base();
   f.remoteTags = {};
-  assert.match(errorsOf(f), /@nehorai\/payments-sumit@0\.10\.0 is not published and origin has no such tag/);
+  const { errors, tagsToPush } = planRelease(f);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(tagsToPush, ['@nehorai/payments-sumit@0.10.0']);
+});
+
+test('a version already tagged on origin at HEAD needs no tag push', () => {
+  assert.deepEqual(planRelease(base()).tagsToPush, []);
 });
 
 test('a tag on origin that points at another commit is refused', () => {
@@ -102,4 +108,28 @@ test('releasing the core and the adapter together passes', () => {
   f.packages[1].version = '0.10.0';
   f.remoteTags = { '@nehorai/payments@0.4.0': HEAD, '@nehorai/payments-sumit@0.10.0': HEAD };
   assert.deepEqual(planRelease(f).errors, []);
+});
+
+test('checkPacked accepts exactly the planned name@version tarballs', () => {
+  const plan = [pkg('@nehorai/payments', '0.3.1'), pkg('@nehorai/payments-sumit', '0.10.0')];
+  const packed = [
+    { name: '@nehorai/payments', version: '0.3.1', filename: 'nehorai-payments-0.3.1.tgz' },
+    { name: '@nehorai/payments-sumit', version: '0.10.0', filename: 'nehorai-payments-sumit-0.10.0.tgz' },
+  ];
+  assert.deepEqual(checkPacked(plan, packed), []);
+});
+
+test('checkPacked refuses a tarball whose version differs from the plan', () => {
+  const errors = checkPacked([pkg('@nehorai/payments', '0.3.1')], [{ name: '@nehorai/payments', version: '0.3.0', filename: 'x.tgz' }]);
+  assert.match(errors.join('\n'), /@nehorai\/payments@0\.3\.1 was planned, but the tarball is @nehorai\/payments@0\.3\.0/);
+});
+
+test('checkPacked refuses a missing or an extra tarball', () => {
+  const plan = [pkg('@nehorai/payments', '0.3.1')];
+  assert.equal(checkPacked(plan, []).length, 1);
+  const extra = [
+    { name: '@nehorai/payments', version: '0.3.1', filename: 'a.tgz' },
+    { name: '@nehorai/payments-il', version: '0.2.0', filename: 'b.tgz' },
+  ];
+  assert.match(checkPacked(plan, extra).join('\n'), /payments-il@0\.2\.0 was packed but not planned/);
 });

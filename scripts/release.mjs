@@ -5,16 +5,20 @@
 //   pnpm release         verify, then build, test and pack in a fresh worktree of HEAD into ./release,
 //                        and print the owner's `npm stage publish` commands
 //
-// The tarballs are built from a fresh `git worktree` of the verified commit, never from this
-// checkout: nothing untracked, ignored, locally modified or CRLF-converted can enter them, and
-// switching branches while it runs changes nothing. See RELEASING.md.
-import { execFileSync, spawnSync } from 'node:child_process';
+// Every fact is read from the verified commit (manifests and changesets through `git show`), and
+// the tarballs are built from a fresh `git worktree` of it, never from this checkout: nothing
+// untracked, ignored, locally modified or CRLF-converted can enter them, and editing or switching
+// branches while it runs changes nothing. Each tarball's name@version is checked against the plan.
+// It creates no tag: it prints the tag push for the owner to run after everything passed.
+// See RELEASING.md.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
-import { planRelease, tagFor } from './lib/release-plan.mjs';
+import { git as gitRaw, listAt, packagesAt } from './lib/git-tree.mjs';
+import { checkPacked, planRelease, tagFor } from './lib/release-plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NPM = 'npx -y npm@11.21.3';
@@ -29,15 +33,7 @@ if (!pnpmEntry || !/pnpm/i.test(path.basename(pnpmEntry))) {
 }
 const pnpm = (args, opts = {}) =>
   spawnSync(process.execPath, [pnpmEntry, ...args], { cwd: root, encoding: 'utf8', ...opts });
-const git = (args, cwd = root) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
-
-function readPackages(dir) {
-  const pk = path.join(dir, 'packages');
-  return fs
-    .readdirSync(pk)
-    .filter((d) => fs.existsSync(path.join(pk, d, 'package.json')))
-    .map((d) => ({ ...JSON.parse(fs.readFileSync(path.join(pk, d, 'package.json'), 'utf8')), dir: path.join('packages', d) }));
-}
+const git = (args, cwd = root) => gitRaw(args, cwd).trim();
 
 /** Registry facts through `pnpm view`. A 404 means "never published"; any other failure aborts. */
 function registryEntry(name) {
@@ -73,12 +69,12 @@ function remoteTags() {
 }
 
 git(['fetch', 'origin', 'main']);
-const packages = readPackages(root);
+const head = git(['rev-parse', 'HEAD']);
+const packages = packagesAt(head, root);
 const registry = {};
 for (const p of packages.filter((p) => !p.private)) registry[p.name] = registryEntry(p.name);
 
-const head = git(['rev-parse', 'HEAD']);
-const { errors, toPublish } = planRelease({
+const { errors, toPublish, tagsToPush } = planRelease({
   packages,
   registry,
   remoteTags: remoteTags(),
@@ -86,7 +82,7 @@ const { errors, toPublish } = planRelease({
   branch: git(['rev-parse', '--abbrev-ref', 'HEAD']),
   head,
   originMain: git(['rev-parse', 'origin/main']),
-  pendingChangesets: fs.readdirSync(path.join(root, '.changeset')).filter((f) => f.endsWith('.md') && f !== 'README.md'),
+  pendingChangesets: listAt(head, '.changeset', root).filter((f) => f.endsWith('.md') && f !== 'README.md'),
 });
 
 if (errors.length) {
@@ -102,7 +98,7 @@ if (checkOnly) process.exit(0);
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nehorai-release-'));
 const outDir = path.join(root, 'release');
-let ok = false;
+let packed = null;
 try {
   git(['worktree', 'add', '--detach', work, head]);
   for (const args of [['install', '--frozen-lockfile'], ['-r', 'build'], ['-r', 'typecheck'], ['-r', 'test'], ['test:scripts']]) {
@@ -114,25 +110,31 @@ try {
   }
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir);
+  const results = [];
   for (const p of toPublish) {
     // pnpm pack rewrites workspace: ranges into real versions; npm would publish them verbatim.
-    const r = pnpm(['--filter', p.name, 'pack', '--pack-destination', outDir], { cwd: work, stdio: 'inherit' });
+    const r = pnpm(['--filter', p.name, 'pack', '--pack-destination', outDir, '--json'], { cwd: work });
+    process.stderr.write(r.stderr ?? '');
     if (r.status !== 0) throw new Error(`pnpm pack ${p.name} failed.`);
+    const out = JSON.parse(r.stdout);
+    for (const t of Array.isArray(out) ? out : [out]) results.push({ name: t.name, version: t.version, filename: t.filename });
   }
-  ok = true;
+  const mismatches = checkPacked(toPublish, results);
+  if (mismatches.length) throw new Error('The tarballs are not the planned versions:\n- ' + mismatches.join('\n- '));
+  packed = results;
 } catch (e) {
   console.error(e.message);
 } finally {
   spawnSync('git', ['worktree', 'remove', '--force', work], { cwd: root });
   fs.rmSync(work, { recursive: true, force: true });
 }
-if (!ok) process.exit(1);
+if (!packed) process.exit(1);
 
-const tarballs = fs.readdirSync(outDir).filter((f) => f.endsWith('.tgz')).sort();
-if (tarballs.length !== toPublish.length) {
-  console.error(`Expected ${toPublish.length} tarballs, found ${tarballs.length}; refusing.`);
-  process.exit(1);
+console.log('\nEverything passed. Owner, in this order:\n');
+if (tagsToPush.length) {
+  console.log('# 1. Tag the released commit on origin (no local tag needed):');
+  console.log(`git push origin ${tagsToPush.map((t) => `${head}:refs/tags/${t}`).join(' ')}\n`);
 }
-console.log('\nOwner: stage each tarball, then approve each stage id with your 2FA:\n');
-for (const t of tarballs) console.log(`${NPM} stage publish ./release/${t} --access public`);
-console.log(`\n${NPM} stage approve <stage-id>   # once per stage id printed above`);
+console.log(`# ${tagsToPush.length ? 2 : 1}. Stage each tarball, then approve each stage id with your 2FA:`);
+for (const t of packed) console.log(`${NPM} stage publish ./release/${path.basename(t.filename)} --access public`);
+console.log(`${NPM} stage approve <stage-id>   # once per stage id printed above`);

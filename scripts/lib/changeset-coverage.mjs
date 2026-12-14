@@ -1,23 +1,37 @@
 // Every PR that changes what a package ships must say how that package is released.
 // `changeset status` only checks that *some* changeset exists (an unrelated or empty one passes),
 // and it fails the version PR itself. This checks coverage per package instead.
+import parseChangesetFile from '@changesets/parse';
 
 /** Paths inside a package that are not shipped and need no release. */
 const NOT_SHIPPED = [/(^|\/)__tests__\//, /\.test\.[cm]?[jt]sx?$/, /(^|\/)vitest\.config\.[cm]?[jt]s$/, /(^|\/)CHANGELOG\.md$/];
 
 /**
- * Parse the package names a changeset file releases.
+ * The package names a changeset file releases, parsed by the same parser `changeset version`
+ * uses, so a file that passes here cannot fail the release PR (an unquoted "@scope/name: patch"
+ * is invalid YAML; an unknown bump type is rejected).
  * @param {string} text the .changeset/*.md contents
  * @returns {string[]}
+ * @throws when changesets cannot parse the file
  */
 export function parseChangeset(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (!m) return [];
-  return m[1]
-    .split(/\r?\n/)
-    .map((l) => /^\s*["']?(@?[^"':\s]+)["']?\s*:\s*(major|minor|patch)\s*$/.exec(l))
-    .filter(Boolean)
-    .map((r) => r[1]);
+  return parseChangesetFile(text).releases.map((r) => r.name);
+}
+
+/**
+ * Parse `git diff --name-status -z`. With -z git prints paths verbatim; without it, a path with
+ * non-ASCII characters is quoted and escaped ("packages/x/\\327\\251.ts") and would match no package.
+ * @param {string} out
+ * @returns {{ status: string, file: string }[]}
+ */
+export function parseNameStatusZ(out) {
+  const parts = out.split('\0');
+  const changes = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (parts[i] === '') break;
+    changes.push({ status: parts[i], file: parts[i + 1] });
+  }
+  return changes;
 }
 
 /**

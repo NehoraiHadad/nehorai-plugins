@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkChangesetCoverage, parseChangeset } from '../lib/changeset-coverage.mjs';
+import { checkChangesetCoverage, parseChangeset, parseNameStatusZ } from '../lib/changeset-coverage.mjs';
 
 const packageDirs = {
   'packages/payments': '@nehorai/payments',
@@ -10,10 +10,25 @@ const packageDirs = {
 const check = (changedFiles, addedChangesets = {}, versionOnly = new Set()) =>
   checkChangesetCoverage({ changedFiles, packageDirs, addedChangesets, versionOnly });
 
-test('parseChangeset reads quoted and unquoted names', () => {
+test('parseChangeset reads single- and double-quoted names', () => {
   const text = '---\n"@nehorai/payments-sumit": minor\n\'@nehorai/payments\': patch\n---\n\nText.\n';
   assert.deepEqual(parseChangeset(text), ['@nehorai/payments-sumit', '@nehorai/payments']);
   assert.deepEqual(parseChangeset('---\n---\n\nEmpty.\n'), []);
+});
+
+test('parseChangeset rejects what changesets itself cannot parse', () => {
+  // "@" cannot start a plain YAML scalar: `changeset version` would fail on this file.
+  assert.throws(() => parseChangeset('---\n@nehorai/payments: patch\n---\n\nText.\n'), /invalid YAML/);
+  assert.throws(() => parseChangeset('---\n"@nehorai/payments": huge\n---\n\nText.\n'));
+});
+
+test('parseNameStatusZ keeps non-ASCII and space paths verbatim', () => {
+  const out = 'M\0packages/payments/src/ש ם.ts\0A\0.changeset/a.md\0D\0packages/payments/x.ts\0';
+  assert.deepEqual(parseNameStatusZ(out), [
+    { status: 'M', file: 'packages/payments/src/ש ם.ts' },
+    { status: 'A', file: '.changeset/a.md' },
+    { status: 'D', file: 'packages/payments/x.ts' },
+  ]);
 });
 
 test('a changed package with a changeset for it passes', () => {

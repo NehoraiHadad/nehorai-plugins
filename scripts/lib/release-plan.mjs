@@ -25,10 +25,12 @@ export const tagFor = (pkg) => `${pkg.name}@${pkg.version}`;
 /**
  * What may be published from this checkout, and every reason to refuse.
  * A release is cut only from a clean `main` equal to `origin/main`, after `changeset version`
- * was merged, with every new version tagged on origin at that commit.
+ * was merged. A version tag that origin already has must point at that commit; a missing one is
+ * returned in `tagsToPush`, and the owner pushes it only after every check, build and test passed,
+ * so a refused release leaves no tag behind.
  *
  * @param {ReleaseFacts} facts
- * @returns {{ errors: string[], toPublish: WorkspacePackage[] }}
+ * @returns {{ errors: string[], toPublish: WorkspacePackage[], tagsToPush: string[] }}
  */
 export function planRelease(facts) {
   const errors = [];
@@ -52,22 +54,43 @@ export function planRelease(facts) {
   const isPublished = (p) => (facts.registry[p.name]?.versions ?? []).includes(p.version);
   const toPublish = facts.packages.filter((p) => !p.private && !isPublished(p));
 
+  const tagsToPush = [];
   for (const pkg of toPublish) {
     const sha = facts.remoteTags[tagFor(pkg)];
     if (sha === undefined) {
-      errors.push(
-        `${tagFor(pkg)} is not published and origin has no such tag. ` +
-          'Run `pnpm changeset git-tag` and `git push origin --tags`.'
-      );
+      tagsToPush.push(tagFor(pkg));
     } else if (sha !== facts.head) {
       errors.push(`Tag ${tagFor(pkg)} on origin points at ${sha.slice(0, 7)}, not at HEAD ${facts.head.slice(0, 7)}.`);
     }
   }
 
   errors.push(...checkMatchedSet(facts.packages, toPublish, facts.registry));
-  return { errors, toPublish };
+  return { errors, toPublish, tagsToPush };
 }
 
+/**
+ * The tarballs must be exactly the planned versions: nothing missing, nothing extra, no version
+ * that differs from the one checked against the registry and the tags.
+ *
+ * @param {WorkspacePackage[]} toPublish
+ * @param {{ name: string, version: string, filename: string }[]} packed  from `pnpm pack --json`
+ * @returns {string[]}
+ */
+export function checkPacked(toPublish, packed) {
+  const errors = [];
+  for (const p of toPublish) {
+    const same = packed.filter((t) => t.name === p.name);
+    if (same.length === 0) errors.push(`${tagFor(p)} was planned but no tarball of it was packed.`);
+    for (const t of same) {
+      if (t.version !== p.version) errors.push(`${tagFor(p)} was planned, but the tarball is ${tagFor(t)} (${t.filename}).`);
+    }
+    if (same.length > 1) errors.push(`${p.name} was packed ${same.length} times.`);
+  }
+  for (const t of packed) {
+    if (!toPublish.some((p) => p.name === t.name)) errors.push(`${tagFor(t)} was packed but not planned (${t.filename}).`);
+  }
+  return errors;
+}
 /**
  * An app must resolve one core. When a core version is released, every adapter that takes it
  * as a peer must either be released with it, or already have a published version whose peer
