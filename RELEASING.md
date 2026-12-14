@@ -52,8 +52,9 @@ pnpm release        # verifies, then installs, builds, tests and packs in a fres
 `pnpm release` creates no tag and publishes nothing. Only when every check, build and test passed
 and each tarball in `./release` is the planned `name@version`, it prints, in order:
 
-1. one `git push origin <sha>:refs/tags/<name>@<version> ...` command that tags the released
-   commit on origin (omitted when origin already has the tags at that commit);
+1. one `git push --atomic origin <sha>:refs/tags/<name>@<version> ...` command that tags the
+   released commit on origin, all tags or none (omitted when origin already has them at that
+   commit). If it fails, stop: stage nothing;
 2. one `stage publish` command per tarball. Run each one, then approve every stage id it returns:
 
 ```sh
@@ -97,7 +98,7 @@ An app that uses an adapter must list `@nehorai/payments` in its own `dependenci
 | A branch other than `main`, or HEAD ≠ `origin/main` | `payments-paypal@0.2.2` was once published from an unmerged branch |
 | Pending `.changeset/*.md` files | versions must be applied and merged first |
 | A `<name>@<version>` tag on origin that points at another commit | every published version maps to the one commit it was built from |
-| A tarball whose `name@version` is not the planned one, or a missing or extra tarball | what is staged is exactly what was checked |
+| A file in `./release` whose own `package.json` is not a planned `name@version`, or a missing, extra or duplicated tarball | what is staged is exactly what was checked |
 | A core version outside a non-released adapter's published peer range | apps would get an adapter that rejects the core, or a second core |
 | `pnpm view` failing with anything but a definite 404 | it never guesses what is published |
 | Install, build, typecheck or tests failing in the fresh worktree, or the build changing files | the tarball must be what CI tested |

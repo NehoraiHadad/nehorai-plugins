@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { git as gitRaw, listAt, packagesAt } from './lib/git-tree.mjs';
 import { checkPacked, planRelease, tagFor } from './lib/release-plan.mjs';
+import { readTarEntry } from './lib/tarball.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NPM = 'npx -y npm@11.21.3';
@@ -110,15 +111,23 @@ try {
   }
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir);
-  const results = [];
   for (const p of toPublish) {
     // pnpm pack rewrites workspace: ranges into real versions; npm would publish them verbatim.
-    const r = pnpm(['--filter', p.name, 'pack', '--pack-destination', outDir, '--json'], { cwd: work });
-    process.stderr.write(r.stderr ?? '');
+    const r = pnpm(['--filter', p.name, 'pack', '--pack-destination', outDir], { cwd: work, stdio: 'inherit' });
     if (r.status !== 0) throw new Error(`pnpm pack ${p.name} failed.`);
-    const out = JSON.parse(r.stdout);
-    for (const t of Array.isArray(out) ? out : [out]) results.push({ name: t.name, version: t.version, filename: t.filename });
   }
+  // Check what is on disk, not what the packer reported: every file in ./release, by the
+  // package.json inside it.
+  const results = fs
+    .readdirSync(outDir)
+    .sort()
+    .map((file) => {
+      if (!file.endsWith('.tgz')) throw new Error(`Unexpected file in ./release: ${file}`);
+      const text = readTarEntry(fs.readFileSync(path.join(outDir, file)), 'package/package.json');
+      if (text === undefined) throw new Error(`${file} has no package/package.json`);
+      const { name, version } = JSON.parse(text);
+      return { file, name, version };
+    });
   const mismatches = checkPacked(toPublish, results);
   if (mismatches.length) throw new Error('The tarballs are not the planned versions:\n- ' + mismatches.join('\n- '));
   packed = results;
@@ -132,9 +141,10 @@ if (!packed) process.exit(1);
 
 console.log('\nEverything passed. Owner, in this order:\n');
 if (tagsToPush.length) {
-  console.log('# 1. Tag the released commit on origin (no local tag needed):');
-  console.log(`git push origin ${tagsToPush.map((t) => `${head}:refs/tags/${t}`).join(' ')}\n`);
+  console.log('# 1. Tag the released commit on origin (no local tag needed). --atomic: all tags or none.');
+  console.log('#    If this push fails, stop: do not stage anything.');
+  console.log(`git push --atomic origin ${tagsToPush.map((t) => `${head}:refs/tags/${t}`).join(' ')}\n`);
 }
 console.log(`# ${tagsToPush.length ? 2 : 1}. Stage each tarball, then approve each stage id with your 2FA:`);
-for (const t of packed) console.log(`${NPM} stage publish ./release/${path.basename(t.filename)} --access public`);
+for (const t of packed) console.log(`${NPM} stage publish ./release/${t.file} --access public`);
 console.log(`${NPM} stage approve <stage-id>   # once per stage id printed above`);

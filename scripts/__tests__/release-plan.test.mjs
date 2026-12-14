@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkPacked, planRelease } from '../lib/release-plan.mjs';
+import { readTarEntry } from '../lib/tarball.mjs';
+import zlib from 'node:zlib';
 
 const pkg = (name, version, extra = {}) => ({ name, version, dir: `packages/${name}`, ...extra });
 const HEAD = 'a'.repeat(40);
@@ -110,26 +112,61 @@ test('releasing the core and the adapter together passes', () => {
   assert.deepEqual(planRelease(f).errors, []);
 });
 
+// checkPacked takes what each tarball file in ./release says about itself (its own
+// package/package.json), not what the packer reported.
+const tgz = (file, name, version) => ({ file, name, version });
+
 test('checkPacked accepts exactly the planned name@version tarballs', () => {
   const plan = [pkg('@nehorai/payments', '0.3.1'), pkg('@nehorai/payments-sumit', '0.10.0')];
-  const packed = [
-    { name: '@nehorai/payments', version: '0.3.1', filename: 'nehorai-payments-0.3.1.tgz' },
-    { name: '@nehorai/payments-sumit', version: '0.10.0', filename: 'nehorai-payments-sumit-0.10.0.tgz' },
-  ];
-  assert.deepEqual(checkPacked(plan, packed), []);
+  const files = [tgz('nehorai-payments-0.3.1.tgz', '@nehorai/payments', '0.3.1'), tgz('nehorai-payments-sumit-0.10.0.tgz', '@nehorai/payments-sumit', '0.10.0')];
+  assert.deepEqual(checkPacked(plan, files), []);
 });
 
 test('checkPacked refuses a tarball whose version differs from the plan', () => {
-  const errors = checkPacked([pkg('@nehorai/payments', '0.3.1')], [{ name: '@nehorai/payments', version: '0.3.0', filename: 'x.tgz' }]);
+  const errors = checkPacked([pkg('@nehorai/payments', '0.3.1')], [tgz('x.tgz', '@nehorai/payments', '0.3.0')]);
   assert.match(errors.join('\n'), /@nehorai\/payments@0\.3\.1 was planned, but the tarball is @nehorai\/payments@0\.3\.0/);
 });
 
-test('checkPacked refuses a missing or an extra tarball', () => {
-  const plan = [pkg('@nehorai/payments', '0.3.1')];
-  assert.equal(checkPacked(plan, []).length, 1);
-  const extra = [
-    { name: '@nehorai/payments', version: '0.3.1', filename: 'a.tgz' },
-    { name: '@nehorai/payments-il', version: '0.2.0', filename: 'b.tgz' },
-  ];
+test('checkPacked refuses a missing, an extra or a duplicated tarball', () => {
+  const plan = [pkg('@nehorai/payments', '0.3.1'), pkg('@nehorai/payments-sumit', '0.10.0')];
+  assert.match(checkPacked(plan, [tgz('a.tgz', '@nehorai/payments', '0.3.1')]).join('\n'), /payments-sumit@0\.10\.0 was planned but no tarball/);
+  const extra = [tgz('a.tgz', '@nehorai/payments', '0.3.1'), tgz('b.tgz', '@nehorai/payments-sumit', '0.10.0'), tgz('c.tgz', '@nehorai/payments-il', '0.2.0')];
   assert.match(checkPacked(plan, extra).join('\n'), /payments-il@0\.2\.0 was packed but not planned/);
+  const dup = [tgz('a.tgz', '@nehorai/payments', '0.3.1'), tgz('b.tgz', '@nehorai/payments', '0.3.1'), tgz('c.tgz', '@nehorai/payments-sumit', '0.10.0')];
+  assert.match(checkPacked(plan, dup).join('\n'), /@nehorai\/payments is in 2 tarballs/);
+});
+
+/** A minimal ustar archive, gzipped, with the given files. */
+function makeTgz(files) {
+  const blocks = [];
+  for (const [name, text] of Object.entries(files)) {
+    const body = Buffer.from(text);
+    const h = Buffer.alloc(512);
+    h.write(name, 0, 100);
+    h.write('0000644\0', 100);
+    h.write('0000000\0', 108);
+    h.write('0000000\0', 116);
+    h.write(body.length.toString(8).padStart(11, '0') + '\0', 124);
+    h.write('00000000000\0', 136);
+    h.write('0', 156);
+    h.write('ustar\0', 257);
+    h.write('00', 263);
+    h.fill(' ', 148, 156);
+    let sum = 0;
+    for (const b of h) sum += b;
+    h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+    blocks.push(h, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return zlib.gzipSync(Buffer.concat(blocks));
+}
+
+test('readTarEntry reads package/package.json out of a .tgz', () => {
+  const buf = makeTgz({ 'package/README.md': 'hi', 'package/package.json': '{"name":"@nehorai/payments","version":"0.3.1"}' });
+  assert.deepEqual(JSON.parse(readTarEntry(buf, 'package/package.json')), { name: '@nehorai/payments', version: '0.3.1' });
+  assert.equal(readTarEntry(buf, 'package/missing.json'), undefined);
+});
+
+test('readTarEntry refuses a corrupt archive', () => {
+  assert.throws(() => readTarEntry(Buffer.from('not a tarball'), 'package/package.json'));
 });

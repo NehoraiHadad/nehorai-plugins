@@ -69,25 +69,26 @@ export function planRelease(facts) {
 }
 
 /**
- * The tarballs must be exactly the planned versions: nothing missing, nothing extra, no version
- * that differs from the one checked against the registry and the tags.
+ * The tarballs must be exactly the planned versions: one per planned package, nothing missing,
+ * nothing extra, no version that differs from the one checked against the registry and tags.
  *
  * @param {WorkspacePackage[]} toPublish
- * @param {{ name: string, version: string, filename: string }[]} packed  from `pnpm pack --json`
+ * @param {{ file: string, name: string, version: string }[]} tarballs  every .tgz in ./release,
+ *   with the name and version from its own package/package.json
  * @returns {string[]}
  */
-export function checkPacked(toPublish, packed) {
+export function checkPacked(toPublish, tarballs) {
   const errors = [];
   for (const p of toPublish) {
-    const same = packed.filter((t) => t.name === p.name);
+    const same = tarballs.filter((t) => t.name === p.name);
     if (same.length === 0) errors.push(`${tagFor(p)} was planned but no tarball of it was packed.`);
+    if (same.length > 1) errors.push(`${p.name} is in ${same.length} tarballs (${same.map((t) => t.file).join(', ')}).`);
     for (const t of same) {
-      if (t.version !== p.version) errors.push(`${tagFor(p)} was planned, but the tarball is ${tagFor(t)} (${t.filename}).`);
+      if (t.version !== p.version) errors.push(`${tagFor(p)} was planned, but the tarball is ${tagFor(t)} (${t.file}).`);
     }
-    if (same.length > 1) errors.push(`${p.name} was packed ${same.length} times.`);
   }
-  for (const t of packed) {
-    if (!toPublish.some((p) => p.name === t.name)) errors.push(`${tagFor(t)} was packed but not planned (${t.filename}).`);
+  for (const t of tarballs) {
+    if (!toPublish.some((p) => p.name === t.name)) errors.push(`${tagFor(t)} was packed but not planned (${t.file}).`);
   }
   return errors;
 }

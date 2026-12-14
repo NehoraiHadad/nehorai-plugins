@@ -9,13 +9,16 @@ const NOT_SHIPPED = [/(^|\/)__tests__\//, /\.test\.[cm]?[jt]sx?$/, /(^|\/)vitest
 /**
  * The package names a changeset file releases, parsed by the same parser `changeset version`
  * uses, so a file that passes here cannot fail the release PR (an unquoted "@scope/name: patch"
- * is invalid YAML; an unknown bump type is rejected).
+ * is invalid YAML; an unknown bump type is rejected). A `none` bump releases nothing, so it is
+ * left out: it cannot cover a shipped change.
  * @param {string} text the .changeset/*.md contents
  * @returns {string[]}
  * @throws when changesets cannot parse the file
  */
 export function parseChangeset(text) {
-  return parseChangesetFile(text).releases.map((r) => r.name);
+  return parseChangesetFile(text)
+    .releases.filter((r) => r.type !== 'none')
+    .map((r) => r.name);
 }
 
 /**

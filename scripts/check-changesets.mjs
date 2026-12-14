@@ -19,12 +19,14 @@ const packageDirs = Object.fromEntries(packagesAt('HEAD').map((p) => [p.dir, p.n
 const addedChangesets = {};
 const parseErrors = [];
 for (const { status, file } of changes) {
-  if (status === 'A' && /^\.changeset\/[^/]+\.md$/.test(file) && file !== '.changeset/README.md') {
-    try {
-      addedChangesets[file] = parseChangeset(git('show', `HEAD:${file}`));
-    } catch (e) {
-      parseErrors.push(`${file}: ${e.message.split('\n')[0]} Quote scoped names: "@nehorai/payments": patch`);
-    }
+  if (status === 'D' || !/^\.changeset\/[^/]+\.md$/.test(file) || file === '.changeset/README.md') continue;
+  // Every added or edited changeset must parse, or `changeset version` fails later; only added
+  // ones count as covering this PR's changes.
+  try {
+    const names = parseChangeset(git('show', `HEAD:${file}`));
+    if (status === 'A') addedChangesets[file] = names;
+  } catch (e) {
+    parseErrors.push(`${file}: ${e.message.split('\n')[0]} Quote scoped names: "@nehorai/payments": patch`);
   }
 }
 

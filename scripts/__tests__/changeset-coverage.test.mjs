@@ -22,6 +22,13 @@ test('parseChangeset rejects what changesets itself cannot parse', () => {
   assert.throws(() => parseChangeset('---\n"@nehorai/payments": huge\n---\n\nText.\n'));
 });
 
+test('a "none" bump releases nothing, so it covers no change', () => {
+  assert.deepEqual(parseChangeset('---\n"@nehorai/payments": none\n---\n\nText.\n'), []);
+  assert.deepEqual(parseChangeset('---\n"@nehorai/payments": none\n"@nehorai/payments-sumit": patch\n---\n\nText.\n'), [
+    '@nehorai/payments-sumit',
+  ]);
+});
+
 test('parseNameStatusZ keeps non-ASCII and space paths verbatim', () => {
   const out = 'M\0packages/payments/src/ש ם.ts\0A\0.changeset/a.md\0D\0packages/payments/x.ts\0';
   assert.deepEqual(parseNameStatusZ(out), [

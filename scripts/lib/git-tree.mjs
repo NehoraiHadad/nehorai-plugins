@@ -11,21 +11,15 @@ export function listAt(rev, dir, cwd) {
   return git(['ls-tree', '--name-only', '-z', `${rev}:${dir}`], cwd).split('\0').filter(Boolean);
 }
 
-/** The text of `file` at `rev`, or undefined when the commit has no such file. */
+/** The text of `file` at `rev`. Throws when git cannot read it. */
 export function showAt(rev, file, cwd) {
-  try {
-    return git(['show', `${rev}:${file}`], cwd);
-  } catch {
-    return undefined;
-  }
+  return git(['show', `${rev}:${file}`], cwd);
 }
 
-/** Every packages/<dir>/package.json at `rev`, with its `dir`. */
+/** Every packages/<dir>/package.json at `rev`, with its `dir`. Any read failure throws. */
 export function packagesAt(rev, cwd) {
-  const out = [];
-  for (const d of listAt(rev, 'packages', cwd)) {
-    const text = showAt(rev, `packages/${d}/package.json`, cwd);
-    if (text !== undefined) out.push({ ...JSON.parse(text), dir: `packages/${d}` });
-  }
-  return out;
+  return git(['ls-tree', '-r', '--name-only', '-z', rev, '--', 'packages'], cwd)
+    .split('\0')
+    .filter((f) => /^packages\/[^/]+\/package\.json$/.test(f))
+    .map((f) => ({ ...JSON.parse(showAt(rev, f, cwd)), dir: f.slice(0, -'/package.json'.length) }));
 }
