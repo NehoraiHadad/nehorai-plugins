@@ -7,6 +7,7 @@ import { SumitTokenPayments, type ChargeWithTokenParams } from '../src/index.js'
 import { hasDuplicateKeys } from '../src/token/transport.js';
 import { isExactNumber, parseStrict } from '../src/token/json.js';
 import { SUMIT_TOKEN_ENDPOINTS } from '../src/index.js';
+import { LIVE_TOKEN, liveDeclinedCharge, liveMissingExpiry } from './fixtures/sumit-live.js';
 import {
   PURCHASE_AMOUNT,
   chargeData,
@@ -472,5 +473,31 @@ describe('the call itself', () => {
     expect(() => {
       (SUMIT_TOKEN_ENDPOINTS as { CHARGE: string }).CHARGE = SUMIT_TOKEN_ENDPOINTS.RECURRING_CHARGE;
     }).toThrow(TypeError);
+  });
+});
+
+// Answers recorded from SUMIT's test organization (fixtures/sumit-live.ts).
+describe('recorded SUMIT answers', () => {
+  const live = { ...purchase, amount: { amountMinor: 100, currency: 'ILS' as const }, card: { token: LIVE_TOKEN, expirationMonth: 5, expirationYear: 2031 } };
+  const send = (body: unknown) => client(answering(json(body)).fetch).chargeWithToken(live);
+
+  it('a recorded issuer decline is a clean decline', async () => {
+    expect(await send(liveDeclinedCharge)).toMatchObject({ ok: false, error: { kind: 'rejected' } });
+  });
+
+  it('the same decline with a document on the payment, or another card, is unclear', async () => {
+    const d = liveDeclinedCharge.Data;
+    expect(kind(await send({ ...liveDeclinedCharge, Data: { ...d, Payment: { ...d.Payment, DocumentID: 600000001 } } }))).toBe('unknown_outcome');
+    expect(kind(await send({ ...liveDeclinedCharge, Data: { ...d, Payment: { ...d.Payment, PaymentMethod: { ...d.Payment.PaymentMethod, CreditCard_Token: 'OTHER' } } } }))).toBe('unknown_outcome');
+  });
+
+  it('a valid payment naming two documents is unclear; naming the same one twice is ok', async () => {
+    expect(kind(await charge(okCharge({ DocumentID: 600000002 })))).toBe('unknown_outcome');
+    expect(await charge(okCharge({ DocumentID: 600000001 }))).toMatchObject({ ok: true, value: { documentId: '600000001' } });
+    expect(await charge({ ...okCharge({ DocumentID: 600000001 }), DocumentID: null })).toMatchObject({ ok: true, value: { documentId: '600000001' } });
+  });
+
+  it('the recorded refusal of a token without expiry is unknown_outcome (a BusinessError on a money call)', async () => {
+    expect(kind(await send(liveMissingExpiry))).toBe('unknown_outcome');
   });
 });

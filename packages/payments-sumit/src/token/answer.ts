@@ -53,10 +53,15 @@ const DATA_FIELDS: Readonly<Record<MoneyEndpoint, readonly string[]>> = Object.f
   charge: Object.freeze(['Payment', 'DocumentID', 'DocumentNumber', 'CustomerID', 'DocumentDownloadURL']),
   recurring: Object.freeze(['Payment', 'DocumentID', 'CustomerID', 'DocumentDownloadURL', 'RecurringCustomerItemIDs']),
 });
-/** swagger `Typed.Payment`. */
+/**
+ * swagger `Typed.Payment` (June 2026), plus the two fields SUMIT's live answer carries that
+ * the swagger copy lacks: `ExternalIdentifier` and `DocumentID` (test organization,
+ * payments/charge and payments/get, 2026-12-14; fixtures/sumit-live.ts).
+ */
 const PAYMENT_FIELDS: readonly string[] = Object.freeze([
   'ID', 'CustomerID', 'Date', 'ValidPayment', 'Status', 'StatusDescription', 'Amount', 'Currency',
   'PaymentMethod', 'AuthNumber', 'FirstPaymentAmount', 'NonFirstPaymentAmount', 'RecurringCustomerItemIDs',
+  'ExternalIdentifier', 'DocumentID',
 ]);
 /** swagger `Typed.PaymentMethod`. */
 const METHOD_FIELDS: readonly string[] = Object.freeze([
@@ -91,6 +96,7 @@ export function moneyEvidence(data: JsonTree): Record<string, string> {
   add('Data.RecurringCustomerItemIDs', lists(['RecurringCustomerItemIDs']));
   add('Payment.ID', ids(['Payment', 'ID']));
   add('Payment.CustomerID', ids(['Payment', 'CustomerID']));
+  add('Payment.DocumentID', ids(['Payment', 'DocumentID']));
   add('Payment.RecurringCustomerItemIDs', lists(['Payment', 'RecurringCustomerItemIDs']));
   add('Payment.PaymentMethod.CustomerID', ids(['Payment', 'PaymentMethod', 'CustomerID']));
   return out;
@@ -138,6 +144,8 @@ export function judgeMoneyAnswer(data: unknown, endpoint: MoneyEndpoint, sent: S
     'Payment.FirstPaymentAmount': readAmount(pay.FirstPaymentAmount),
     'Payment.NonFirstPaymentAmount': readAmount(pay.NonFirstPaymentAmount),
     'Payment.RecurringCustomerItemIDs': readIdList(pay.RecurringCustomerItemIDs),
+    'Payment.ExternalIdentifier': readString(pay.ExternalIdentifier),
+    'Payment.DocumentID': readId(pay.DocumentID),
     'PaymentMethod.ID': readId(pm.ID),
     'PaymentMethod.CustomerID': readId(pm.CustomerID),
     'PaymentMethod.CreditCard_LastDigits': readString(pm.CreditCard_LastDigits),
@@ -185,6 +193,11 @@ export function judgeMoneyAnswer(data: unknown, endpoint: MoneyEndpoint, sent: S
     return unclear(`${at} names another card holder id`);
   }
 
+  const documents = new Set(
+    [f['Data.DocumentID'], f['Payment.DocumentID']].flatMap((r) => (r.state === 'value' ? [r.value] : []))
+  );
+  if (documents.size > 1) return unclear(`${at} names documents ${[...documents].join(', ')}`);
+
   const valid = f['Payment.ValidPayment'];
   const onPayment = f['Payment.RecurringCustomerItemIDs'];
   const created = f['Data.RecurringCustomerItemIDs'];
@@ -193,7 +206,7 @@ export function judgeMoneyAnswer(data: unknown, endpoint: MoneyEndpoint, sent: S
     // A clean decline: nothing approved, documented or created, as far as the answer can say.
     const clean =
       isAbsent(f['Payment.AuthNumber']) &&
-      isAbsent(f['Data.DocumentID']) &&
+      documents.size === 0 &&
       isAbsent(f['Data.DocumentNumber']) &&
       isAbsent(f['Data.DocumentDownloadURL']) &&
       namesNone(onPayment) &&
@@ -205,7 +218,7 @@ export function judgeMoneyAnswer(data: unknown, endpoint: MoneyEndpoint, sent: S
   if (!is(type, 'credit_card')) return unclear(`${at} does not state a credit card payment method`);
   const [customerId] = [...customers];
   if (customerId === undefined) return unclear(`${at} names no customer`);
-  const documentId = f['Data.DocumentID'].state === 'value' ? f['Data.DocumentID'].value : null;
+  const [documentId = null] = [...documents];
 
   if (endpoint === 'charge') {
     // swagger `Typed.Payment.RecurringCustomerItemIDs`: "Relevant only for payments originating

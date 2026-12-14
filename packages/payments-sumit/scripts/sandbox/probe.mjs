@@ -17,6 +17,9 @@
 //                          records the return like `tokenize`.
 //   raw <path> <json>      one call to a read endpoint listed in READ_PATHS (Credentials added),
 //                          printed redacted. Any other path is refused: nothing here moves money.
+//   token-echo <identifier> <paymentId>
+//                          reads the payment and its customer's payment method and prints only
+//                          whether each stored token equals the hosted page's token.
 //   charge <identifier> <MM/YYYY|none>
 //                          ONE payments/charge of exactly 1 ILS on the test organization, with
 //                          the token a hosted page returned for <identifier> (saved by the
@@ -230,10 +233,21 @@ async function charge(identifier, expiry) {
     Items: [{ Item: { Name: 'Sandbox probe' }, Quantity: 1, UnitPrice: 1, Currency: 'ILS', Description: reference }],
     VATIncluded: true,
   });
+  console.log(redact({ tokenEchoed: data?.Data?.Payment?.PaymentMethod?.CreditCard_Token === token }));
   const paymentId = data?.Data?.Payment?.ID;
   const customerId = data?.Data?.CustomerID ?? data?.Data?.Payment?.CustomerID;
   if (paymentId) await post('/billing/payments/get/', { PaymentID: paymentId });
   if (customerId) await post('/billing/paymentmethods/getforcustomer/', { Customer: { ID: customerId }, IncludeInactive: true });
+}
+
+/** Whether a payment's and its customer's stored token is the one the hosted page returned: yes/no only. */
+async function tokenEcho(identifier, paymentId) {
+  const token = readFileSync(tokenFile(identifier), 'utf8');
+  knownTokens.push(token);
+  const p = await post('/billing/payments/get/', { PaymentID: Number(paymentId) });
+  const pm = p?.Data?.Payment?.PaymentMethod;
+  const c = await post('/billing/paymentmethods/getforcustomer/', { Customer: { ID: p?.Data?.Payment?.CustomerID }, IncludeInactive: true });
+  console.log(redact({ paymentTokenIsTheReturnedToken: pm?.CreditCard_Token === token, customerTokenIsTheReturnedToken: c?.Data?.PaymentMethod?.CreditCard_Token === token }));
 }
 
 const [command, ...args] = process.argv.slice(2);
@@ -241,6 +255,7 @@ if (command === 'tokenize') await tokenize(Number(args[0] ?? 8787));
 else if (command === 'redirect') await redirect(Number(args[0]), Number(args[1] ?? 8789));
 else if (command === 'raw') await raw(args[0], args[1]);
 else if (command === 'charge') await charge(args[0], args[1]);
+else if (command === 'token-echo') await tokenEcho(args[0], args[1]);
 else {
   console.error('Usage: probe.mjs tokenize [port] | redirect <0|2> [port] | raw </path/> [json]');
   process.exit(2);

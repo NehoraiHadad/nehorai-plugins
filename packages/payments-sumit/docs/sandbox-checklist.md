@@ -42,11 +42,31 @@ and record the full return URL.
       the return URL.
 - [ ] TokenizeOnly return: the same parameter names? (Pending: link 6780ba87 opened, not yet
       submitted.)
-- [ ] What is the return's `id`: a payment-method id, a customer id, a validation record? Is
-      the token stored on a SUMIT customer (`paymentmethods/getforcustomer`)?
-- [ ] Does `payments/charge` accept the ValidateCard token without
-      `CreditCard_ExpirationMonth`/`Year`, or only with the expiry the buyer typed? (Needs a
-      money call on the test terminal: waits for the owner's go-ahead.)
+- [x] A second ValidateCard return (2026-12-14T20:50:39Z) had the same parameter names; the
+      token is 36 characters in UUID form.
+- [ ] What is the return's `id` (2756936689, 2756962578): a payment-method id, a validation
+      record? It is not the payment method the charge later saved (2756962623).
+- [x] `payments/charge` with the token and **no expiry** is refused before charging: HTTP 200,
+      `Status` 1, "Missing CreditCard_ExpirationMonth/CreditCard_ExpirationYear", `Data` null
+      (2026-12-14, test terminal; fixtures/sumit-live.ts). The expiry is required.
+- [x] With the expiry (05/2031), 1 ILS: a Success with `ValidPayment: false`, `Status` "004"
+      (issuer did not approve), `Amount` 1, `Currency` 0, `AuthNumber`, instalment amounts
+      and `RecurringCustomerItemIDs` null, `Data.DocumentID`/`DocumentNumber`/
+      `DocumentDownloadURL` null and `Payment.DocumentID` 0: no document. Recorded as
+      `liveDeclinedCharge`; it is judged `rejected`. The card's last digits were 0772.
+- [x] The returned `CreditCard_Token` is the token sent (compared, never printed), in the
+      charge answer and in `payments/get`.
+- [x] A customer is created even on a decline (`Data.CustomerID`, `Payment.CustomerID`), and
+      the card is saved on it with its expiry: `paymentmethods/getforcustomer` returns the
+      payment method (same token, last digits, expiry). Inside the charge answer
+      `PaymentMethod.CustomerID` is null. (swagger `CardTokenNotNeeded`: saving is the default.)
+- [x] Live answers carry two `Typed.Payment` fields the June 2026 swagger copy lacks:
+      `ExternalIdentifier` (null) and `DocumentID` (0). Both are now read
+      (`src/token/answer.ts`); any other unlisted field still makes an answer unclear.
+- [ ] Can a charge set `Payment.ExternalIdentifier`? (No request field in the June swagger.)
+      If so, it could prove a payment ours by reference (section 6).
+- [ ] Why did the issuer decline (code 004): the card typed, or the test terminal? Record an
+      approved test charge.
 - [ ] Design D18 decision (owner): which hosted mode, and where the expiry for
       `chargeWithToken` comes from, since neither page returns it.
 - [ ] Does the return carry anything that proves it came from SUMIT (a signature)? If not, the
