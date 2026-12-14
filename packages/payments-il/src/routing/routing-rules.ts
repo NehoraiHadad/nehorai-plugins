@@ -44,6 +44,8 @@ export interface BINRange {
  *
  * Note: This is not exhaustive. In production, consider using a BIN database
  * service for comprehensive coverage.
+ *
+ * @deprecated No app calls the routing helpers; they are removed in @nehorai/payments-il 1.0. ISRAELI_ROUTING_RULES is unaffected.
  */
 export const ISRAELI_BIN_RANGES: readonly BINRange[] = [
   // Isracard
@@ -140,6 +142,8 @@ export const ISRAELI_ROUTING_RULES: RoutingRules = {
 
 /**
  * Check if a BIN belongs to an Israeli card
+ *
+ * @deprecated No app calls the routing helpers; they are removed in @nehorai/payments-il 1.0. ISRAELI_ROUTING_RULES is unaffected.
  */
 export function isIsraeliCard(bin: string): boolean {
   if (!bin || bin.length < 6) return false;
@@ -153,6 +157,8 @@ export function isIsraeliCard(bin: string): boolean {
 
 /**
  * Get card issuer from BIN
+ *
+ * @deprecated No app calls the routing helpers; they are removed in @nehorai/payments-il 1.0. ISRAELI_ROUTING_RULES is unaffected.
  */
 export function getCardIssuer(bin: string): string | null {
   if (!bin || bin.length < 6) return null;
@@ -168,6 +174,8 @@ export function getCardIssuer(bin: string): string | null {
 
 /**
  * Get optimal provider for a given context
+ *
+ * @deprecated No app calls the routing helpers; they are removed in @nehorai/payments-il 1.0. ISRAELI_ROUTING_RULES is unaffected.
  */
 export function getOptimalProvider(
   isIsraeli: boolean,
@@ -203,6 +211,8 @@ export function getOptimalProvider(
 
 /**
  * Get fallback providers in order of priority
+ *
+ * @deprecated No app calls the routing helpers; they are removed in @nehorai/payments-il 1.0. ISRAELI_ROUTING_RULES is unaffected.
  */
 export function getFallbackProviders(
   primaryProvider: PaymentProvider,
@@ -219,6 +229,8 @@ export function getFallbackProviders(
 
 /**
  * Get estimated fee for a provider
+ *
+ * @deprecated No app calls the routing helpers; they are removed in @nehorai/payments-il 1.0. ISRAELI_ROUTING_RULES is unaffected.
  */
 export function getProviderFeePercent(provider: PaymentProvider): number {
   const config = ISRAELI_PROVIDER_PRIORITIES.find((p) => p.provider === provider);

@@ -41,6 +41,7 @@ export interface TokenWebhookHandlerOptions {
   tokenQueryParam?: string
 }
 
+/** @deprecated No app imports @nehorai/payments-nextjs and this handler is built on the orchestrator; the package is rebuilt as the framework adapter of the new core (webhook-as-hint, return helper, cron sweep runner). */
 export function createTokenWebhookRouteHandler(options: TokenWebhookHandlerOptions) {
   return async function POST(request: NextRequest): Promise<NextResponse> {
     const { provider } = options

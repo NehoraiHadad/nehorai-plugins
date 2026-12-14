@@ -35,6 +35,8 @@ import type {
  * Uses the existing provider_health table via IProviderHealthRepository.
  * Perfect for serverless environments (Vercel, AWS Lambda) where
  * in-memory state doesn't persist between invocations.
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export class DrizzleCircuitBreakerStorage implements ICircuitBreakerStorage {
   private repo: IProviderHealthRepository
@@ -161,6 +163,8 @@ export class DrizzleCircuitBreakerStorage implements ICircuitBreakerStorage {
  *
  * @param providerHealthRepo - The Drizzle provider health repository
  * @returns DrizzleCircuitBreakerStorage instance
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export function createDrizzleCircuitBreakerStorage(
   providerHealthRepo: IProviderHealthRepository

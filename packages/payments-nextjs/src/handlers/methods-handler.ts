@@ -25,6 +25,8 @@ export interface MethodsHandlerOptions {
 
 /**
  * Creates GET and POST handlers for /api/payments/methods
+ *
+ * @deprecated No app imports @nehorai/payments-nextjs and this handler is built on the orchestrator; the package is rebuilt as the framework adapter of the new core (webhook-as-hint, return helper, cron sweep runner).
  */
 export function createMethodsRouteHandler(options: MethodsHandlerOptions) {
   async function GET(): Promise<NextResponse> {

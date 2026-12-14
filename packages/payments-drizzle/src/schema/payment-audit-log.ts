@@ -54,6 +54,8 @@ export type AuditLogTrigger =
  * Payment audit log table
  * Immutable audit trail for all payment state changes.
  * Used for debugging, compliance, and dispute resolution.
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export const paymentAuditLog = pgTable(
   'payment_audit_log',

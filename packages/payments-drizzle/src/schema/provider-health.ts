@@ -33,6 +33,8 @@ export type CircuitBreakerState = 'closed' | 'open' | 'half_open'
  * Provider health table
  * Tracks payment provider health for circuit breaker pattern.
  * Used for intelligent failover when providers experience issues.
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export const providerHealth = pgTable(
   'payment_provider_health',

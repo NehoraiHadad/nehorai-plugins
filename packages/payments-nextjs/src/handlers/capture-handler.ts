@@ -27,6 +27,7 @@ export interface CaptureHandlerOptions {
   auth: IPaymentsAuthProvider
 }
 
+/** @deprecated No app imports @nehorai/payments-nextjs and this handler is built on the orchestrator; the package is rebuilt as the framework adapter of the new core (webhook-as-hint, return helper, cron sweep runner). */
 export function createCaptureRouteHandler(options: CaptureHandlerOptions) {
   return async function POST(
     request: NextRequest,

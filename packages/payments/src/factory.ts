@@ -59,9 +59,15 @@ export interface PaymentServicesConfig {
   webhookHandlers?: Map<PaymentProvider, IWebhookHandler>
   /** Payment configuration */
   config?: PaymentConfig
-  /** Circuit breaker configuration */
+  /**
+   * Circuit breaker configuration
+   * @deprecated No app sets this; the circuit breaker is removed in @nehorai/payments 1.0.
+   */
   circuitBreaker?: Partial<CircuitBreakerConfig>
-  /** Circuit breaker storage implementation */
+  /**
+   * Circuit breaker storage implementation
+   * @deprecated No app reads the circuit breaker; removed in @nehorai/payments 1.0.
+   */
   circuitBreakerStorage?: ICircuitBreakerStorage
   /** Routing rules for intelligent provider selection */
   routingRules?: RoutingRules
@@ -73,11 +79,20 @@ export interface PaymentServicesConfig {
  * Created payment services
  */
 export interface PaymentServices {
-  /** Main payment orchestrator */
+  /**
+   * Main payment orchestrator
+   * @deprecated No app calls the orchestrator; it is removed in @nehorai/payments 1.0. Use services.providers / services.webhookHandlers.
+   */
   orchestrator: PaymentOrchestrator
-  /** Provider routing engine */
+  /**
+   * Provider routing engine
+   * @deprecated No app invokes the routing engine; it is removed in @nehorai/payments 1.0.
+   */
   routingEngine: RoutingEngine
-  /** Circuit breaker for resilience */
+  /**
+   * Circuit breaker for resilience
+   * @deprecated No app reads the circuit breaker; it is removed in @nehorai/payments 1.0.
+   */
   circuitBreaker: CircuitBreaker
   /** Map of available providers */
   providers: Map<PaymentProvider, IPaymentProvider>

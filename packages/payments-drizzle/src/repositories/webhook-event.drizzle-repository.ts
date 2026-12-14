@@ -53,6 +53,8 @@ function mapToWebhookEvent(row: typeof paymentWebhookEvents.$inferSelect): Webho
 
 /**
  * Drizzle implementation of IWebhookEventRepository
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export class DrizzleWebhookEventRepository implements IWebhookEventRepository {
   constructor(private db: DrizzleDB) {}
