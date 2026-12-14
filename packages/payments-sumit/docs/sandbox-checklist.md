@@ -48,6 +48,11 @@ Rules for the run:
       `OG-CustomerID`, `OG-ExternalIdentifier`), `getPayment` on it, the document, the saved
       card and its expiry. Does the approved payment carry our reference in
       `Payment.ExternalIdentifier`, as the declined ones do? (`checkoutOutcome` relies on it.)
+- [ ] The approval form of a valid payment: is `Status` "000" and is `AuthNumber` set? The
+      adapter grants only on that form (`paymentContradiction`); a valid payment in another
+      form reads as `unknown`, so if the live form differs, adjust the rule from the recording.
+- [ ] The `Date` of a payment: its offset (or none) and its zone, against the window and the
+      charge time the adapter checks it against.
 - [ ] Does the page stay payable after a successful payment? (If so, a second valid payment on
       one reference is `paid_more_than_once`, which the app holds for a refund.)
 - [ ] Which test cards the test terminal approves: entries 2 (Mastercard ****0772, code 004),
