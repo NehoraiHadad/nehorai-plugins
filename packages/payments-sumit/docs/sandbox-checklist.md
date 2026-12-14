@@ -44,8 +44,15 @@ and record the full return URL.
       submitted.)
 - [x] A second ValidateCard return (2026-12-14T20:50:39Z) had the same parameter names; the
       token is 36 characters in UUID form.
-- [ ] What is the return's `id` (2756936689, 2756962578): a payment-method id, a validation
-      record? It is not the payment method the charge later saved (2756962623).
+- [x] The return's `id` is a gateway transaction id (2026-12-14): `/creditguy/gateway/gettransaction/`
+      `{ID}`, authenticated with the organization's **public** key (`Core_APIPublicCredentials`;
+      the API key is refused), returns `Code` "000", `Amount` 0, `CardPattern`,
+      `CardExpiration` (2031-05-01T00:00:00+03:00), `CitizenID` and `CardToken`, which equals
+      the returned token. So the expiry a ValidateCard page collected can be read back.
+      Note: this read needs only the company id, the public key (in every hosted link) and a
+      transaction id; it returns the token, expiry and holder id. Raise with SUMIT.
+- [ ] TokenizeOnly (Mode 0) has twice not come back to the return URL (6780ba87, 256c89a6),
+      though the owner submitted both. What does the page show after the card number?
 - [x] `payments/charge` with the token and **no expiry** is refused before charging: HTTP 200,
       `Status` 1, "Missing CreditCard_ExpirationMonth/CreditCard_ExpirationYear", `Data` null
       (2026-12-14, test terminal; fixtures/sumit-live.ts). The expiry is required.

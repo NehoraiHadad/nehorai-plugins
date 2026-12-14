@@ -77,7 +77,8 @@ function redact(value) {
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
   let out = text.split(apiKey).join('<API_KEY>');
   for (const t of knownTokens) out = out.split(t).join('<TOKEN>');
-  return out.replace(/("(?:APIKey|CreditCard_Token|Token|CreditCard_CVV|CreditCard_Number|CreditCard_Track2)"\s*:\s*)"[^"]*"/gi, '$1"<redacted>"');
+  // Any key that names a token, a CVV, a full card number, a track or Shva's raw record.
+  return out.replace(/("[A-Za-z_]*(?:APIKey|Token|CVV|CardNumber|Card_Number|Track2|ResultRecord)"\s*:\s*)"[^"]*"/gi, '$1"<redacted>"');
 }
 
 /** fetch that records each exchange (status, headers that matter, body) for the report. */
@@ -171,6 +172,7 @@ const READ_PATHS = new Set([
   '/billing/recurring/listforcustomer/',
   '/billing/paymentmethods/getforcustomer/',
   '/accounting/documents/list/',
+  '/creditguy/gateway/gettransaction/',
 ]);
 
 function raw(path, json) {
