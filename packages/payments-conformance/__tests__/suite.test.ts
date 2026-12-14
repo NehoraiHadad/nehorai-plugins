@@ -85,7 +85,7 @@ const good: ConformanceTarget = {
         const r = await f('https://toy.test/list');
         const page = (await r.json()) as { items: string[]; complete: boolean };
         if (!page.complete) return providerOk({ status: 'unknown', reason: 'incomplete', candidates: page.items });
-        return providerOk(page.items.length === 1 ? { status: 'found', value: page.items[0] } : { status: 'proven_absent' });
+        return providerOk(page.items.length === 1 ? { status: 'found', value: page.items[0] } : { status: 'proven_absent', listedFrom: new Date() });
       },
       idOf: (v) => String(v),
       scenarios: [
@@ -132,7 +132,7 @@ describe('the conformance suite', () => {
   it('fails a lookup that proves absence from an incomplete listing', async () => {
     const proving = {
       ...good,
-      lookups: { find: { ...good.lookups!.find, call: async (f: typeof fetch) => (await f('x'), providerOk({ status: 'proven_absent' as const })) } },
+      lookups: { find: { ...good.lookups!.find, call: async (f: typeof fetch) => (await f('x'), providerOk({ status: 'proven_absent' as const, listedFrom: new Date() })) } },
     };
     expect(await failuresOf(proving)).toContain('toy conformance > lookup find > cap hit → unknown in 1 request(s)');
   });
