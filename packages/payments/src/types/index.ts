@@ -93,3 +93,29 @@ export type {
 } from './webhook-types.js';
 
 export { STRIPE_EVENT_TO_STATUS } from './webhook-types.js';
+
+// Typed provider results (additive; see provider-result.ts)
+export type {
+  ProviderErrorKind,
+  ReadErrorKind,
+  MutationErrorKind,
+  ProviderError,
+  ProviderResult,
+  ReadResult,
+  MutationResult,
+  Listing,
+  Lookup,
+  ProviderPaymentStatus,
+  RecurringStatus,
+  IdempotencyMode,
+  OperationCapability,
+  OperationCapabilities,
+} from './provider-result.js';
+
+export {
+  PROVIDER_ERROR_RETRYABLE,
+  TERMINAL_RECURRING_STATUSES,
+  providerOk,
+  providerError,
+  recurringMayBill,
+} from './provider-result.js';

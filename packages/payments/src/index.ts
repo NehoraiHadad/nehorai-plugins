@@ -277,3 +277,32 @@ export type {
 // ============================================================================
 
 export { InMemoryTransactionRepository } from './repository/memory/index.js'
+
+// ============================================================================
+// Typed provider results (additive)
+// ============================================================================
+
+export type {
+  ProviderErrorKind,
+  ReadErrorKind,
+  MutationErrorKind,
+  ProviderError,
+  ProviderResult,
+  ReadResult,
+  MutationResult,
+  Listing,
+  Lookup,
+  ProviderPaymentStatus,
+  RecurringStatus,
+  IdempotencyMode,
+  OperationCapability,
+  OperationCapabilities,
+} from './types/index.js'
+
+export {
+  PROVIDER_ERROR_RETRYABLE,
+  TERMINAL_RECURRING_STATUSES,
+  providerOk,
+  providerError,
+  recurringMayBill,
+} from './types/index.js'
