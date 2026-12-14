@@ -67,3 +67,15 @@ test('ESM and CJS: one services singleton', async () => {
   c.resetPaymentServices();
   assert.throws(() => e.getPaymentServices(), /not initialized/, 'a CJS reset is not seen through ESM');
 });
+
+test('ESM and CJS: a circuit opened through one build reads as open through the other', async () => {
+  const e = await esm('index.js');
+  const c = cjs('index.cjs');
+  // The storage is shared (one object), but each build has its own class: the synchronous check
+  // must not depend on the storage being an instance of this build's class.
+  const store = e.getInMemoryStorage();
+  await new e.CircuitBreaker({ storage: store, config: { failureThreshold: 1 } }).recordFailure('paypal');
+  assert.equal(new e.CircuitBreaker({ storage: store }).isOpen('paypal'), true);
+  assert.equal(new c.CircuitBreaker({ storage: store }).isOpen('paypal'), true, 'a CJS breaker does not see the ESM storage as in-memory');
+  e.resetInMemoryStorage();
+});

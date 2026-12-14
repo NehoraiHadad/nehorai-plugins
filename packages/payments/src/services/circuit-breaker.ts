@@ -228,12 +228,20 @@ export class CircuitBreaker {
    * Note: This always returns false for database-backed storage
    */
   private isOpenSync(provider: PaymentProvider): boolean {
-    if (this.storage instanceof InMemoryCircuitBreakerStorage) {
+    // By capability, not `instanceof`: the default storage is shared by the ESM and CJS builds
+    // (shared-state.ts), and each build has its own InMemoryCircuitBreakerStorage class.
+    if (hasSyncState(this.storage)) {
       const state = this.storage.getStateSync(provider)
       return state?.state === 'open'
     }
     return false
   }
+}
+
+function hasSyncState(
+  storage: ICircuitBreakerStorage
+): storage is ICircuitBreakerStorage & Pick<InMemoryCircuitBreakerStorage, 'getStateSync'> {
+  return typeof (storage as { getStateSync?: unknown }).getStateSync === 'function'
 }
 
 // ============================================================================
