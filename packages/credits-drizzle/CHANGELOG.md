@@ -1,5 +1,24 @@
 # @nehorai/credits-drizzle
 
+## 0.4.0
+
+### Minor Changes
+
+- ac58228: Support `CreditPolicyOptions` for monthly resets and subscription expiry.
+  A reset can keep the spendable balance, store a zero limit, or skip all writes.
+  Run `runCreditsV2Migration` before deploying this version. Every balance read
+  requires both nullable columns on `credit_balances`, `expired_backing` and
+  `last_grant_order`. Upgrade all workers before enabling policies or ordered grants.
+- e92aa22: Add ordered subscription cycle grants in memory, Drizzle and Firestore. Pass an order
+  to receive `granted`, `blocked` or `superseded`. Firestore calls without an
+  order keep their existing outcomes.
+  Memory and Drizzle reserve the `subscription-grant:` journal key prefix for these grants.
+
+### Patch Changes
+
+- Updated dependencies [e92aa22]
+  - @nehorai/credits@3.4.0
+
 ## 0.3.0
 
 - **`initializeUserCredits` takes `{ signupBonus }`** and stores it as `bonus_credits` on

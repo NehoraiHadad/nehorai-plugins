@@ -1,5 +1,17 @@
 # @nehorai/payments-firestore
 
+## 0.2.0
+
+### Minor Changes
+
+- 62b34f5: Implement `SubscriptionStorage` for Firestore: store `subscriber`, `scan`, and `pending` records with optimistic locking, add `dueSubscribers`, `duePending`, and `subscribersByCustomer` using derived index fields, and document the required composite index.
+
+### Patch Changes
+
+- b322977: Update the payments peer range for the new core contracts.
+- Updated dependencies [b322977]
+  - @nehorai/payments@0.6.0
+
 ## 0.1.0
 
 ### Minor Changes

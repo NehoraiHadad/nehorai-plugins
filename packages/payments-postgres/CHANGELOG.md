@@ -1,5 +1,17 @@
 # @nehorai/payments-postgres
 
+## 0.2.0
+
+### Minor Changes
+
+- b793e4a: Implement `SubscriptionStorage` for Postgres: ship `sql/0002_payments_subscriptions.sql` with generated index columns, partial B-tree and GIN indexes, and `SECURITY DEFINER` RPCs for `dueSubscribers`, `duePending`, and `subscribersByCustomer`.
+
+### Patch Changes
+
+- b322977: Update the payments peer range for the new core contracts.
+- Updated dependencies [b322977]
+  - @nehorai/payments@0.6.0
+
 ## 0.1.0
 
 ### Minor Changes

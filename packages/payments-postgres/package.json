@@ -1,6 +1,6 @@
 {
   "name": "@nehorai/payments-postgres",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Postgres storage for @nehorai/payments/core over SQL or Supabase RPC",
   "type": "module",
   "main": "./dist/index.cjs",

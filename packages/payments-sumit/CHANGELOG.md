@@ -1,5 +1,19 @@
 # @nehorai/payments-sumit
 
+## 0.12.0
+
+### Minor Changes
+
+- 9d4b219: List account payments by time window and all standing orders for a customer with their terms. Clean standing order declines no longer prevent unrelated checkouts from closing unpaid.
+  
+  Use `renewalOutcome` to check a listed renewal against payments/get and retain its standing order IDs for the caller to match.
+
+### Patch Changes
+
+- b322977: Update the payments peer range for the new core contracts.
+- Updated dependencies [b322977]
+  - @nehorai/payments@0.6.0
+
 ## 0.11.0
 
 ### Minor Changes
