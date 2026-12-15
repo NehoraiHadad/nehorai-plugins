@@ -5,6 +5,7 @@
  * functions that decide. No provider, database or framework is named here, and nothing here
  * grants anything: handlers deliver the effects a decision records.
  */
+export type { AttentionPage, HoldRow, OwedRow } from './attention.js';
 export * from './records.js';
 export * from './reversals.js';
 export * from './storage.js';

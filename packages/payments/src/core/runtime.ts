@@ -50,6 +50,8 @@ export interface DueRun {
   errors: Array<{ id: string; message: string }>;
 }
 
+export type OwedResult = { ok: true } | { ok: false; reason: 'unavailable' };
+
 export type ResolveHoldInput = Omit<NonNullable<Hold['resolution']>, 'atMs' | 'action'> & {
   action: 'fulfilled' | 'dismissed';
   paymentKey: string;
@@ -431,8 +433,11 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     runDue,
     resolveHold,
     subscribe,
-    resolveOwed: (subjectId: string, paymentKey: string, kind: Exclude<Owed['kind'], 'refund'>, resolution: { by: string; note: string }) =>
-      updateSubscriber(subjectId, async (s) => s && resolveOwed(s, paymentKey, kind, { ...resolution, atMs: now() })),
+    resolveOwed: async (subjectId: string, paymentKey: string, kind: Exclude<Owed['kind'], 'refund'>, resolution: { by: string; note: string }): Promise<OwedResult> => {
+      if (!(await storage.get('payment', paymentKey))) return { ok: false, reason: 'unavailable' };
+      const ok = await updateSubscriber(subjectId, async (s) => s && resolveOwed(s, paymentKey, kind, { ...resolution, atMs: now() }));
+      return ok ? { ok: true } : { ok: false, reason: 'unavailable' };
+    },
     retryOrder: (subjectId: string, attemptId: string) =>
       updateSubscriber(subjectId, async (s) => {
         const failed = await storage.get('attempt', attemptId);

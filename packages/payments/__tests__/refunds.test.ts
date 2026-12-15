@@ -147,6 +147,7 @@ it('allows only a later proven checkout payment to be refunded', async () => {
   f.clock.ms += 100 * DAY;
   await f.runtime.settle('a.1');
   expect(await f.storage.get('payment', paymentKey)).toMatchObject({ succeeded: false });
+  expect(await f.runtime.openHolds(1)).toMatchObject({ rows: [{ proven: false, reason: 'unclear' }], more: false });
   expect(await f.runtime.refunds.requestRefund(request)).toEqual({ ok: false, reason: 'refused' });
   const legacy = (await f.storage.get('payment', paymentKey))!;
   for (const field of Object.keys(initialBalance(true))) Reflect.deleteProperty(legacy, field);
@@ -155,6 +156,7 @@ it('allows only a later proven checkout payment to be refunded', async () => {
   await f.runtime.settle('a.1');
   expect(await f.runtime.refunds.requestRefund(request)).toMatchObject({ ok: true, reversal: { state: 'requested' } });
   expect(await f.storage.get('payment', paymentKey)).toMatchObject({ ...initialBalance(true), reservedMinor: 500 });
+  expect((await f.runtime.openHolds(1)).rows[0].proven).toBe(true);
 });
 
 it('records actual excess loss once, never offers a negative amount and alerts on incomplete recovery', async () => {

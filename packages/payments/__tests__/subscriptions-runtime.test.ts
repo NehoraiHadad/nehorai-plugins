@@ -228,14 +228,14 @@ it('resolves a held renewal once and records superseded delivery with the comple
     override: 'evidence' as const,
     period: 1,
   };
-  expect(await f.runtime.openHolds(2)).toMatchObject([{ renewal: { period: 1, overrides: ['evidence'] } }]);
+  expect((await f.runtime.openHolds(2)).rows).toMatchObject([{ renewal: { period: 1, overrides: ['evidence'] } }]);
   expect((await f.runtime.resolveHold(request)).ok).toBe(true);
-  expect(await f.runtime.openHolds(2)).toEqual([]);
+  expect((await f.runtime.openHolds(2)).rows).toEqual([]);
   expect((await f.runtime.resolveHold(request)).ok).toBe(false);
   f.state.last = 200;
   await f.sweep();
   expect((await f.subscriber()).owed[0].kind).toBe('superseded');
-  expect(await f.runtime.openOwed(2)).toMatchObject([{ kind: 'superseded', actions: ['resolveOwed'] }]);
+  expect((await f.runtime.openOwed(2)).rows).toMatchObject([{ kind: 'superseded', actions: ['resolveOwed'] }]);
   const effect = (await f.storage.get('effect', 'period_paid:sim:test:2'))!;
   expect(effect.result).toBe('superseded');
   expect(claimEffect({ ...effect, tries: 4, dueAtMs: now }, now, minute)?.writes[1].task).toMatchObject({
@@ -471,7 +471,7 @@ it('retries operator decisions after a conflict', async () => {
   f.storage.commit = async (writes) => ++attempts % 2 === 0 && commit(writes);
   expect(await f.runtime.retryOrder('buyer', item.description + '#create1')).toBe(true);
   // @ts-expect-error Only proof may settle money owed.
-  expect(await f.runtime.resolveOwed('buyer', 'sim:test:1', 'refund', { by: 'admin', note: 'returned' })).toBe(false);
+  expect(await f.runtime.resolveOwed('buyer', 'sim:test:1', 'refund', { by: 'admin', note: 'returned' })).toEqual({ ok: false, reason: 'unavailable' });
   const refund = accepted(await f.runtime.refunds.recordExternalRefund('sim:test:1', proof()));
   expect(refund.state).toBe('proven');
   expect((await f.subscriber()).owed[0].resolution?.note).toBe(refund.id);

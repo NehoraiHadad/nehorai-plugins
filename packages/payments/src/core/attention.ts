@@ -1,11 +1,44 @@
 import { available, checkoutRefusal } from './holds.js';
-import { overrides, renewalRefusal } from './renewal.js';
+import { type Override, overrides, renewalRefusal } from './renewal.js';
 import { normalizePayment, refundableBalance } from './reversals.js';
-import type { PaymentFact } from './records.js';
+import type { HoldReason, Order, PaymentFact } from './records.js';
 import type { PaymentsStorage } from './storage.js';
-import type { Subscriber, SubscriptionStorage } from './subscriptions.js';
+import type { Owed, Subscriber, SubscriptionStorage } from './subscriptions.js';
 
 type Action = 'fulfilled' | 'dismissed' | 'requestRefund' | 'recordExternalRefund' | 'resolveOwed';
+
+export type AttentionPage<Row> = { rows: Row[]; more: boolean };
+
+type PaymentDetails = {
+  paymentId: string;
+  amountMinor: number;
+  currency: string;
+  refundableMinor: number;
+  order: Order | null;
+  checkoutId: string | null;
+  subscription: NonNullable<PaymentFact['subscription']> | null;
+};
+
+export type HoldRow = PaymentDetails & {
+  paymentKey: string;
+  subjectId: string | null;
+  proven: boolean;
+  reason: HoldReason;
+  detail: string | null;
+  heldAtMs: number;
+  actions: Action[];
+  renewal: { period: number; overrides: Override[] } | null;
+};
+
+export type OwedRow = Omit<Owed, 'resolution'> & {
+  subjectId: string;
+  actions: Action[];
+} & (PaymentDetails | { [K in keyof PaymentDetails]: null });
+
+function lookahead(limit: number) {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError('Invalid limit');
+  return limit + 1;
+}
 
 export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStorage) {
   // Only project the payment fields an operator needs. Provider evidence stays in storage.
@@ -15,7 +48,7 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
     const sub = link && subscriber?.subscriptions[link.sequence - 1];
     const checkoutId = stored.checkoutId ?? sub?.firstCheckoutId;
     const checkout = checkoutId ? await db.get('checkout', checkoutId) : null;
-    const seen = checkout?.payments.find((p) => p.payment.paymentId === stored.payment.paymentId);
+    const seen = stored.checkoutId ? checkout?.payments.find((p) => p.payment.paymentId === stored.payment.paymentId) : undefined;
     const fact = normalizePayment(stored, seen?.everSucceeded);
     const { paymentId, amountMinor, currency } = fact.payment;
     const row = {
@@ -41,9 +74,10 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
     return actions;
   }
 
-  async function openHolds(limit: number) {
-    const rows = [];
-    for (const stored of await db.openHolds(limit)) {
+  async function openHolds(limit: number): Promise<AttentionPage<HoldRow>> {
+    const rows: HoldRow[] = [];
+    const held = await db.openHolds(lookahead(limit));
+    for (const stored of held.slice(0, limit)) {
       if (stored.disposition.status !== 'held') continue;
       const { hold } = stored.disposition;
       const { fact, row, checkout, subscriber, sub } = await context(stored);
@@ -56,24 +90,39 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
           : [];
       if (allowed.length || (fact.checkoutId && checkout && !(await checkoutRefusal(db, checkout, fact, hold)))) actions.push('fulfilled');
       const renewal = allowed.length ? { period: period!, overrides: allowed } : null;
-      rows.push({ ...row, reason: hold.reason, detail: hold.detail ?? null, heldAtMs: hold.heldAtMs, actions, renewal });
+      rows.push({ ...row, proven: fact.succeeded, reason: hold.reason, detail: hold.detail ?? null, heldAtMs: hold.heldAtMs, actions, renewal });
     }
-    return rows;
+    return { rows, more: held.length > limit };
   }
 
-  async function openOwed(limit: number) {
+  async function openOwed(limit: number): Promise<AttentionPage<OwedRow>> {
     if (!subscriptions) throw Error('Subscriptions disabled');
-    const subscribers = await subscriptions.subscribersWithOpenOwed(limit);
+    const subscribers = await subscriptions.subscribersWithOpenOwed(lookahead(limit));
     const entries = subscribers.flatMap((owner) => owner.owed.filter((e) => !e.resolution).map((entry) => ({ owner, entry })));
-    const rows = [];
+    const rows: OwedRow[] = [];
     for (const { owner, entry } of entries.sort((a, b) => a.entry.openedAtMs - b.entry.openedAtMs).slice(0, limit)) {
       const stored = await db.get('payment', entry.paymentKey);
-      if (!stored) throw Error('Missing payment for open obligation');
+      const { paymentKey, kind, reason, openedAtMs } = entry;
+      const obligation = { paymentKey, kind, reason, openedAtMs, subjectId: owner.id };
+      if (!stored) {
+        rows.push({
+          ...obligation,
+          actions: [],
+          paymentId: null,
+          amountMinor: null,
+          currency: null,
+          refundableMinor: null,
+          order: null,
+          checkoutId: null,
+          subscription: null,
+        });
+        continue;
+      }
       const { fact, row } = await context(stored, owner);
       const actions: Action[] = entry.kind === 'refund' ? refunds(fact) : ['resolveOwed'];
-      rows.push({ ...row, kind: entry.kind, reason: entry.reason, openedAtMs: entry.openedAtMs, actions });
+      rows.push({ ...row, ...obligation, actions });
     }
-    return rows;
+    return { rows, more: entries.length > limit };
   }
 
   return { openHolds, openOwed };

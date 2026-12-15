@@ -6,6 +6,37 @@ import { february } from './sumit-world.js';
 
 export function attentionStories(target: StorageSuiteTarget, { describe, it }: StorageTestApi) {
   describe(target.name + ' operator attention', () => {
+    it('counts obligations within a subscriber and keeps rows whose payment is missing', async () => {
+      const w = new SubscriptionWorld(await target.create());
+      await w.start();
+      const owner = await w.buyer();
+      const api = w.runtime();
+      const entry = { kind: 'superseded' as const, reason: 'newer grant', resolution: null };
+      const owed = [
+        { ...entry, paymentKey: key(1), openedAtMs: 2 },
+        { ...entry, paymentKey: key(404), openedAtMs: 1 },
+      ];
+      assert(await w.storage.commit([{ ...owner, version: owner.version + 1, owed }]));
+      const first = await api.openOwed(1);
+      assert(first.more);
+      assert.equal(first.rows.length, 1);
+      const [missing] = first.rows;
+      assert.equal(missing.paymentKey, key(404));
+      assert.equal(missing.subjectId, owner.id);
+      assert.equal(missing.amountMinor, null);
+      assert.deepEqual(missing.actions, []);
+      assert.deepEqual(await api.resolveOwed(owner.id, key(404), 'superseded', review), { ok: false, reason: 'unavailable' });
+      const all = await api.openOwed(2);
+      assert.equal(all.more, false);
+      assert.deepEqual(all.rows[0], missing);
+      assert.equal(all.rows[1].paymentKey, key(1));
+      assert.deepEqual(all.rows[1].actions, ['resolveOwed']);
+      const resolve = () => api.resolveOwed(owner.id, key(1), 'superseded', review);
+      assert.deepEqual(await resolve(), { ok: true });
+      assert.deepEqual(await resolve(), { ok: false, reason: 'unavailable' });
+      assert.deepEqual(await api.openOwed(1), { rows: [missing], more: false });
+    });
+
     for (const renewal of [false, true])
       for (const wrongCurrency of [false, true]) {
         const reason = wrongCurrency ? 'wrong_currency' : 'wrong_amount';
@@ -25,7 +56,10 @@ export function attentionStories(target: StorageSuiteTarget, { describe, it }: S
             await runtime.settle('first.1');
           }
           const paymentKey = key(renewal ? 2 : 1);
-          const [hold] = await runtime.openHolds(1);
+          const { rows: [hold] } = await runtime.openHolds(1);
+          assert.equal(hold.proven, true);
+          assert.deepEqual(await runtime.openHolds(0), { rows: [], more: true });
+          assert.equal((await runtime.openHolds(1)).more, false);
           assert.equal(hold.paymentKey, paymentKey);
           assert.equal(hold.order?.id, 'first');
           assert.equal(hold.order.amountMinor, 4900);
@@ -48,7 +82,7 @@ export function attentionStories(target: StorageSuiteTarget, { describe, it }: S
           await w.drain();
           assert.equal(w.fulfilled.size, 0);
           assert.equal(w.grants.length, renewal ? 1 : 0);
-          assert.equal((await runtime.openHolds(1)).length, 1);
+          assert.equal((await runtime.openHolds(1)).rows.length, 1);
         });
       }
 
@@ -76,7 +110,8 @@ export function attentionStories(target: StorageSuiteTarget, { describe, it }: S
             check: async () => {
               await w.recover();
               const api = w.runtime();
-              const rows = await api.openOwed(1);
+              const { rows, more } = await api.openOwed(1);
+              assert.equal(more, false);
               assert.equal(rows.length, 1);
               const [entry] = rows;
               assert.equal(entry.kind, 'refund');
@@ -88,7 +123,7 @@ export function attentionStories(target: StorageSuiteTarget, { describe, it }: S
               assert.deepEqual(entry.actions, ['requestRefund', 'recordExternalRefund']);
               assert.equal([...w.alerts.values()].filter((a) => a.owedKind === 'refund' && a.paymentKey === key(2)).length, 1);
               assert((await w.refund(2, 4900)).ok);
-              assert.deepEqual(await api.openOwed(5), []);
+              assert.deepEqual(await api.openOwed(5), { rows: [], more: false });
             },
           };
         }, target.sample),
