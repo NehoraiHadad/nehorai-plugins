@@ -1,5 +1,20 @@
 # @nehorai/payments-postgres
 
+## 0.3.0
+
+### Minor Changes
+
+- d578ea2: Require the frozen price for held deliveries and remove the amount override. Check the new result.ok on resolveHold, resolveOwed and admitHeld. Identify alerts, notify operators of new obligations and expose openHolds and openOwed on the runtime. Both return { rows, more }. Holds show whether payment was proven and obligations with missing payments have no actions. Subscription stores must implement subscribersWithOpenOwed. Use the updated Postgres migration 0003 and index existing Firestore subscribers with open obligations.
+- 64b24fe: Track manual refunds, disputes and credit notes. Check result.ok on every refund operation. Replace refund notes on holds and owed entries with proof. Apply the third Postgres migration before upgrading any app. Update adapter peer ranges for the new core.
+
+### Patch Changes
+
+- 588279b: Serialize delivery by paymentKey and store refusals per attempt. Allow fulfil to report blocked delivery, hold the payment and notify the app through close after final resolution.
+- Updated dependencies [588279b]
+- Updated dependencies [d578ea2]
+- Updated dependencies [64b24fe]
+  - @nehorai/payments@0.8.0
+
 ## 0.2.1
 
 ### Patch Changes
