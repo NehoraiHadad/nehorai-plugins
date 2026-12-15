@@ -60,6 +60,8 @@ export type PaymentTaxInvoiceStatus = 'pending' | 'generated' | 'sent' | 'failed
  * ADD CONSTRAINT payment_transactions_user_id_fkey
  * FOREIGN KEY (user_id) REFERENCES your_users_table(id) ON DELETE CASCADE;
  * ```
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export const paymentTransactions = pgTable(
   'payment_transactions',

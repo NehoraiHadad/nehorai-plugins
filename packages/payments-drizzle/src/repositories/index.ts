@@ -32,6 +32,8 @@ import { DrizzleProviderHealthRepository } from './provider-health.drizzle-repos
 
 /**
  * Create all Drizzle repositories with a single database instance
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export function createDrizzleRepositories(db: DrizzleDB): IPaymentRepositories {
   return {

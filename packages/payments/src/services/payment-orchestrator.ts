@@ -94,6 +94,8 @@ export interface PaymentOrchestratorDeps {
  *
  * Standalone service for payment orchestration.
  * Supports full dependency injection for testing and customization.
+ *
+ * @deprecated No app calls the orchestrator; it is removed in @nehorai/payments 1.0. Use services.providers / services.webhookHandlers.
  */
 export class PaymentOrchestrator {
   private providers: Map<PaymentProvider, IPaymentProvider>
@@ -317,6 +319,8 @@ export class PaymentOrchestrator {
 
 /**
  * Create a payment orchestrator with custom dependencies
+ *
+ * @deprecated No app calls the orchestrator; it is removed in @nehorai/payments 1.0. Use services.providers / services.webhookHandlers.
  */
 export function createPaymentOrchestrator(deps: PaymentOrchestratorDeps): PaymentOrchestrator {
   return new PaymentOrchestrator(deps)

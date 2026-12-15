@@ -50,6 +50,8 @@ function mapToAuditLogEntry(row: typeof paymentAuditLog.$inferSelect): AuditLogE
 
 /**
  * Drizzle implementation of IAuditLogRepository
+ *
+ * @deprecated No app imports this and no app schema defines these tables; the core's Postgres storage adapter does not reuse it. Removed in @nehorai/payments-drizzle 1.0.
  */
 export class DrizzleAuditLogRepository implements IAuditLogRepository {
   constructor(private db: DrizzleDB) {}

@@ -54,6 +54,8 @@ interface ProviderRegistry {
  * @param services - PaymentServices instance to register into
  * @param config - Stripe configuration
  * @returns The same services object for chaining
+ *
+ * @deprecated No app calls addStripeProvider; it is removed in @nehorai/payments-stripe 1.0. Construct StripeProvider and StripeWebhookHandler directly.
  */
 export function addStripeProvider<T extends ProviderRegistry>(
   services: T,
