@@ -157,7 +157,7 @@ export function canSendCreate(s: Subscriber, attempt: ProviderAttempt, now: numb
   );
 }
 
-export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: number, policy: SubscriptionPolicy) {
+export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: number, policy: SubscriptionPolicy, sendOrders = true) {
   const change = edit(before);
   const s = change.subscriber;
   s.nextCheckAtMs = null;
@@ -194,7 +194,7 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
         alert(change, 'order_failed', `Unpaid ${order.terms!.reference}`, now);
       }
     }
-    if (order.retryAtMs !== null && order.retryAtMs <= now && !attempt) attempt = begin(change, order, now, policy);
+    if (sendOrders && order.retryAtMs !== null && order.retryAtMs <= now && !attempt) attempt = begin(change, order, now, policy);
     due(s, order.retryAtMs);
     due(s, order.nextReadAtMs);
     publish(change, sub, now, policy);

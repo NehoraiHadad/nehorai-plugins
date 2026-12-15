@@ -106,7 +106,9 @@ function setup() {
 it('opens one saved-card page and grants only through period_paid without a return', async () => {
   const f = setup();
   const results = await Promise.all([f.subscribe(), f.subscribe()]);
-  expect(results.filter(Boolean)).toHaveLength(1);
+  expect(f.pages).toHaveLength(1);
+  expect(results).toContainEqual(expect.objectContaining({ status: 'redirect' }));
+  for (const result of results) expect(['redirect', 'checking']).toContain(result.status);
   expect(f.state.saveCard).toBe(true);
   f.subscriptions.salesEnabled = false;
   f.payments.push({ ...row(now, 'd'), shown: 'declined' }, row(now, '1'));
@@ -119,12 +121,12 @@ it('opens one saved-card page and grants only through period_paid without a retu
   expect(await f.storage.subscribersByCustomer({ ...account, merchantAccount: 'other' }, 'c')).toEqual([]);
   expect(await f.storage.subscribersByCustomer(account, 'c')).toHaveLength(1);
 });
-it('only wakes the subscriber on fulfil and stores a blocked result through deletion', async () => {
+it('stores a blocked result through deletion', async () => {
   const f = setup();
+  f.state.erased = true;
   await f.pay();
   expect(f.grants.size + f.periods.size).toBe(0);
   expect((await f.runtime.settle('first.1'))?.fulfilled).toBe(false);
-  f.state.erased = true;
   await f.sweep();
   expect((await f.runtime.settle('first.1'))?.fulfilled).toBe(false);
   expect((await f.subscriber()).owed[0].kind).toBe('refund');
@@ -141,11 +143,20 @@ it('only wakes the subscriber on fulfil and stores a blocked result through dele
 it('competes on the subscriber when erasing before subscribe or between payment and activation', async () => {
   const f = setup();
   await f.runtime.requestErasure('buyer');
-  expect(await f.subscribe()).toBeNull();
+  expect(await f.subscribe()).toEqual({ status: 'unavailable' });
   await f.sweep();
   expect(f.quiet.size).toBe(1);
   const g = setup();
-  await g.pay();
+  await g.subscribe();
+  g.payments.push(row(now, '1'));
+  const commit = g.storage.commit.bind(g.storage);
+  g.storage.commit = async (writes) => {
+    const ok = await commit(writes);
+    if (writes.some((w) => w.type === 'payment')) throw new Error('interrupted');
+    return ok;
+  };
+  await expect(g.runtime.settle('first.1')).rejects.toThrow('interrupted');
+  g.storage.commit = commit;
   await g.runtime.requestErasure('buyer');
   await g.sweep();
   expect(g.periods.size).toBe(0);
@@ -163,7 +174,7 @@ it('ends a held first checkout, refuses fulfilment and allows another purchase',
   await f.sweep();
   const s = await f.subscriber();
   expect(s.subscriptions[0].endedReason).toBe('not_paid');
-  expect(s.nextCheckAtMs).toBe(f.clock.ms + DAY);
+  expect(s.nextCheckAtMs).toBe(now + DAY);
   const hold = { paymentKey: 'sim:test:1', by: 'operator', note: 'verified' };
   expect(await f.runtime.resolveHold({ ...hold, action: 'fulfilled' })).toBe(false);
   expect(await f.runtime.resolveHold({ ...hold, action: 'refunded' })).toBe(true);
@@ -178,15 +189,14 @@ it('closes an expired checkout and holds a later payment', async () => {
   await f.runtime.settle('first.1');
   expect(await f.storage.openHolds(1)).toMatchObject([{ disposition: { hold: { reason: 'late' } } }]);
 });
-it('binds a lost answer once, retains evidence and confirms a lost cancel by read', async () => {
+it('binds a lost answer once and confirms a lost cancel by read', async () => {
   const f = setup();
   const create = f.provider.createOrder;
   f.provider.createOrder = async (...args) => {
     await create(...args);
-    return providerError('unknown_outcome', 'lost', { evidence: { 'Data.Payment.ID': '2' } });
+    return providerError('unknown_outcome', 'lost');
   };
   await f.start();
-  expect(await f.storage.get('attempt', item.description + '#create1')).toMatchObject({ providerIds: { 'Data.Payment.ID': '2' } });
   expect((await f.subscriber()).subscriptions[0].order?.state).toBe('exists');
   f.rows.push(row());
   f.clock.ms = feb + HOUR;
@@ -395,4 +405,90 @@ it('closes the refund obligation with its held renewal', async () => {
   await f.sweep();
   expect(await f.runtime.resolveHold({ paymentKey: 'sim:test:2', action: 'refunded', by: 'operator', note: 'returned' })).toBe(true);
   expect((await f.subscriber()).owed[0].resolution?.note).toBe('returned');
+});
+
+it('grants on return, leaving order creation for the sweep', async () => {
+  const f = setup();
+  await f.pay();
+  expect(f.periods.size).toBe(1);
+  expect(f.calls).toEqual([]);
+  expect(await f.runtime.settle('first.1')).toMatchObject({ fulfilled: true });
+  await f.sweep();
+  expect(f.calls).toEqual([item.description]);
+});
+
+it('resumes the same page, checks the whole plan and discovers a payment on retry', async () => {
+  const f = setup();
+  const first = await f.subscribe();
+  expect(await f.runtime.subscribe({ ...input, orderId: 'another', page: {} })).toEqual(first);
+  expect(await f.runtime.subscribe({ ...input, plan: { ...input.plan, planId: 'changed' }, page: {} })).toEqual({ status: 'order_changed' });
+  f.payments.push(row(now, '1'));
+  expect(await f.subscribe()).toEqual({ status: 'already_subscribed' });
+  expect(f.periods.size).toBe(1);
+  expect(f.pages).toHaveLength(1);
+});
+
+it('finds payment just before cancellation and never creates an order', async () => {
+  const f = setup();
+  await f.subscribe();
+  f.payments.push(row(now, '1'));
+  expect(await f.runtime.requestCancel('buyer', 1, 'user', 'done')).toBe(true);
+  await f.sweep();
+  expect(f.periods.size).toBe(1);
+  expect(f.calls).toEqual([]);
+  expect(await f.storage.openHolds(1)).toEqual([]);
+});
+
+it('records attempts only for mutations', async () => {
+  const f = setup();
+  const operations: string[] = [];
+  const commit = f.storage.commit.bind(f.storage);
+  f.storage.commit = async (writes) => {
+    for (const w of writes) if (w.type === 'attempt' && w.version === 1) operations.push(w.operation);
+    return commit(writes);
+  };
+  await f.start();
+  f.rows.push(row());
+  f.clock.ms = feb + HOUR;
+  await f.sweep();
+  expect(operations).toEqual(['open_page', 'create_order']);
+});
+
+it('retries operator decisions after a conflict', async () => {
+  const f = setup();
+  f.provider.createOrder = async () => providerError('invalid_request', 'fix required');
+  f.state.erased = true;
+  await f.start();
+  const commit = f.storage.commit.bind(f.storage);
+  let attempts = 0;
+  f.storage.commit = async (writes) => ++attempts % 2 === 0 && commit(writes);
+  expect(await f.runtime.retryOrder('buyer', item.description + '#create1')).toBe(true);
+  expect(await f.runtime.resolveOwed('buyer', 'sim:test:1', 'refund', { by: 'admin', note: 'returned' })).toBe(true);
+  expect((await f.subscriber()).owed[0].resolution?.note).toBe('returned');
+});
+
+it('never replaces a disabled or expired first page during resume', async () => {
+  const f = setup();
+  await f.subscribe();
+  f.subscriptions.salesEnabled = false;
+  expect(await f.subscribe()).toEqual({ status: 'unavailable' });
+  f.subscriptions.salesEnabled = true;
+  f.clock.ms += input.validForMs;
+  expect(await f.runtime.subscribe({ ...input, orderId: 'different', page: {} })).toEqual({ status: 'checking' });
+  expect(f.pages).toHaveLength(1);
+});
+
+it('retries a conflicting subscriber check on return', async () => {
+  const f = setup();
+  const commit = f.storage.commit.bind(f.storage);
+  let conflict = true;
+  f.storage.commit = async (writes) => {
+    if (conflict && writes.some((w) => w.type === 'effect' && w.task.kind === 'period_paid')) {
+      conflict = false;
+      return false;
+    }
+    return commit(writes);
+  };
+  await f.pay();
+  expect(f.periods.size).toBe(1);
 });

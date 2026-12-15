@@ -64,7 +64,7 @@ export function subscriptionWorker(
     throw new Error(`Could not record answer for ${attempt.id}`);
   }
 
-  async function check(s: Subscriber, customer?: string) {
+  async function prepare(s: Subscriber, sendOrders: boolean, customer?: string) {
     const checkouts = [],
       facts = [],
       attempts = [];
@@ -93,7 +93,7 @@ export function subscriptionWorker(
       if (result.ok) orders.push({ customerId, readAtMs, items: result.value });
     }
     const quietEmitted = !!(await storage.get('effect', `provider_quiet:${s.id}`));
-    const decision = checkSubscriber(s, { checkouts, facts, attempts, orders, quietEmitted }, now(), policy);
+    const decision = checkSubscriber(s, { checkouts, facts, attempts, orders, quietEmitted }, now(), policy, sendOrders);
     if (decision.relistFromMs !== null) {
       const scan = (await storage.get('scan', scanId))!;
       decision.writes.push({
@@ -103,6 +103,11 @@ export function subscriptionWorker(
         nextCheckAtMs: now(),
       });
     }
+    return decision;
+  }
+
+  async function check(s: Subscriber, customer?: string) {
+    const decision = await prepare(s, true, customer);
     if ((await storage.commit(decision.writes)) && decision.attempt) await send(s.id, decision.attempt);
   }
 
@@ -138,5 +143,5 @@ export function subscriptionWorker(
       await work(p.id, () => decide(p));
     }
   }
-  return { run };
+  return { run, checkOnReturn: (s: Subscriber) => prepare(s, false) };
 }
