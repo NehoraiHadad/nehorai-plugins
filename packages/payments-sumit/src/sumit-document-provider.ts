@@ -52,6 +52,7 @@ import {
   type SumitListDocumentsData,
   type SumitListDocumentsRow,
 } from './sumit-document-types.js';
+import { instantOf } from './billing/read.js';
 
 const DOCUMENT_TYPE_TO_SUMIT: Record<DocumentType, SumitDocumentTypeCode> = {
   receipt: SUMIT_DOCUMENT_TYPE.RECEIPT,
@@ -106,15 +107,15 @@ function israelOffset(ms: number): number {
 /**
  * The instant a SUMIT document date names. The recorded rows carry Israel's offset
  * (`2026-09-16T00:00:00+03:00`); the swagger also shows a bare day (`2023-11-30`). A date with no
- * offset is Israel's calendar and clock, never the server's. Null when it is not a date.
+ * offset is Israel's calendar and clock, never the server's; of an hour that occurs twice when the
+ * clock goes back, the later one. Null when it is not a date (SUMIT's JSON is not checked before).
  */
-function sumitDateInstant(text: string): Date | null {
-  const hasOffset = /T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
-  const wall = Date.parse(hasOffset ? text : text.includes('T') ? `${text}Z` : `${text}T00:00:00Z`);
-  if (Number.isNaN(wall)) return null;
-  if (hasOffset) return new Date(wall);
-  // The offset at the instant itself, which near a clock change is not the offset at `wall`.
-  return new Date(wall - israelOffset(wall - israelOffset(wall)));
+function sumitDateInstant(raw: unknown): Date | null {
+  if (typeof raw !== 'string') return null;
+  const t = instantOf(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00` : raw);
+  if (t === null) return null;
+  // The offset at the instant itself, which near a clock change is not the offset at the wall clock.
+  return new Date(t.zoneless ? t.ms - israelOffset(t.ms - israelOffset(t.ms)) : t.ms);
 }
 
 function minorToMajor(amountMinor: number): number {
@@ -374,7 +375,7 @@ export class SumitDocumentProvider implements IDocumentProvider {
       documentId: String(row.DocumentID),
       documentNumber: row.DocumentNumber != null ? String(row.DocumentNumber) : String(row.DocumentID),
       downloadUrl: row.DocumentDownloadURL ?? undefined,
-      issuedAt: (row.Date ? sumitDateInstant(row.Date) : null) ?? new Date(),
+      issuedAt: sumitDateInstant(row.Date) ?? new Date(),
       type: documentTypeFromSumit(row.Type) ?? fallbackType,
     };
   }

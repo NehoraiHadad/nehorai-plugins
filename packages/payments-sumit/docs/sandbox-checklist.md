@@ -53,12 +53,14 @@ Rules for the run:
       payment that `payments/get` states (2026-12-15, 2 and 13 minutes after the payment, so not a
       lag of minutes; the adapter is right either way;
       `livePaidPaymentsList`). 0.10.0 judged the row alone, so it never reached `paid`.
-- [x] `payments/list` states `RecurringCustomerItemIDs` of a standing-order payment, so it never
-      holds a checkout in its window; `payments/get` leaves it null (2026-12-15, 2758875795;
+- [x] `payments/list` states `RecurringCustomerItemIDs` of a standing order's first payment, so it
+      does not hold a checkout in its window; `payments/get` leaves it null (2026-12-15, 2758875795;
       `liveRecurringPaymentListed`, `liveRecurringPaymentWhole`). A renewal is therefore linked to
-      its standing order from the listing, never from `getPayment`.
+      its standing order from the listing, never from `getPayment`. A scheduled renewal is not
+      recorded yet (section 2).
 - [x] The approval form of a valid payment: `Status` "000", `StatusDescription` ` (קוד 000)` and
-      an `AuthNumber`, in `payments/get` (2026-12-15). The adapter grants only on that form.
+      an `AuthNumber`, in `payments/get` (2026-12-15). `recurring/charge` words it `מאושר (קוד 000)` (section 2).
+      The adapter grants only on these two.
 - [x] The `Date` of a payment carries its offset (`+02:00`, Israel), to the second; the approved one
       is 2 seconds before its return reached us (2026-12-15).
 - [x] The page closes after a successful payment: opened again 13 minutes later, with days left to
@@ -94,14 +96,16 @@ Assumed today: `beginCheckout` moves no money and is safe to repeat (`idempotenc
       not shown at all (2026-12-15).
 - [ ] It charges the pinned method, not the customer's active one, and still does after a later
       declined attempt makes another card the active one.
-- [x] Without `Date_Start`: charged at once, a valid payment of the amount on the pinned method,
+- [x] Without `Date_Start`: charged at once, a valid payment of the amount on the method we
+      named (also the customer's active one, so this does not show which of the two decided),
       with the one created id in `Payment.RecurringCustomerItemIDs`; the document's id is beside the
       payment, whose own `DocumentID` is 0 (2026-12-15, item 2758875796; `liveRecurringToday`).
       Its `StatusDescription` is `מאושר (קוד 000)`, not the ` (קוד 000)` the reads show: 0.10.0
       judged that charge `unknown_outcome`.
 - [ ] A declined first payment: is `RecurringCustomerItemIDs` an explicit empty list, and no
       item created? (Today only an explicit `[]` with no document is `rejected`.) The approval carries
-      a word before its code here, so a decline may too; until recorded it is `unknown_outcome`.
+      a word before its code here, so a decline may too; worded that way it is `unknown_outcome`
+      until recorded.
 - [x] `recurring/cancel` answers with empty `Data`, and the item is listed at once with status 1
       under `IncludeInactive: true`; its `Date_NextBilling` stays (2026-12-15). Harness: `cancel <customerId> <recurringItemId>`.
 - [x] `recurring/listforcustomer` and `paymentmethods/getforcustomer` find the customer by our own
@@ -134,8 +138,8 @@ Assumed today: unknown. D18 condition (a) blocks go-live until this is shown.
 For each money call, simulate a lost response (send the call, drop the connection before
 reading the response, for example with a proxy), then reconcile.
 
-- [ ] `recurring/charge` lost: how long after the call does the item appear? It was listed
-      about a second after the answer (2026-12-15); no bound is documented (rule N2).
+- [ ] `recurring/charge` lost: how long after the call does the item appear? It was in
+      the listing read right after the answer (2026-12-15); no bound is documented (rule N2).
 - [x] `payments/list` window: UTC ISO text is read as the instant it names (2026-12-15, section 1).
 - [ ] `payments/list` paging: is a page always 1000 rows, and can a page be short before the
       last? (Swagger: "Add 1000 to StartIndex". Today a short page that promises more makes the

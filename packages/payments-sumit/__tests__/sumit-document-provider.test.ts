@@ -326,6 +326,18 @@ describe('SumitDocumentProvider', () => {
       expect(found?.issuedAt.toISOString()).toBe('2026-09-15T21:00:00.000Z');
     });
 
+    it('a document whose date is not one is still found, dated now', async () => {
+      for (const date of [1797379200000, {}, null, '2026-02-30', 'soon']) {
+        const answer = structuredClone(listDocumentsResponse);
+        for (const row of answer.Data!.Documents!) row.Date = date as string;
+        vi.stubGlobal('fetch', mockFetch(answer));
+        const before = Date.now();
+        const found = await new SumitDocumentProvider(config).findDocumentByExternalId({ externalId: 'CAPTURE-3C1234', type: 'receipt' });
+        expect(found?.documentId).toBe('2370285008');
+        expect(found?.issuedAt.getTime()).toBeGreaterThanOrEqual(before);
+      }
+    });
+
     it('reads a document date with no offset as Israel time, whatever the server zone', async () => {
       const serverZone = process.env.TZ;
       const cases = {

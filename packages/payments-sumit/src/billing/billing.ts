@@ -513,11 +513,10 @@ export class SumitBilling {
   /**
    * The standing order our reference created, among the customer's items
    * (`/billing/recurring/listforcustomer/` with `IncludeInactive`; one response, no paging).
-   * `found` when exactly one item carries our reference as its `Description` and every item could
-   * be read; `proven_absent` only from a readable listing in which no item may be ours; otherwise
-   * `unknown` with candidates. An item with another description is not ours: references are
-   * operation keys, and SUMIT keeps the description we send (unverified; until then such items are
-   * candidates).
+   * `found` when exactly one item carries our reference as its `Description` (SUMIT lists it as we
+   * sent it) and every item could be read, whatever other items say; `proven_absent` only when the
+   * customer has no item at all; otherwise `unknown` with candidates: a person may have edited a
+   * description in SUMIT.
    */
   async findRecurringByReference(reference: string, customer: SumitCustomerRef): Promise<ReadResult<Lookup<SumitStandingOrder>>> {
     return this.hide(await this.findRecurringByReferenceUnsafe(reference, customer));
