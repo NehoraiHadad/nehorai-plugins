@@ -129,6 +129,11 @@ describe('a decline is clean only in the form recorded live', () => {
     expect(await client(envelope(decline({}))).billing.subscribeOnSavedMethod(today)).toMatchObject({ ok: false, error: { kind: 'rejected', providerCode: '003' } });
   });
 
+  it('a declined create whose payment names an order cannot prove rejection (not recorded)', async () => {
+    const result = await client(envelope(decline({ RecurringCustomerItemIDs: [77] }))).billing.subscribeOnSavedMethod(today);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
   it('a description that is not the recorded form, or a status that is not an issuer code, is unclear', async () => {
     for (const p of [
       { Status: null, StatusDescription: 'מאושר' },

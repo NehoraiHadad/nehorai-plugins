@@ -193,7 +193,7 @@ export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecur
   const contradiction = paymentContradiction(payment);
   if (contradiction) return unclear(`payment ${payment.paymentId}: ${contradiction}`);
   if (judgedStatus(payment) === 'failed') {
-    const nothingCreated = created.state === 'value' && created.value.length === 0;
+    const nothingCreated = created.state === 'value' && created.value.length === 0 && payment.recurringItemIds.length === 0;
     if (!nothingCreated || !isAbsent(document) || !isAbsent(url)) return unclear(`payment ${payment.paymentId} is declined, but the answer shows a standing order or a document`);
     return { verdict: 'rejected', payment };
   }
