@@ -178,7 +178,7 @@ it('ends a held first checkout, refuses fulfilment and allows another purchase',
   expect(s.subscriptions[0].endedReason).toBe('not_paid');
   expect(s.nextCheckAtMs).toBe(now + DAY);
   const hold = { paymentKey: 'sim:test:1', by: 'operator', note: 'verified' };
-  expect(await f.runtime.resolveHold({ ...hold, action: 'fulfilled' })).toBe(false);
+  expect((await f.runtime.resolveHold({ ...hold, action: 'fulfilled' })).ok).toBe(false);
   expect(await f.runtime.refunds.recordExternalRefund(hold.paymentKey, proof(501))).toBeTruthy();
   expect(await f.runtime.subscribe({ ...input, orderId: 'second', page: {} })).toMatchObject({ status: 'redirect' });
 });
@@ -215,7 +215,8 @@ it('resolves a held renewal once and records superseded delivery with the comple
   const f = setup();
   await f.start();
   const r = row();
-  r.payment.amountMinor++;
+  r.shown = 'declined';
+  f.provider.getPayment = async () => providerOk(row());
   f.rows.push(r);
   f.clock.ms = feb + HOUR;
   await f.sweep();
@@ -224,11 +225,11 @@ it('resolves a held renewal once and records superseded delivery with the comple
     action: 'fulfilled' as const,
     by: 'operator',
     note: 'accepted',
-    override: 'amount' as const,
+    override: 'evidence' as const,
     period: 1,
   };
-  expect(await f.runtime.resolveHold(request)).toBe(true);
-  expect(await f.runtime.resolveHold(request)).toBe(false);
+  expect((await f.runtime.resolveHold(request)).ok).toBe(true);
+  expect((await f.runtime.resolveHold(request)).ok).toBe(false);
   f.state.last = 200;
   await f.sweep();
   expect((await f.subscriber()).owed[0].kind).toBe('superseded');

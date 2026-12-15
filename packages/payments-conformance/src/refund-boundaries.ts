@@ -89,8 +89,8 @@ export function refundBoundaries(target: StorageSuiteTarget, { describe, it }: S
             w.run((x) => x.refunds.recordProof(r.id, 'proven', proof), commits),
             w.run(
               async (x) => {
-                assert.equal(await x.resolveHold({ ...review, paymentKey, action: 'fulfilled', period: 1, override: 'amount' }), false);
-                assert.equal(await x.resolveHold({ ...review, paymentKey, action: 'dismissed' }), false);
+                assert.equal((await x.resolveHold({ ...review, paymentKey, action: 'fulfilled', period: 1, override: 'evidence' })).ok, false);
+                assert.equal((await x.resolveHold({ ...review, paymentKey, action: 'dismissed' })).ok, false);
               },
               ['get']
             ),

@@ -20,8 +20,9 @@ export function deliveryStories(target: StorageSuiteTarget, { describe, it }: St
     return w;
   }
   async function checkBlocked(w: SubscriptionWorld) {
-    const [fact] = await w.storage.openHolds(2);
+    const fact = await w.storage.get('payment', paymentKey);
     assert(fact?.disposition.status === 'held');
+    assert.equal(fact.disposition.hold.resolution, null);
     assert.equal(fact.disposition.hold.reason, 'blocked');
     assert.equal(fact.disposition.hold.detail, 'out of stock');
     assert.equal(w.fulfilled.size, 0);
@@ -52,7 +53,8 @@ export function deliveryStories(target: StorageSuiteTarget, { describe, it }: St
       'a manual retry can block again before the operator dismisses it',
       () =>
         everyInterleaving(async () => {
-          const w = await order(4899);
+          const w = await order();
+          w.pay({customerId:'different'});
           await w.runtime().settle(checkoutId);
           const worker = w.run(async (r) => {
             await retry(r);

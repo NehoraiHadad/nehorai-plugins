@@ -89,7 +89,7 @@ export function renewalStories(story: DefineStory) {
       w.advance(february + 8 * DAY);
       await w.drain();
       await w.held(2, 'unclear');
-      assert(await w.runtime().resolveHold({ ...review, paymentKey: key(2), action: 'dismissed' }));
+      assert((await w.runtime().resolveHold({ ...review, paymentKey: key(2), action: 'dismissed' })).ok);
       w.advance(w.unsureUntil);
     },
     scans,
@@ -116,7 +116,7 @@ export function renewalStories(story: DefineStory) {
       assert.equal(w.alerts.size, 0);
       assert.equal((await w.storage.get('checkout', 'other.1'))?.closedReason, 'unpaid');
       assert.equal((await w.storage.get('payment', key(2)))?.disposition.status, 'declined');
-      assert.equal(await w.runtime().resolveHold({ ...review, paymentKey: key(2), period: 1, override: 'evidence', action: 'fulfilled' }), false);
+      assert.equal((await w.runtime().resolveHold({ ...review, paymentKey: key(2), period: 1, override: 'evidence', action: 'fulfilled' })).ok, false);
     }
   );
   story(

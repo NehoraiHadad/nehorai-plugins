@@ -72,10 +72,10 @@ it('records clean declines without granting, holds contradictory ones', () => {
   const clean = decide(s, decline);
   expect(clean.alerts).toEqual([]);
   expect(clean.fact.disposition.status).toBe('declined');
-  expect(admitHeld(s, clean.fact, 1, 'evidence', resolution, policy)).toBeNull();
+  expect(admitHeld(s, clean.fact, 1, 'evidence', resolution, policy).ok).toBe(false);
   const conflict = decide(s, row(), decline);
   expect(conflict.fact.disposition).toMatchObject({ hold: { reason: 'unclear' } });
-  expect(admitHeld(s, conflict.fact, 1, 'evidence', resolution, policy)).toBeNull();
+  expect(admitHeld(s, conflict.fact, 1, 'evidence', resolution, policy).ok).toBe(false);
 });
 it('leaves a legacy refund final on a later successful renewal read', () => {
   const { subscriber } = live();
@@ -94,7 +94,7 @@ it('keeps unproven holds due after dismissal and alerts again on proof', () => {
   expect(decide(s, unsure).fact).toBeUndefined();
   const { next, fact } = decide(s, unsure, unsure, feb + 7 * DAY);
   expect(next.nextCheckAtMs).toBe(feb + 8 * DAY);
-  expect(admitHeld(s, fact, 1, 'evidence', resolution, policy)).toBeNull();
+  expect(admitHeld(s, fact, 1, 'evidence', resolution, policy).ok).toBe(false);
   if (fact.disposition.status === 'held') fact.disposition.hold.resolution = { ...resolution, action: 'dismissed' };
   const proven = decide(s, unsure, row(), feb + 8 * DAY, fact);
   expect(proven.alerts).toEqual(['payment_held']);
@@ -133,15 +133,16 @@ it('allows one explicit override only, never a paid period, erasure or the cutof
   const { subscriber: s } = live();
   const r = row();
   r.payment.currency = 'USD';
-  const { fact } = decide(s, r);
-  expect(fact.disposition).toMatchObject({ hold: { reason: 'wrong_amount' } });
-  expect(admitHeld(s, fact, 1, 'terms', resolution, policy)).toBeNull();
-  expect(admitHeld(s, fact, 1, 'amount', resolution, policy)).not.toBeNull();
-  expect(admitHeld(s, fact, 0, 'amount', resolution, policy)).toBeNull();
+  const wrong = decide(s, r).fact;
+  expect(wrong.disposition).toMatchObject({ hold: { reason: 'wrong_amount' } });
+  expect(admitHeld(s, wrong, 1, 'period', resolution, policy)).toEqual({ ok: false, reason: 'wrong_currency' });
+  const { fact } = decide(s, row(), row(feb + 32 * DAY));
+  expect(admitHeld(s, fact, 1, 'period', resolution, policy).ok).toBe(true);
+  expect(admitHeld(s, fact, 0, 'period', resolution, policy).ok).toBe(false);
   const erased = requestErasure({ ...input, subscriber: s }, policy)!.subscriber;
-  expect(admitHeld(erased, fact, 1, 'amount', resolution, policy)).toBeNull();
+  expect(admitHeld(erased, fact, 1, 'period', resolution, policy).ok).toBe(false);
   const stopped = requestCancel(s, 1, 'user', 'done', feb, policy)!.subscriber;
-  expect(admitHeld(stopped, fact, 1, 'amount', resolution, policy)).toBeNull();
+  expect(admitHeld(stopped, fact, 1, 'period', resolution, policy).ok).toBe(false);
   for (const sub of [erased, stopped]) {
     const late = decide(sub, row());
     expect(late.fact.disposition).toMatchObject({ hold: { reason: 'late' } });

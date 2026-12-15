@@ -1,6 +1,7 @@
+import { available, checkoutRefusal, type HoldResult } from './holds.js';
 import { closeUndelivered, finishBlocked } from './delivery.js';
 import { manualRefunds, remindOperators } from './refunds.js';
-import { fullyReversed, readPayment, reversedMinor, type RefundHandlers } from './reversals.js';
+import { fullyReversed, readPayment, type RefundHandlers } from './reversals.js';
 import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOwed, type Change } from './lifecycle.js';
 import { retryOrder } from './orders.js';
 import { admitHeld, type Override } from './renewal.js';
@@ -311,34 +312,34 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
 
   /**
    * Record a person's decision once. Only reversal proof can mark a hold refunded.
-   * Returns false if there is no open hold or the order cannot be fulfilled from this checkout.
+   * Recheck eligibility on every attempt, including after an operator saw the hold.
    */
-  async function resolveHold({ paymentKey: id, action, by, note, period, override }: ResolveHoldInput): Promise<boolean> {
+  async function resolveHold({ paymentKey: id, action, by, note, period, override }: ResolveHoldInput): Promise<HoldResult> {
+    const unavailable = { ok: false, reason: 'unavailable' } as const;
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
       const fact = await readPayment(storage, id);
-      if (fact?.disposition.status !== 'held' || fact.disposition.hold.resolution !== null) return false;
-      if (action !== 'fulfilled' && action !== 'dismissed') return false;
-      if (fact.reservedMinor || fact.disputedMinor || reversedMinor(fact)) return false;
+      if (fact?.disposition.status !== 'held' || fact.disposition.hold.resolution !== null) return unavailable;
+      if (action !== 'fulfilled' && action !== 'dismissed') return unavailable;
+      if (!available(fact)) return unavailable;
       const atMs = now();
       const hold = { ...fact.disposition.hold, resolution: { action, by, note, atMs } };
       const writes: PaymentsRecord[] = [{ ...fact, version: fact.version + 1, disposition: { status: 'held', hold } }];
       if (action === 'fulfilled') {
         const { checkoutId, payment, account } = fact;
         if (checkoutId === null) {
-          if (!subscriptions || !fact.subscription || period === undefined || !override) return false;
+          if (!subscriptions || !fact.subscription || period === undefined || !override) return unavailable;
           const subscriber = await storage.get('subscriber', fact.subscription.subjectId);
-          if (!subscriber) return false;
+          if (!subscriber) return unavailable;
           const admission = admitHeld(subscriber, fact, period, override, hold.resolution, subscriptions.policy);
-          if (!admission) return false;
-          if (await storage.commit(admission)) return true;
+          if (!admission.ok) return admission;
+          if (await storage.commit(admission.writes)) return { ok: true };
           continue;
         }
         const checkout = await storage.get('checkout', checkoutId);
-        if (!checkout || checkout.order.kind === 'subscription_first' || checkout.closedReason === 'superseded') return false;
-        const retry = hold.reason === 'blocked' && checkout.winningPaymentId === payment.paymentId;
-        if (checkout.state === 'paid' && !retry) return false;
-        if (checkout.closedReason === 'held' && (await storage.get('effect', 'close:' + checkoutId))) return false;
-        const fulfilKey = retry ? `fulfil-retry:${fact.version}:${id}` : `fulfil:${id}`;
+        if (!checkout) return unavailable;
+        const reason = await checkoutRefusal(storage, checkout, fact, hold);
+        if (reason) return { ok: false, reason };
+        const fulfilKey = hold.reason === 'blocked' ? `fulfil-retry:${fact.version}:${id}` : `fulfil:${id}`;
         // Compete on the checkout too: two different holds cannot both win the order.
         writes.push(
           { ...checkout, fulfilKey, version: checkout.version + 1, state: 'paid', closedReason: null, winningPaymentId: payment.paymentId, updatedAtMs: atMs },
@@ -347,7 +348,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       } else {
         await closeUndelivered(storage, fact, writes, atMs);
       }
-      if (await storage.commit(writes)) return true;
+      if (await storage.commit(writes)) return { ok: true };
     }
     throw new Error(`Could not resolve hold ${id}`);
   }

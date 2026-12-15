@@ -105,7 +105,7 @@ export function subscriptions(
       async (w) => {
         await w.held(1, 'wrong_amount');
         assert.equal((await w.first()).endedReason, 'not_paid');
-        assert.equal(await w.runtime().resolveHold({ ...review, paymentKey: key(1), action: 'fulfilled' }), false);
+        assert.equal((await w.runtime().resolveHold({ ...review, paymentKey: key(1), action: 'fulfilled' })).ok, false);
         w.advance(w.nowMs + 8 * DAY);
         await w.drain();
         const n = w.observations;

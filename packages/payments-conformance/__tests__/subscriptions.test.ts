@@ -121,7 +121,7 @@ describe('a charge before the stop, judged after the subscription ended', () => 
     await w.drain();
     await w.held(2, 'late');
     expect((await w.buyer()).owed).toContainEqual(expect.objectContaining({ kind: 'refund', paymentKey: key(2) }));
-    expect(await w.runtime().resolveHold({ ...review, paymentKey: key(2), period: 1, override: 'evidence', action: 'fulfilled' })).toBe(false);
+    expect((await w.runtime().resolveHold({ ...review, paymentKey: key(2), period: 1, override: 'evidence', action: 'fulfilled' })).ok).toBe(false);
     await checkLedger(w);
   });
   it('still gives the month after a second checkout was abandoned, and sells no second subscription meanwhile', async () => {

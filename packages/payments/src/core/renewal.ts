@@ -1,11 +1,13 @@
-import { normalizePayment, initialBalance, reversedMinor } from './reversals.js';
+import { available, priceMismatch, type HoldRefusal } from './holds.js';
+import { normalizePayment, initialBalance } from './reversals.js';
 import { alertEffect } from './effects.js';
 import { alert, edit, grant, owe, publish, type Change } from './lifecycle.js';
 import { DAY, HOUR, instant, periodAt } from './periods.js';
 import type { Hold, HoldReason, PaymentFact, PaymentsRecord } from './records.js';
 import type { PendingPayment, RenewalEvidence, RenewalLookup, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
 
-export type Override = 'amount' | 'terms' | 'period' | 'evidence';
+export const overrides = ['terms', 'period', 'evidence'] as const;
+export type Override = typeof overrides[number];
 
 const proven = (lookup: RenewalLookup) => lookup.shown === 'succeeded' || lookup.shown === 'declined';
 
@@ -42,7 +44,7 @@ function judge(s: Subscriber, sub: Subscription, evidence: RenewalEvidence, peri
   if (period === null || (override !== 'period' && (at === null || periodAt(sub.schedule!, at) !== period))) return 'unclear';
   if (period < sub.periods.length) return 'duplicate';
   if (period !== sub.periods.length) return 'unclear';
-  if (override !== 'amount' && (p.amountMinor !== terms.amountMinor || p.currency !== terms.currency)) return 'wrong_amount';
+  if (priceMismatch(p, terms)) return 'wrong_amount';
   return null;
 }
 
@@ -130,6 +132,18 @@ export function decidePayment(
   return [...writes, fact, ...change.writes];
 }
 
+export function renewalRefusal(before: Subscriber, fact: PaymentFact, period: number, override: Override): HoldRefusal | null {
+  const { subscription: link, disposition, evidence } = fact;
+  if (!link || link.subjectId !== before.id || !evidence || disposition.status !== 'held' || disposition.hold.resolution) return 'unavailable';
+  const sub = before.subscriptions[link.sequence - 1];
+  const terms = sub?.order?.terms;
+  if (!terms) return 'unavailable';
+  const mismatch = priceMismatch(fact.payment, terms) ?? priceMismatch(evidence.lookup.payment, terms);
+  if (mismatch) return mismatch;
+  if (!available(fact) || disposition.hold.reason === 'late' || !overrides.includes(override)) return 'unavailable';
+  return judge(before, sub, evidence, period, override) ? 'unavailable' : null;
+}
+
 export function admitHeld(
   before: Subscriber,
   fact: PaymentFact,
@@ -137,24 +151,14 @@ export function admitHeld(
   override: Override,
   resolution: NonNullable<Hold['resolution']>,
   policy: SubscriptionPolicy
-): PaymentsRecord[] | null {
+): { ok: true; writes: PaymentsRecord[] } | { ok: false; reason: HoldRefusal } {
   fact = normalizePayment(fact);
-  const { subscription: link, disposition, evidence } = fact;
-  if (
-    fact.reservedMinor > 0 || fact.disputedMinor > 0 || reversedMinor(fact) > 0 ||
-    !link ||
-    link.subjectId !== before.id ||
-    !evidence ||
-    disposition.status !== 'held' ||
-    disposition.hold.resolution ||
-    // Its refund is already owed.
-    disposition.hold.reason === 'late' ||
-    resolution.action !== 'fulfilled'
-  )
-    return null;
+  const reason = renewalRefusal(before, fact, period, override);
+  if (reason) return { ok: false, reason };
+  const { subscription: link, disposition } = fact;
+  if (!link || disposition.status !== 'held' || resolution.action !== 'fulfilled') return { ok: false, reason: 'unavailable' };
   const change = edit(before);
   const sub = change.subscriber.subscriptions[link.sequence - 1];
-  if (judge(change.subscriber, sub, evidence, period, override)) return null;
   admit(change, sub, fact, period, resolution.atMs, policy);
   change.writes.push({
     ...fact,
@@ -162,5 +166,5 @@ export function admitHeld(
     subscription: { ...link, period },
     disposition: { status: 'held', hold: { ...disposition.hold, resolution } },
   });
-  return change.writes;
+  return { ok: true, writes: change.writes };
 }

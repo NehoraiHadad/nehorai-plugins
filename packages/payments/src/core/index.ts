@@ -31,6 +31,7 @@ export {
 export { EFFECT_ALERT_TRIES, claimEffect, completeEffect, failEffect, type EffectHandlers } from './effects.js';
 export type { CheckoutProvider } from './provider.js';
 export * from './runtime.js';
+export type { HoldResult, HoldRefusal } from './holds.js';
 export { InMemoryPaymentsStorage } from './memory.js';
 export type * from './subscriptions.js';
 export { israelDate, israelTime, periodAt, periodEnd, scheduleFor } from './periods.js';

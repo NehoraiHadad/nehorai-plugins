@@ -43,7 +43,7 @@ it('preserves legacy checkout evidence when an operator dismisses an unclear hol
   const legacy = (await f.storage.get('payment', paymentKey))!;
   for (const field of Object.keys(initialBalance(true))) Reflect.deleteProperty(legacy, field);
   expect(await f.storage.commit([{ ...legacy, version: legacy.version + 1 }])).toBe(true);
-  expect(await f.runtime.resolveHold({ paymentKey, action: 'dismissed', by: 'staff', note: 'reviewed' })).toBe(true);
+  expect((await f.runtime.resolveHold({ paymentKey, action: 'dismissed', by: 'staff', note: 'reviewed' })).ok).toBe(true);
   expect((await f.runtime.refunds.recordExternalRefund(paymentKey, proof()))?.state).toBe('proven');
 });
 
@@ -122,11 +122,11 @@ it('keeps a partial hold open, blocks resolution and claims each document once',
   const key = 'sim:test:2';
   const hold = { by: 'staff', paymentKey: key, note: 'review' };
   const r = (await api.requestRefund({ ...request, paymentKey: key, amountMinor: 120 }))!;
-  expect(await runtime.resolveHold({ ...hold, action: 'dismissed' })).toBe(false);
+  expect((await runtime.resolveHold({ ...hold, action: 'dismissed' })).ok).toBe(false);
   await api.claimRefund(r.id, 'one');
   await api.recordProof(r.id, 'proven', proof(120));
   expect(await storage.openHolds(5)).toHaveLength(1);
-  expect(await runtime.resolveHold({ ...hold, action: 'dismissed' })).toBe(false);
+  expect((await runtime.resolveHold({ ...hold, action: 'dismissed' })).ok).toBe(false);
   const next = (await api.recordExternalRefund(key, proof(380, 'return-2')))!;
   expect(await storage.openHolds(5)).toHaveLength(0);
   expect(await storage.get('effect', 'reversed:' + next.id)).toBeNull();
