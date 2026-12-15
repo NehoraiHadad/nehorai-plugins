@@ -155,8 +155,7 @@ export interface SumitBillingPayment {
   providerStatusDescription: string | null;
 }
 
-/** The payments a checkout's window shows, by reference. */
-export interface CheckoutPayments {
+interface PaymentListing {
   /** When reading the listing began. */
   listedFrom: Date;
   /** The window listed (`Date_From`, `Date_To`): a payment dated outside it contradicts the listing. */
@@ -166,8 +165,19 @@ export interface CheckoutPayments {
    * listed twice. Says nothing of whether each row could be read: see `unreadable`.
    */
   complete: boolean;
-  /** Rows that could not be read as a payment, and valid attempts payments/get could not read whole. */
+  /** Rows that could not be read, including checkout attempts that could not be read whole. */
   unreadable: number;
+}
+
+/** Every readable payments/list row on the account, before any payments/get calls. */
+export interface AccountPayments extends PaymentListing {
+  payments: SumitBillingPayment[];
+  /** Unreadable rows whose payment id could still be read. */
+  unreadableIds: string[];
+}
+
+/** The payments a checkout's window shows, by reference. */
+export interface CheckoutPayments extends PaymentListing {
   /**
    * The ids of those rows that read as another checkout's (another reference) with a readable id:
    * each may be a version of the payment it names. Also the ids of valid attempts of ours that

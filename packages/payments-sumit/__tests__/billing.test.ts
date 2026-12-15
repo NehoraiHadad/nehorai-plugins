@@ -26,6 +26,7 @@ import {
   liveCheckoutReturn,
   livePaidPaymentsList,
   livePaymentsGet,
+  liveTokenDecline,
   livePaymentsList,
   LATER_ORDER_REFERENCE,
   TODAY_ORDER_REFERENCE,
@@ -266,6 +267,33 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
     const both = envelope(listData([liveBillingApprovalListed, liveRecurringPaymentListed]));
     const paid = await recorder(both, envelope({ Payment: liveBillingApproval })).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
     expect(paid.ok && checkoutOutcome(paid.value, AMOUNT).status).toBe('paid');
+  });
+
+  it('reads a decline naming a standing order as failed unless it also names a document (not recorded)', async () => {
+    const decline = { ...liveTokenDecline, RecurringCustomerItemIDs: [77] };
+    const { client } = recorder(envelope({ Payment: decline }), envelope({ Payment: { ...decline, DocumentID: 42 } }));
+    expect(await client.getPayment(String(decline.ID))).toMatchObject({ value: { status: 'failed', recurringItemIds: ['77'] } });
+    expect(await client.getPayment(String(decline.ID))).toMatchObject({ value: { status: 'unknown' } });
+  });
+
+  it('lists recorded account rows with their customers, references and order ids without fetching details', async () => {
+    const { client, sent } = recorder(envelope(listData([liveBillingApprovalListed, liveRecurringPaymentListed])));
+    expect(await client.listPayments(window)).toMatchObject({ ok: true, value: {
+      complete: true, unreadable: 0, unreadableIds: [], payments: [
+        { customerId: String(liveBillingApprovalListed.CustomerID), reference: DECLINED_PAGE_REFERENCE, recurringItemIds: [] },
+        { customerId: String(liveRecurringPaymentListed.CustomerID), reference: null, recurringItemIds: ['2758875796'] },
+      ],
+    } });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('counts unreadable rows separately from missing pages (not recorded)', async () => {
+    const rows = [liveRecurringPaymentListed, { ...liveBillingApprovalListed, Amount: 'bad' }];
+    const { client } = recorder(envelope(listData(rows)), envelope(listData(rows, true)));
+    expect(await client.listPayments(window)).toMatchObject({ value: {
+      complete: true, unreadable: 1, unreadableIds: [String(liveBillingApprovalListed.ID)], payments: [{ recurringItemIds: ['2758875796'] }],
+    } });
+    expect(await client.listPayments(window)).toMatchObject({ value: { complete: false, unreadable: 1 } });
   });
 
   it('lists the recorded canceled and waiting orders with their terms', async () => {
