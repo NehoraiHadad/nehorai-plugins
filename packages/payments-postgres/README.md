@@ -41,7 +41,7 @@ const storage = createPostgresPaymentsStorage(async (fn, args) => {
 ## Drizzle with node-postgres
 
 Bind the records array as a single JSON string cast to `jsonb` so the driver
-doesn't encode it as a Postgres array. The six list functions return
+doesn't encode it as a Postgres array. The list functions return
 `SETOF jsonb`. Collect all their rows, including zero rows for an empty list.
 
 ```ts

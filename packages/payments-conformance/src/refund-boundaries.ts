@@ -84,6 +84,9 @@ export function refundBoundaries(target: StorageSuiteTarget, { describe, it }: S
           const api = w.runtime().refunds;
           const r = (await api.requestRefund({ paymentKey, requestId: 'a', reason: 'return', by: 'admin', amountMinor: 1, currency: 'ILS' }))!;
           assert(await api.claimRefund(r.id, 'staff'));
+          const [reserved] = await w.runtime().openHolds(1);
+          assert.deepEqual(reserved.actions, ['requestRefund']);
+          assert.equal(reserved.refundableMinor, 4900);
           const proof = { ...money, amountMinor: 1 };
           const parties = [
             w.run((x) => x.refunds.recordProof(r.id, 'proven', proof), commits),
@@ -101,6 +104,7 @@ export function refundBoundaries(target: StorageSuiteTarget, { describe, it }: S
             check: async () => {
               assert(await api.recordProof(r.id, 'proven', proof));
               assert.equal((await w.storage.openHolds(5)).length, 1);
+              assert.deepEqual((await w.runtime().openHolds(1))[0].actions, ['requestRefund', 'recordExternalRefund']);
               assert(await api.recordExternalRefund(paymentKey, { ...money, reference: 'rest' }));
               assert.equal((await w.storage.openHolds(5)).length, 0);
               assert.equal((await w.first()).periods.length, 1);

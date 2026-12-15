@@ -47,6 +47,9 @@ export function deliveryStories(target: StorageSuiteTarget, { describe, it }: St
               await w.recover();
               await checkBlocked(w);
               assert.equal(w.refusals.size, 1);
+              const [hold] = await w.runtime().openHolds(1);
+              assert(hold.actions.includes('fulfilled'));
+              assert.equal(hold.detail, 'out of stock');
             },
           };
         }, target.sample),

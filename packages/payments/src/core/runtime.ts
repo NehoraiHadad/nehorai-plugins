@@ -1,3 +1,4 @@
+import { attention } from './attention.js';
 import { available, checkoutRefusal, type HoldResult } from './holds.js';
 import { closeUndelivered, finishBlocked } from './delivery.js';
 import { manualRefunds, remindOperators } from './refunds.js';
@@ -415,6 +416,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
 
   return {
     refunds,
+    ...attention(storage, options.subscriptions ? options.storage : undefined),
     startCheckout,
     settle,
     settleReference,

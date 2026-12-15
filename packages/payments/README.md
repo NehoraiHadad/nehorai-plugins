@@ -1,5 +1,34 @@
 # Shared payments core
 
+## Operator actions
+
+On the server, use `payments.openHolds(limit)` and, with subscriptions configured,
+`payments.openOwed(limit)`. Each returns at most `limit` entries, oldest first.
+Rows include the payment key and id, paid amount and currency, remaining refundable
+balance, subject, frozen order, reason and available actions. A renewal uses its
+subscription's original order. Authorize the operator in the app and expose only
+the fields needed by the UI. Keep app checks such as stock, quotes and erasure.
+
+Actions are a snapshot. The core checks again on write. For a held renewal use the
+offered `renewal.period` and one of `renewal.overrides`. The amount and currency
+must always match. Use the named refund methods below for refund actions.
+Only `late_grant` and `superseded` obligations accept `resolveOwed`.
+
+**Upgrade** — check `result.ok` on every call to `resolveHold`. Both success and
+refusal are objects. The pure `admitHeld` also returns `ok` and only success has
+`writes`. Remove the old `amount` override.
+
+```ts
+const result = await payments.resolveHold({ paymentKey, action: 'fulfilled', by, note })
+if (!result.ok) return result.reason // wrong_amount, wrong_currency or unavailable
+```
+
+Alerts include `subjectId`, `orderId` and `orderKind` when known. Older alerts
+and account-wide problems may lack them. Every newly opened obligation has one
+alert with `owedKind` and `paymentKey`. A late grant or held renewal uses its
+existing alert for this. Deduplicate by the effect key. Consult the live queue
+before acting because a proof may have settled the obligation in the meantime.
+
 ## When delivery is blocked
 
 For ordinary checkouts, return nothing from `fulfil` after delivery. Throw for a
