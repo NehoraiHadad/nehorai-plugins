@@ -322,9 +322,46 @@ describe('SumitDocumentProvider', () => {
         type: 'receipt',
         downloadUrl: 'https://pay.sumit.co.il/xa5jvr/a/history/1377fm7-2cdd3b4ef3/?download=2370285008&downloadkey=1377fm8&original=true',
       });
-      // SUMIT dates carry no zone; parsed as local midnight of that calendar day.
-      expect(found?.issuedAt.getDate()).toBe(16);
-      expect(found?.issuedAt.getMonth()).toBe(8);
+      // The recorded row says 2026-09-16T00:00:00+03:00: midnight in Israel, whatever the server's zone.
+      expect(found?.issuedAt.toISOString()).toBe('2026-09-15T21:00:00.000Z');
+    });
+
+    it('a document whose date is not one is still found, dated now', async () => {
+      for (const date of [1797379200000, {}, null, '2026-02-30', 'soon']) {
+        const answer = structuredClone(listDocumentsResponse);
+        for (const row of answer.Data!.Documents!) row.Date = date as string;
+        vi.stubGlobal('fetch', mockFetch(answer));
+        const before = Date.now();
+        const found = await new SumitDocumentProvider(config).findDocumentByExternalId({ externalId: 'CAPTURE-3C1234', type: 'receipt' });
+        expect(found?.documentId).toBe('2370285008');
+        expect(found?.issuedAt.getTime()).toBeGreaterThanOrEqual(before);
+      }
+    });
+
+    it('reads a document date with no offset as Israel time, whatever the server zone', async () => {
+      const serverZone = process.env.TZ;
+      const cases = {
+        '2026-09-16': '2026-09-15T21:00:00.000Z', // summer, +03:00
+        '2026-09-16T00:00:00': '2026-09-15T21:00:00.000Z',
+        '2026-12-16T00:00:00': '2026-12-15T22:00:00.000Z', // winter, +02:00
+        '2026-03-27T00:00:00': '2026-03-26T22:00:00.000Z', // the clock moves at 02:00 that day
+        '2026-03-27T03:30:00': '2026-03-27T00:30:00.000Z',
+      };
+      try {
+        for (const zone of ['UTC', 'Asia/Jerusalem', 'America/New_York']) {
+          process.env.TZ = zone;
+          for (const [date, instant] of Object.entries(cases)) {
+            const answer = structuredClone(listDocumentsResponse);
+            for (const row of answer.Data!.Documents!) row.Date = date;
+            vi.stubGlobal('fetch', mockFetch(answer));
+            const found = await new SumitDocumentProvider(config).findDocumentByExternalId({ externalId: 'CAPTURE-3C1234', type: 'receipt' });
+            expect(found?.issuedAt.toISOString(), `${date} in ${zone}`).toBe(instant);
+          }
+        }
+      } finally {
+        if (serverZone === undefined) delete process.env.TZ;
+        else process.env.TZ = serverZone;
+      }
     });
 
     it('returns null when nothing matches and stops at the last page', async () => {

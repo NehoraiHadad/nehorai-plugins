@@ -44,24 +44,37 @@ Rules for the run:
       2026-12-15: the declined page is `not_paid` with its one decline (2756977053, code 003,
       method 2756977052); the expired page is `not_paid` with nothing; both listings complete
       and readable.
-- [ ] An approved payment on the page: the return parameters (`OG-PaymentID`,
-      `OG-CustomerID`, `OG-ExternalIdentifier`), `getPayment` on it, the document, the saved
-      card and its expiry. Does the approved payment carry our reference in
-      `Payment.ExternalIdentifier`, as the declined ones do? (`checkoutOutcome` relies on it.)
-- [ ] The approval form of a valid payment: is `Status` "000" and is `AuthNumber` set? The
-      adapter grants only on that form (`paymentContradiction`); a valid payment in another
-      form reads as `unknown`, so if the live form differs, adjust the rule from the recording.
-- [ ] The `Date` of a payment: its offset (or none) and its zone, against the window and the
-      charge time the adapter checks it against.
-- [ ] Does the page stay payable after a successful payment? (If so, a second valid payment on
-      one reference is `paid_more_than_once`, which the app holds for a refund.)
+- [x] An approved payment on the page (2757603165, 1 ILS, card ****9154, 2026-12-15 06:56:59Z):
+      it carries our reference in `ExternalIdentifier`, has a document, and its card is saved on
+      the customer with its expiry, under the payment's own `PaymentMethod.ID`. The return carries
+      `OG-PaymentID`, `OG-CustomerID`, `OG-ExternalIdentifier`, `OG-PaymentType` and
+      `OG-DocumentNumber` (`liveBillingApproval`, `liveCheckoutReturn`).
+- [x] `payments/list` leaves out the `AuthNumber` (null) and `DocumentID` (0) of an approved
+      payment that `payments/get` states (2026-12-15, 2 and 13 minutes after the payment, so not a
+      lag of minutes; the adapter is right either way;
+      `livePaidPaymentsList`). 0.10.0 judged the row alone, so it never reached `paid`.
+- [x] `payments/list` states `RecurringCustomerItemIDs` of a standing order's first payment, so it
+      does not hold a checkout in its window; `payments/get` leaves it null (2026-12-15, 2758875795;
+      `liveRecurringPaymentListed`, `liveRecurringPaymentWhole`). A renewal is therefore linked to
+      its standing order from the listing, never from `getPayment`. A scheduled renewal is not
+      recorded yet (section 2).
+- [x] The approval form of a valid payment: `Status` "000", `StatusDescription` ` (קוד 000)` and
+      an `AuthNumber`, in `payments/get` (2026-12-15). `recurring/charge` words it `מאושר (קוד 000)` (section 2).
+      The adapter grants only on these two.
+- [x] The `Date` of a payment carries its offset (`+02:00`, Israel), to the second; the approved one
+      is 2 seconds before its return reached us (2026-12-15).
+- [x] The page closes after a successful payment: opened again 13 minutes later, with days left to
+      its expiry, it shows "הדף לא פעיל" (2026-12-15). Two submissions at the same moment, from two
+      tabs, are not tested; two valid payments on one reference are `paid_more_than_once`.
 - [ ] Which test cards the test terminal approves: entries 2 (Mastercard ****0772, code 004),
       7 (Visa ****1341, invalid on the page), 8 (Visa ****4982, code 003), 5 (****9154, hung)
       and 11 (****8378, hung, entered with an expired date) of SUMIT's published list all
-      failed (2026-12-14). SUMIT documents no approving card.
+      failed (2026-12-14). A payment on ****9154 was approved on 2026-12-15. SUMIT documents no
+      approving card.
 - [ ] Is there a length limit on `RedirectURL` or `ExternalIdentifier`? (None is documented.)
-- [ ] Does `payments/list` filter `Date_From`/`Date_To` on `Payment.Date`? The adapter takes a row
-      dated outside the window as a listing that contradicts the query (incomplete).
+- [x] `payments/list` filters `Date_From`/`Date_To` on `Payment.Date` as instants: the payment dated
+      08:56:59+02:00 is listed for 06:50-07:00Z, and not for 06:00-06:30Z or 08:50-09:00Z
+      (2026-12-15). A row dated outside the window makes the listing incomplete.
 - [ ] Does the return carry anything that proves it came from SUMIT (a signature)? Today it is
       a hint only: nothing is granted from it, only from a judged read.
 
@@ -70,27 +83,43 @@ Assumed today: `beginCheckout` moves no money and is safe to repeat (`idempotenc
 
 ## 2. Standing order (`subscribeOnSavedMethod`, `cancelRecurring`)
 
-- [ ] How far a charge's `Payment.Date` is from our clock: the adapter allows 5 minutes either
-      side of the call (`CLOCK_SKEW_MS`), an assumption until the first live charge.
+- [x] A charge's `Payment.Date` against our clock: 0.4 seconds after sending, within the call
+      (2026-12-15). The adapter allows 5 minutes either side (`CLOCK_SKEW_MS`).
 
-- [ ] `recurring/charge` with `PaymentMethod: { ID }` and `Date_Start` one month ahead: is
-      nothing charged today (`Payment` null, no document), and is exactly one id in
-      `RecurringCustomerItemIDs`? (Today that is the only `ok` with a later start.) Harness:
-      `subscribe <customerId> <paymentMethodId>`.
+- [x] `recurring/charge` with `PaymentMethod: { ID }` and a later `Date_Start` (the next day):
+      nothing charged (`Payment` and `DocumentID` null), one id in `RecurringCustomerItemIDs`,
+      the item listed with status 12 (2026-12-15, item 2758875622; `liveRecurringLater`). Harness:
+      `subscribe <customerId> <paymentMethodId> <YYYY-MM-DD>`.
+- [ ] That item's first scheduled charge: its date, the card it took, and how the listing shows it.
+- [x] A new card replaces the active one: after the approval on ****9154, `getforcustomer` shows it
+      alone, with `InactivePaymentMethods` null; the declined ****4982, active the day before, is
+      not shown at all (2026-12-15).
 - [ ] It charges the pinned method, not the customer's active one, and still does after a later
       declined attempt makes another card the active one.
-- [ ] Without `Date_Start` (charged today): a valid payment of the amount on the pinned method,
-      with `Payment.RecurringCustomerItemIDs` absent or the one created id.
+- [x] Without `Date_Start`: charged at once, a valid payment of the amount on the method we
+      named (also the customer's active one, so this does not show which of the two decided),
+      with the one created id in `Payment.RecurringCustomerItemIDs`; the document's id is beside the
+      payment, whose own `DocumentID` is 0 (2026-12-15, item 2758875796; `liveRecurringToday`).
+      Its `StatusDescription` is `מאושר (קוד 000)`, not the ` (קוד 000)` the reads show: 0.10.0
+      judged that charge `unknown_outcome`.
 - [ ] A declined first payment: is `RecurringCustomerItemIDs` an explicit empty list, and no
-      item created? (Today only an explicit `[]` with no document is `rejected`.)
-- [ ] `recurring/cancel` answers with empty `Data`, and the item is listed as canceled with
-      `IncludeInactive: true`. Harness: `cancel <customerId> <recurringItemId>`.
-- [ ] `recurring/listforcustomer` returns our reference (`Description`) unchanged, for every
-      item. (Today another item's description never rules it out: `found` needs our item alone.)
+      item created? (Today only an explicit `[]` with no document is `rejected`.) The approval carries
+      a word before its code here, so a decline may too; worded that way it is `unknown_outcome`
+      until recorded.
+- [x] `recurring/cancel` answers with empty `Data`, and the item is listed at once with status 1
+      under `IncludeInactive: true`; its `Date_NextBilling` stays (2026-12-15). Harness: `cancel <customerId> <recurringItemId>`.
+- [x] `recurring/listforcustomer` and `paymentmethods/getforcustomer` find the customer by our own
+      `ExternalIdentifier` with `SearchMode` 2, as by ID (2026-12-15; `liveRecurringEmpty`).
+- [x] `recurring/listforcustomer` returns our reference (`Description`) unchanged, on both items and
+      after the cancel (2026-12-15; `liveOrdersListed`). The one item that carries it is `found`,
+      whatever else is listed. Without it, any other item keeps the answer `unknown`: a person may
+      have edited a description in SUMIT.
 
 ## 3. 3-D Secure
 
-- [ ] Does the hosted billing page perform 3-D Secure (with a 3DS test card)?
+- [ ] Does the hosted billing page perform 3-D Secure (with a 3DS test card)? On the approved
+      payment (****9154, 2026-12-15) the payer saw no challenge on the test terminal, and no field
+      of the payment or the return mentions one. The live terminal is unverified.
 - [ ] Does a later `recurring/charge` on the saved method need 3DS again, or fail for a card
       that requires it?
 
@@ -109,10 +138,9 @@ Assumed today: unknown. D18 condition (a) blocks go-live until this is shown.
 For each money call, simulate a lost response (send the call, drop the connection before
 reading the response, for example with a proxy), then reconcile.
 
-- [ ] `recurring/charge` lost: does `findRecurringByReference` find the item by `Description`,
-      and how long after the call does it appear? (No bound is documented, rule N2.)
-- [ ] `payments/list` window: which time zone do `Date_From` / `Date_To` use? (Today the window is
-      sent as UTC ISO text.)
+- [ ] `recurring/charge` lost: how long after the call does the item appear? It was in
+      the listing read right after the answer (2026-12-15); no bound is documented (rule N2).
+- [x] `payments/list` window: UTC ISO text is read as the instant it names (2026-12-15, section 1).
 - [ ] `payments/list` paging: is a page always 1000 rows, and can a page be short before the
       last? (Swagger: "Add 1000 to StartIndex". Today a short page that promises more makes the
       listing incomplete.)

@@ -34,15 +34,36 @@ export function isWellFormedReference(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0 && v.length <= 1000 && /^[\x20-\x7e]+$/.test(v) && v === v.trim();
 }
 
-/** Another checkout's reference: well formed, and not ours even ignoring case. */
 /** A reference that is certainly another checkout's: well formed, and ours in no case. */
 export const isOtherReference = (r: string | null, ours: string) => r !== null && isWellFormedReference(r) && r.toLowerCase() !== ours.toLowerCase();
 
 /** Why a payment proves nothing either way, or undefined. Checked on SUMIT's own fields, whoever built the fact. */
 const unclearWhy = (p: SumitBillingPayment) => paymentContradiction(p) ?? (judgedStatus(p) === 'unknown' ? `its status ${p.status} is not what its fields prove` : undefined);
 
-/** A payment SUMIT billed for a standing order, saying nothing against itself. */
-const isCleanStandingOrderPayment = (p: SumitBillingPayment) => p.recurringItemIds.length > 0 && p.reference === null && unclearWhy(p) === undefined;
+/** A listed payment SUMIT billed for a standing order, saying nothing against itself. */
+const isCleanStandingOrderPayment = (p: SumitBillingPayment) => p.recurringItemIds.length > 0 && p.reference === null && paymentContradiction(p, { listed: true }) === undefined;
+
+/**
+ * Attempts of ours the listing shows as valid: payments/get is read for each before it is judged,
+ * whatever its row states (payments/list leaves out the authorization number, recorded
+ * 2026-12-15). An id listed in versions that differ is undecided whatever a second read says.
+ */
+export function attemptsToRead(reference: string, payments: readonly SumitBillingPayment[]): string[] {
+  const differ = differingIds(payments);
+  return [...new Set(payments.filter((p) => p.reference === reference && p.validPayment && !differ.has(p.paymentId)).map((p) => p.paymentId))];
+}
+
+/**
+ * The listing with one payment read whole. When the whole payment says what its row says, and adds
+ * only what a listing leaves out (authorization number, document, and the status they prove), it
+ * replaces the row. Otherwise both stay, as versions that differ.
+ */
+export function withWholePayment(payments: readonly SumitBillingPayment[], whole: SumitBillingPayment): SumitBillingPayment[] {
+  const same = (row: SumitBillingPayment) =>
+    JSON.stringify({ ...row, status: whole.status, authNumber: row.authNumber ?? whole.authNumber, documentId: row.documentId ?? whole.documentId }) === JSON.stringify(whole);
+  const rows = payments.filter((p) => p.paymentId === whole.paymentId);
+  return rows.every(same) ? payments.map((p) => (p.paymentId === whole.paymentId ? whole : p)) : [...payments, whole];
+}
 
 /** Sorts listed payments by what they say about the checkout `reference` (well formed: the caller checks). */
 export function classifyCheckoutPayments(reference: string, payments: readonly SumitBillingPayment[]): Pick<CheckoutPayments, 'attempts' | 'unattributed'> {

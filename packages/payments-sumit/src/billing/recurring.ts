@@ -127,8 +127,8 @@ export type RecurringJudgement =
   | { verdict: 'unclear'; why: string };
 
 /**
- * How far SUMIT's clock may be from ours. UNVERIFIED (docs/sandbox-checklist.md section 2): an
- * assumption that both clocks keep network time; the live charge records the real difference.
+ * How far SUMIT's clock may be from ours: an allowance, not a documented bound. The recorded charge
+ * was dated within the call itself (2026-12-15).
  */
 const CLOCK_SKEW_MS = 5 * 60_000;
 
@@ -145,8 +145,9 @@ const CLOCK_SKEW_MS = 5 * 60_000;
  *   empty list of standing orders, and no document.
  * - anything else is unclear: SUMIT may have created a standing order or charged.
  *
- * UNVERIFIED (docs/sandbox-checklist.md): what SUMIT answers for a later `Date_Start` (no
- * `Payment`, or an empty one), and that a pinned `PaymentMethod.ID` is what is charged.
+ * Both `ok` answers are recorded (2026-12-15): a later start has `Payment` and `DocumentID` null; a
+ * start today carries the payment, on the pinned method. UNVERIFIED (docs/sandbox-checklist.md):
+ * the answer of a declined first charge, and which card a later scheduled charge takes.
  */
 export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecurringCharge): RecurringJudgement {
   const unclear = (why: string): RecurringJudgement => ({ verdict: 'unclear', why });

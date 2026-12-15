@@ -8,14 +8,13 @@
  * value by value before the first `await`, and the copy is what is checked, sent and judged
  * against.
  *
- * UNVERIFIED until the SUMIT test organization shows it (docs/sandbox-checklist.md): an approved
- * payment on the page (its return, its `ExternalIdentifier`, its saved method); what
+ * UNVERIFIED until the SUMIT test organization shows it (docs/sandbox-checklist.md): what
  * `recurring/charge` answers for a later `Date_Start`; that a pinned `PaymentMethod.ID` is the
- * card charged; the paging and time zone of `/billing/payments/list/`.
+ * card charged; the paging of `/billing/payments/list/`.
  */
 import { providerError, providerOk, type Lookup, type MutationResult, type ReadResult } from '@nehorai/payments';
 import { SUMIT_API_BASE } from '../sumit-types.js';
-import { classifyCheckoutPayments, isWellFormedReference, isOtherReference } from './checkout.js';
+import { attemptsToRead, classifyCheckoutPayments, isOtherReference, isWellFormedReference, withWholePayment } from './checkout.js';
 import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
@@ -273,7 +272,7 @@ export class SumitBilling {
     const range = { Date_From: new Date(fromMs).toISOString(), Date_To: new Date(toMs).toISOString() };
 
     const listedFrom = new Date();
-    const payments: SumitBillingPayment[] = [];
+    let payments: SumitBillingPayment[] = [];
     const seen = new Set<string>();
     let unreadable = 0;
     const unreadableIds: string[] = [];
@@ -334,6 +333,17 @@ export class SumitBilling {
       // A page promising more but shorter than a full one cannot be continued safely.
       if (page.rows.length !== PAGE_ROWS) break;
       offset += PAGE_ROWS;
+    }
+    // A listing leaves out the authorization number, which is what proves an approval. A payment
+    // that cannot be read whole stays as listed, and counts as an unreadable version of itself:
+    // checkoutOutcome then says unknown.
+    for (const id of attemptsToRead(reference, payments)) {
+      const whole = await this.getPaymentUnsafe(id);
+      if (whole.ok) payments = withWholePayment(payments, whole.value);
+      else {
+        unreadable++;
+        unreadableIds.push(id);
+      }
     }
     return providerOk({ listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) }, complete, unreadable, unreadableIds, ...classifyCheckoutPayments(reference, payments) });
   }
@@ -426,12 +436,14 @@ export class SumitBilling {
       else unreadable++;
     }
     const proven = items.filter((i) => i.description === reference);
-    const possible = items.filter((i) => i.description !== reference);
-    const candidates = [...proven, ...possible];
+    const others = items.filter((i) => i.description !== reference);
+    const candidates = [...proven, ...others];
     if (proven.length > 1) return providerOk({ status: 'unknown', reason: `${proven.length} standing orders carry this reference`, candidates });
     if (unreadable > 0) return providerOk({ status: 'unknown', reason: `${unreadable} item(s) could not be read`, candidates });
-    if (possible.length > 0) return providerOk({ status: 'unknown', reason: `${possible.length} item(s) without proof either way may be ours`, candidates });
+    // SUMIT lists our reference as we sent it (recorded 2026-12-15), so the one item that carries it is ours.
     if (proven.length === 1) return providerOk({ status: 'found', value: proven[0]! });
+    // The description is also text a person may edit in SUMIT: without ours, another item is no proof of absence.
+    if (others.length > 0) return providerOk({ status: 'unknown', reason: `none of the ${others.length} item(s) listed carries this reference; one of them may be ours with its description changed`, candidates });
     return providerOk({ status: 'proven_absent', listedFrom });
   }
 
@@ -501,11 +513,10 @@ export class SumitBilling {
   /**
    * The standing order our reference created, among the customer's items
    * (`/billing/recurring/listforcustomer/` with `IncludeInactive`; one response, no paging).
-   * `found` when exactly one item carries our reference as its `Description` and every item could
-   * be read; `proven_absent` only from a readable listing in which no item may be ours; otherwise
-   * `unknown` with candidates. An item with another description is not ours: references are
-   * operation keys, and SUMIT keeps the description we send (unverified; until then such items are
-   * candidates).
+   * `found` when exactly one item carries our reference as its `Description` (SUMIT lists it as we
+   * sent it) and every item could be read, whatever other items say; `proven_absent` only when the
+   * customer has no item at all; otherwise `unknown` with candidates: a person may have edited a
+   * description in SUMIT.
    */
   async findRecurringByReference(reference: string, customer: SumitCustomerRef): Promise<ReadResult<Lookup<SumitStandingOrder>>> {
     return this.hide(await this.findRecurringByReferenceUnsafe(reference, customer));

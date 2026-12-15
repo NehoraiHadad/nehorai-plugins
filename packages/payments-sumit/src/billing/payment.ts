@@ -177,6 +177,12 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
  */
 const DECLINE_DESCRIPTION = /^ ?\(קוד (\d{3})\)$/;
 
+/**
+ * The forms an approval is recorded in (2026-12-15): ` (קוד 000)` from payments/get and
+ * payments/list, `מאושר (קוד 000)` from the answer to recurring/charge.
+ */
+const APPROVAL_DESCRIPTION = /^(?: |מאושר )?\(קוד 000\)$/;
+
 const isId = (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,18}$/.test(v);
 const isNullable = (v: unknown, check: (x: unknown) => boolean) => v === null || check(v);
 const isText = (v: unknown) => typeof v === 'string';
@@ -251,18 +257,18 @@ const AUTH_NUMBER = /^[\x21-\x7e]+$/;
  * (`validPayment`), never on `status`, which this decides:
  * - a decline must be clean (declineContradiction);
  * - a valid payment must be in the approval form, closed: issuer status "000", an authorization
- *   number, and a description absent or ` (קוד 000)`.
+ *   number, and a description absent or in a recorded form (APPROVAL_DESCRIPTION).
  *
- * UNVERIFIED (docs/sandbox-checklist.md section 1): no approved payment is recorded yet; the
- * approval form here is Shva's ("000" approves, an authorization number is issued). Until one is
- * recorded, a valid payment in another form reads as `unknown`.
+ * Recorded on the test organization on 2026-12-15, from payments/get. payments/list shows the same
+ * approved payment with no authorization number and no document, so there `listed` lets the
+ * number be absent: that row does not contradict itself, but it does not prove an approval either.
  */
-export function paymentContradiction(p: SumitBillingPayment): string | undefined {
+export function paymentContradiction(p: SumitBillingPayment, { listed = false } = {}): string | undefined {
   if (!p.validPayment) return declineContradiction(p);
   if (p.providerStatus !== '000') return `it is valid, but its status is ${code(p.providerStatus)}, not 000 (approved)`;
-  if (typeof p.authNumber !== 'string' || !AUTH_NUMBER.test(p.authNumber)) return 'it is valid, but has no authorization number';
+  if (!(listed && p.authNumber === null) && (typeof p.authNumber !== 'string' || !AUTH_NUMBER.test(p.authNumber))) return 'it is valid, but has no authorization number';
   const d = p.providerStatusDescription;
-  if (d !== null && (typeof d !== 'string' || DECLINE_DESCRIPTION.exec(d)?.[1] !== '000')) return 'it is valid, but its description is not the approval form';
+  if (d !== null && (typeof d !== 'string' || !APPROVAL_DESCRIPTION.test(d))) return 'it is valid, but its description is not the approval form';
   return undefined;
 }
 
