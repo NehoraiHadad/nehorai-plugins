@@ -113,8 +113,11 @@ Judgement:
   `validPayment`. Recorded on an approved payment on 2026-12-15 (checklist section 1).
 - `payments/list` shows an approved payment with `AuthNumber` null and `DocumentID` 0 (recorded
   2026-12-15); only `payments/get` states them. So the listing finds the attempts, and each valid
-  one of ours is then read with `payments/get` (one more request each) and judged whole. When that
-  read fails, or differs from the row in anything the row states, the outcome is `unknown`. A
+  one of ours is then read with `payments/get` (one more request each) and judged whole. An id
+  already listed in versions that differ is not read: it is `unknown` whatever `get` says. When
+  the read fails, or differs from the row in any field of `SumitBillingPayment` the row states
+  (fields the adapter does not keep, such as the card mask, are not compared), the outcome is
+  `unknown`. A
   listed standing-order payment is not called contradictory for the missing number.
 - A checkout attempt that contradicts itself, belongs to a standing order, is dated outside the
   window listed (to the digit, past the millisecond), or names another customer than the other

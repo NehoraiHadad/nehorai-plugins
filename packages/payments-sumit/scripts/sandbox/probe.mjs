@@ -10,18 +10,19 @@
 // Build first (pnpm build): the probe imports the package from dist/.
 //
 // Commands (each drives the adapter, SumitBilling from dist/, so the probe tests what ships):
-//   checkout <port> [abandon] [hours]
+//   checkout <port> [abandon|wait] [hours] [customerExternalId]
 //                          beginCheckout for 1 ILS (design D18 option B): a new customer
-//                          (probe-user-<ts>), our reference probe-b-<ts>, the card saved,
+//                          (probe-user-<ts>) unless one is named, our reference probe-b-<ts>, the card saved,
 //                          ExpirationHours <hours> (1-240, default 1). The owner pays on the page;
 //                          nothing is charged here. The listener on http://localhost:<port>
 //                          records the return (or cancel) and then reads the payment it names
 //                          (getPayment). With "abandon" it only prints the link and the reference.
 //   confirm <reference> <fromISO> <toISO>
 //                          findPaymentsByReference over the window, and checkoutOutcome for 1 ILS.
-//   subscribe <customerId> <paymentMethodId>
+//   subscribe <customerId> <paymentMethodId> [today|YYYY-MM-DD]
 //                          ONE subscribeOnSavedMethod of 1 ILS a month, pinned to that payment
-//                          method, first charge one month ahead; then findRecurringByReference.
+//                          method, first charge on that date (default one month ahead; "today"
+//                          CHARGES the card now); then findRecurringByReference.
 //   cancel <customerId> <recurringItemId>
 //                          cancelRecurring, then lists the customer's standing orders.
 //   raw <path> <json>      one call to a read endpoint listed in READ_PATHS (Credentials added),
@@ -65,12 +66,12 @@ function recordingFetch() {
 }
 const client = new SumitBilling({ companyId, apiKey, fetch: recordingFetch() });
 
-async function checkout(port, abandon, hours) {
+async function checkout(port, abandon, hours, customer) {
   const now = Date.now();
   const reference = `probe-b-${now}`;
   const r = await client.beginCheckout({
     reference,
-    customer: { externalIdentifier: `probe-user-${now}`, name: 'Probe customer B' },
+    customer: { externalIdentifier: customer ?? `probe-user-${now}`, name: 'Probe customer B' },
     items: [{ name: 'Sandbox probe B', unitAmountMinor: 100 }],
     currency: 'ILS',
     redirectUrl: `http://localhost:${port}/return`,
@@ -112,9 +113,9 @@ const monthAhead = () => {
   return new Date(Date.UTC(y, m, Math.min(now.getUTCDate(), last))).toISOString().slice(0, 10);
 };
 
-async function subscribe(customerId, paymentMethodId) {
+async function subscribe(customerId, paymentMethodId, start = monthAhead()) {
   const reference = `probe-r-${Date.now()}`;
-  const r = await client.subscribeOnSavedMethod({ reference, customerId, paymentMethodId, amount: AMOUNT, item: { name: 'Sandbox probe B recurring' }, dateStart: monthAhead() });
+  const r = await client.subscribeOnSavedMethod({ reference, customerId, paymentMethodId, amount: AMOUNT, item: { name: 'Sandbox probe B recurring' }, ...(start === 'today' ? {} : { dateStart: start }) });
   console.log(redact({ reference, result: r }));
   console.log(redact({ lookup: await client.findRecurringByReference(reference, { id: customerId }) }));
 }
@@ -158,9 +159,9 @@ async function raw(path, json = '{}') {
 }
 
 const [command, ...args] = process.argv.slice(2);
-if (command === 'checkout') await checkout(Number(args[0] ?? 8793), args[1] === 'abandon', Number(args[2] ?? 1));
+if (command === 'checkout') await checkout(Number(args[0] ?? 8793), args[1] === 'abandon', Number(args[2] ?? 1), args[3]);
 else if (command === 'confirm') await confirm(args[0], args[1], args[2]);
-else if (command === 'subscribe') await subscribe(args[0], args[1]);
+else if (command === 'subscribe') await subscribe(args[0], args[1], args[2]);
 else if (command === 'cancel') await cancel(args[0], args[1]);
 else if (command === 'raw') await raw(args[0], args[1]);
 else {
