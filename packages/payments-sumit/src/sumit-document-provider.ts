@@ -112,7 +112,9 @@ function israelOffset(ms: number): number {
  */
 function sumitDateInstant(raw: unknown): Date | null {
   if (typeof raw !== 'string') return null;
-  const t = instantOf(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00` : raw);
+  // The two other ISO forms: a bare day, and an offset written without its colon.
+  const text = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00` : raw.replace(/(T.*[+-]\d{2})(\d{2})$/, '$1:$2');
+  const t = instantOf(text);
   if (t === null) return null;
   // The offset at the instant itself, which near a clock change is not the offset at the wall clock.
   return new Date(t.zoneless ? t.ms - israelOffset(t.ms - israelOffset(t.ms)) : t.ms);

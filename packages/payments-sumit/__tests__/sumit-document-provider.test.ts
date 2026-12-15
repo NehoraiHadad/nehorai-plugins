@@ -338,11 +338,13 @@ describe('SumitDocumentProvider', () => {
       }
     });
 
-    it('reads a document date with no offset as Israel time, whatever the server zone', async () => {
+    it('reads a document date in any ISO form, with no offset as Israel time, whatever the server zone', async () => {
       const serverZone = process.env.TZ;
       const cases = {
         '2026-09-16': '2026-09-15T21:00:00.000Z', // summer, +03:00
         '2026-09-16T00:00:00': '2026-09-15T21:00:00.000Z',
+        '2026-09-16T00:00:00+0300': '2026-09-15T21:00:00.000Z',
+        '2026-09-15T21:00:00Z': '2026-09-15T21:00:00.000Z',
         '2026-12-16T00:00:00': '2026-12-15T22:00:00.000Z', // winter, +02:00
         '2026-03-27T00:00:00': '2026-03-26T22:00:00.000Z', // the clock moves at 02:00 that day
         '2026-03-27T03:30:00': '2026-03-27T00:30:00.000Z',
