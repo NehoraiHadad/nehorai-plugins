@@ -113,7 +113,7 @@ export function subscriptions(
         await w.drain();
         assert(w.observations > n);
         assert.equal((await w.runtime().subscribe({ ...purchase, orderId: 'again' })).status, 'redirect');
-        assert(await w.refund(1, 4901));
+        assert((await w.refund(1, 4901)).ok);
       }
     );
     for (const answer of ['lost', 'not_sent'] as const)
@@ -189,7 +189,7 @@ export function subscriptions(
           assert.deepEqual(w.cancels, ['1']);
           await w.held(2, 'late');
           assert((await w.buyer()).owed.some((o) => o.kind === 'refund' && o.paymentKey === key(2)));
-          assert(await w.refund(2, 4900));
+          assert((await w.refund(2, 4900)).ok);
         }
       );
     story(

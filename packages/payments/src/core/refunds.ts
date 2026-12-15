@@ -9,6 +9,7 @@ import {
   reversedMinor,
   type CreditNoteDecision,
   type RefundRequest,
+  type RefundResult,
   type Reversal,
   type ReversalProof,
   readPayment,
@@ -96,21 +97,24 @@ export async function remindOperators(storage: PaymentsStorage, now: number, lim
   }
 }
 
+const refused = { ok: false, reason: 'refused' } as const;
+const needsRecovery = { ok: false, reason: 'reversed_handler_required' } as const;
+
 type Decision = { record: Reversal; writes: PaymentsRecord[] } | null;
 type Decide = (fact: PaymentFact, old: Reversal | null, id: string, at: number) => Promise<Decision>;
 const replay = (record: Reversal) => ({ record, writes: [] });
 
 export function manualRefunds(storage: PaymentsStorage, clock: () => number, hasHandler: boolean, policy?: SubscriptionPolicy) {
   // An operator may act only on a successful claim. A thrown commit is never retried here.
-  async function update(key: { paymentKey: string; suffix: string } | { id: string }, decide: Decide) {
+  async function update(key: { paymentKey: string; suffix: string } | { id: string }, decide: Decide): Promise<RefundResult> {
     for (let n = 0; n < 5; n++) {
       // Read the balance first on creation. A racing replay must see either the old
       // available balance or the request that consumed it.
       const prior = 'id' in key ? await storage.get('reversal', key.id) : null;
       const paymentKey = 'paymentKey' in key ? key.paymentKey : prior?.paymentKey;
-      if (!paymentKey) return null;
+      if (!paymentKey) return refused;
       const fact = await readPayment(storage, paymentKey);
-      if (!fact || !Number.isSafeInteger(fact.payment.amountMinor) || fact.payment.amountMinor <= 0) return null;
+      if (!fact || !Number.isSafeInteger(fact.payment.amountMinor) || fact.payment.amountMinor <= 0) return refused;
       // A named external refund with an amount can settle a contradictory renewal.
       if (
         !fact.succeeded &&
@@ -120,25 +124,25 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
         fact.evidence?.lookup.shown === 'contradictory'
       )
         fact.succeeded = true;
-      if (!fact.succeeded) return null;
+      if (!fact.succeeded) return refused;
       const { provider, merchantAccount } = fact.account;
       const id = 'id' in key ? key.id : `${provider}:${merchantAccount}:${key.suffix}`;
       const old = prior ?? (await storage.get('reversal', id));
       if (old && old.paymentKey !== paymentKey) {
         await storage.commit([reminder(old, 'reversal_conflict', clock(), 'mismatch:')]);
-        return null;
+        return refused;
       }
       const needsHandler = !hasHandler && (await mayHaveDelivered(storage, fact));
-      if (needsHandler && !old) return { state: 'reversed_handler_required' as const, id };
+      if (needsHandler && !old) return needsRecovery;
       const decision = await decide({ ...fact, version: fact.version + 1 }, old, id, clock());
-      if (!decision) return null;
+      if (!decision) return refused;
       if (decision.writes.length) {
         if (needsHandler && old?.state !== decision.record.state && ['sent', 'lost', 'proven'].includes(decision.record.state))
-          return 'id' in key ? null : { state: 'reversed_handler_required' as const, id };
+          return needsRecovery;
         const next = decision.writes.find((w) => w.type === 'payment')!;
         if (!conflicting(fact) && conflicting(next)) decision.writes.push(reminder(decision.record, 'reversal_conflict', clock()));
       }
-      if (!decision.writes.length || (await storage.commit(decision.writes))) return decision.record;
+      if (!decision.writes.length || (await storage.commit(decision.writes))) return { ok: true, reversal: decision.record };
     }
     throw Error('Could not commit reversal after repeated conflicts');
   }
@@ -174,7 +178,10 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
       if (proof.amountMinor > f.payment.amountMinor - f.refundedMinor) return null;
       f.refundedMinor += proof.amountMinor;
     }
-    if (state === 'lost') f.chargedBackMinor += proof.amountMinor;
+    if (state === 'lost') {
+      if (proof.amountMinor > f.payment.amountMinor - f.chargedBackMinor) return null;
+      f.chargedBackMinor += proof.amountMinor;
+    }
     const decision = await save(f, r, at, state === 'proven' ? { kind: 'refund', reference: proof.reference } : undefined);
     if (decision && loss) {
       f.reversalVersion++;
@@ -257,6 +264,7 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
       }
       const r = start(f, id, kind, { ...p, reason: refund ? 'external refund' : 'dispute' }, at);
       if (state !== 'open') return finish(f, r, state, p, at);
+      if (p.amountMinor > f.payment.amountMinor - f.chargedBackMinor - f.disputedMinor) return null;
       r.openingProof = p;
       f.disputedMinor += p.amountMinor;
       return save(f, r, at);
@@ -292,8 +300,8 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
     recordProof,
     recordCreditNote,
     recordExternalRefund: (paymentKey: string, p: ReversalProof) => external(paymentKey, 'proven', p),
-    recordChargeback: (paymentKey: string, state: 'open' | 'won' | 'lost', p: ReversalProof) => {
-      if (!['open', 'won', 'lost'].includes(state)) throw TypeError('Invalid dispute state');
+    recordChargeback: async (paymentKey: string, state: 'open' | 'won' | 'lost', p: ReversalProof): Promise<RefundResult> => {
+      if (!['open', 'won', 'lost'].includes(state)) return refused;
       return external(paymentKey, state, p);
     },
   };

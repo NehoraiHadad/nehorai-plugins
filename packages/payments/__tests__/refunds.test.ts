@@ -1,7 +1,7 @@
 import { it, expect } from 'vitest';
 import { createPayments, initialBalance, refundableBalance, type ReversedTask } from '../src/core/index.js';
 import { DAY, HOUR } from '../src/core/periods.js';
-import { fixture, input, listed, proof } from './runtime-fixture.js';
+import { accepted, fixture, input, listed, proof } from './runtime-fixture.js';
 
 const paymentKey = 'sim:test:1';
 const request = { paymentKey, requestId: 'r', by: 'admin', reason: 'cancel', amountMinor: 500, currency: 'ILS' };
@@ -17,11 +17,11 @@ async function sale(amount = 500) {
 it('records undelivered money without a recovery handler and refuses a possible delivery before reserving', async () => {
   const { storage, provider, handlers, fact } = await sale();
   const { refunds } = createPayments({ app: 'app', storage, provider, handlers });
-  expect((await refunds.requestRefund(request))?.state).toBe('reversed_handler_required');
-  expect((await refunds.recordExternalRefund(paymentKey, proof()))?.state).toBe('reversed_handler_required');
+  expect(await refunds.requestRefund(request)).toEqual({ ok: false, reason: 'reversed_handler_required' });
+  expect(await refunds.recordExternalRefund(paymentKey, proof())).toEqual({ ok: false, reason: 'reversed_handler_required' });
   expect(await storage.reversalsForPayment(paymentKey)).toEqual([]);
   expect(refundableBalance(await fact())).toBe(500);
-  expect((await refunds.recordExternalRefund('sim:test:2', proof()))?.state).toBe('proven');
+  expect(accepted(await refunds.recordExternalRefund('sim:test:2', proof())).state).toBe('proven');
   expect(await storage.openHolds(5)).toEqual([]);
 });
 
@@ -31,7 +31,7 @@ it('retains success across conflicting observations', async () => {
   f.payments.push(listed(), listed('1', 500, 'declined'));
   f.clock.ms += 100 * DAY;
   await f.runtime.settle('a.1');
-  expect((await f.runtime.refunds.recordExternalRefund(paymentKey, proof()))?.state).toBe('proven');
+  expect(accepted(await f.runtime.refunds.recordExternalRefund(paymentKey, proof())).state).toBe('proven');
 });
 
 it('preserves legacy checkout evidence when an operator dismisses an unclear hold', async () => {
@@ -44,7 +44,7 @@ it('preserves legacy checkout evidence when an operator dismisses an unclear hol
   for (const field of Object.keys(initialBalance(true))) Reflect.deleteProperty(legacy, field);
   expect(await f.storage.commit([{ ...legacy, version: legacy.version + 1 }])).toBe(true);
   expect(await f.runtime.resolveHold({ paymentKey, action: 'dismissed', by: 'staff', note: 'reviewed' })).toBe(true);
-  expect((await f.runtime.refunds.recordExternalRefund(paymentKey, proof()))?.state).toBe('proven');
+  expect(accepted(await f.runtime.refunds.recordExternalRefund(paymentKey, proof())).state).toBe('proven');
 });
 
 it.each([
@@ -58,7 +58,7 @@ it.each([
   { reason: '' },
 ])('refuses invalid reservation %o', async (change) => {
   const { api, fact } = await sale();
-  expect(await api.requestRefund({ ...request, ...change })).toBeNull();
+  expect(await api.requestRefund({ ...request, ...change })).toEqual({ ok: false, reason: 'refused' });
   expect(refundableBalance(await fact())).toBe(500);
 });
 
@@ -74,46 +74,50 @@ it('replays identical requests and proof, including after lost commit answers', 
   };
   lost();
   await expect(api.requestRefund(request)).rejects.toThrow('lost');
-  const r = (await api.requestRefund(request))!;
+  const r = accepted(await api.requestRefund(request));
   expect(r.state).toBe('requested');
-  expect(await api.requestRefund({ ...request, amountMinor: 1 })).toBeNull();
-  expect(await api.requestRefund({ ...request, paymentKey: 'sim:test:2' })).toBeNull();
-  expect(await api.claimRefund(r.id, '')).toBeNull();
+  expect(await api.requestRefund({ ...request, amountMinor: 1 })).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.requestRefund({ ...request, paymentKey: 'sim:test:2' })).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.claimRefund(r.id, '')).toEqual({ ok: false, reason: 'refused' });
   lost();
   await expect(api.claimRefund(r.id, 'one')).rejects.toThrow('lost');
-  expect(await api.claimRefund(r.id, 'one')).toBeNull();
-  expect(await api.withdrawRefund(r.id, 'two')).toBeNull();
+  expect(await api.claimRefund(r.id, 'one')).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.withdrawRefund(r.id, 'two')).toEqual({ ok: false, reason: 'refused' });
   clock.ms += HOUR;
   await sweep();
   expect(await storage.get('reversal', r.id)).toMatchObject({ state: 'unknown', claimed: { by: 'one' } });
-  expect(await api.claimRefund(r.id, 'two')).toBeNull();
-  expect(await api.recordExternalRefund(paymentKey, proof())).toBeNull();
-  expect(await api.recordProof(r.id, 'proven', proof(501))).toBeNull();
-  expect(await api.recordProof(r.id, 'failed', { ...proof(), evidence: '' })).toBeNull();
+  expect(await api.claimRefund(r.id, 'two')).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.recordExternalRefund(paymentKey, proof())).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.recordProof(r.id, 'proven', proof(501))).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.recordProof(r.id, 'failed', { ...proof(), evidence: '' })).toEqual({ ok: false, reason: 'refused' });
   expect(refundableBalance(await fact())).toBe(0);
   lost();
   await expect(api.recordProof(r.id, 'proven', proof())).rejects.toThrow('lost');
-  expect(await api.recordProof(r.id, 'proven', proof())).toMatchObject({ state: 'proven' });
-  expect(await api.recordProof(r.id, 'failed', proof())).toBeNull();
+  expect(await api.recordProof(r.id, 'proven', proof())).toMatchObject({ ok: true, reversal: { state: 'proven' } });
+  expect(await api.recordProof(r.id, 'failed', proof())).toEqual({ ok: false, reason: 'refused' });
   expect(await fact()).toMatchObject({ reversalVersion: 1, refundedMinor: 500, reservedMinor: 0 });
   clock.ms += DAY;
   await sweep();
   expect(alerts.filter((a) => a === 'reversal_due')).toHaveLength(2);
-  expect(await api.recordCreditNote(r.id, { decision: 'not_required', by: 'staff', reason: ' ' })).toBeNull();
-  expect(await api.recordCreditNote(r.id, { decision: 'not_required', by: 'staff', reason: 'reviewed' })).toMatchObject({ nextCheckAtMs: null });
+  expect(await api.recordCreditNote(r.id, { decision: 'not_required', by: 'staff', reason: ' ' })).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.recordCreditNote(r.id, { decision: 'not_required', by: 'staff', reason: 'reviewed' })).toMatchObject({
+    ok: true,
+    reversal: { nextCheckAtMs: null },
+  });
   expect(await storage.dueReversals(clock.ms + DAY, 5)).toEqual([]);
 });
 
 it('withdraws only before dispatch and releases an unknown only on named failure proof', async () => {
   const { api, fact } = await sale();
-  const r = (await api.requestRefund(request))!;
-  expect(await api.withdrawRefund(r.id, 'admin')).toMatchObject({ state: 'failed' });
-  expect(await api.claimRefund(r.id, 'admin')).toBeNull();
-  const retry = (await api.requestRefund({ ...request, requestId: 'retry' }))!;
-  await api.claimRefund(retry.id, 'operator');
-  await api.markUnknown(retry.id);
-  expect(await api.requestRefund({ ...request, requestId: 'again' })).toBeNull();
-  expect(await api.recordProof(retry.id, 'failed', proof())).toMatchObject({ state: 'failed' });
+  const r = accepted(await api.requestRefund(request));
+  expect(await api.withdrawRefund(r.id, 'admin')).toMatchObject({ ok: true, reversal: { state: 'failed' } });
+  expect(await api.claimRefund(r.id, 'admin')).toEqual({ ok: false, reason: 'refused' });
+  const retry = accepted(await api.requestRefund({ ...request, requestId: 'retry' }));
+  expect(accepted(await api.claimRefund(retry.id, 'operator')).state).toBe('sent');
+  expect(accepted(await api.markUnknown(retry.id)).state).toBe('unknown');
+  expect(await api.markUnknown(retry.id)).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.requestRefund({ ...request, requestId: 'again' })).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.recordProof(retry.id, 'failed', proof())).toMatchObject({ ok: true, reversal: { state: 'failed' } });
   expect(refundableBalance(await fact())).toBe(500);
 });
 
@@ -121,18 +125,18 @@ it('keeps a partial hold open, blocks resolution and claims each document once',
   const { api, runtime, storage } = await sale();
   const key = 'sim:test:2';
   const hold = { by: 'staff', paymentKey: key, note: 'review' };
-  const r = (await api.requestRefund({ ...request, paymentKey: key, amountMinor: 120 }))!;
+  const r = accepted(await api.requestRefund({ ...request, paymentKey: key, amountMinor: 120 }));
   expect(await runtime.resolveHold({ ...hold, action: 'dismissed' })).toBe(false);
   await api.claimRefund(r.id, 'one');
   await api.recordProof(r.id, 'proven', proof(120));
   expect(await storage.openHolds(5)).toHaveLength(1);
   expect(await runtime.resolveHold({ ...hold, action: 'dismissed' })).toBe(false);
-  const next = (await api.recordExternalRefund(key, proof(380, 'return-2')))!;
+  const next = accepted(await api.recordExternalRefund(key, proof(380, 'return-2')));
   expect(await storage.openHolds(5)).toHaveLength(0);
   expect(await storage.get('effect', 'reversed:' + next.id)).toBeNull();
   const decision = { decision: 'issued', by: 'staff', documentId: 'unique' } as const;
-  expect(await api.recordCreditNote(next.id, decision)).toBeTruthy();
-  expect(await api.recordCreditNote(r.id, decision)).toBeNull();
+  expect(await api.recordCreditNote(next.id, decision)).toMatchObject({ ok: true });
+  expect(await api.recordCreditNote(r.id, decision)).toEqual({ ok: false, reason: 'refused' });
   expect(await storage.get('reversal', r.id)).toMatchObject({ creditNote: null });
 });
 
@@ -143,13 +147,13 @@ it('allows only a later proven checkout payment to be refunded', async () => {
   f.clock.ms += 100 * DAY;
   await f.runtime.settle('a.1');
   expect(await f.storage.get('payment', paymentKey)).toMatchObject({ succeeded: false });
-  expect(await f.runtime.refunds.requestRefund(request)).toBeNull();
+  expect(await f.runtime.refunds.requestRefund(request)).toEqual({ ok: false, reason: 'refused' });
   const legacy = (await f.storage.get('payment', paymentKey))!;
   for (const field of Object.keys(initialBalance(true))) Reflect.deleteProperty(legacy, field);
   expect(await f.storage.commit([{ ...legacy, version: legacy.version + 1 }])).toBe(true);
   f.payments[0] = listed('1');
   await f.runtime.settle('a.1');
-  expect(await f.runtime.refunds.requestRefund(request)).toMatchObject({ state: 'requested' });
+  expect(await f.runtime.refunds.requestRefund(request)).toMatchObject({ ok: true, reversal: { state: 'requested' } });
   expect(await f.storage.get('payment', paymentKey)).toMatchObject({ ...initialBalance(true), reservedMinor: 500 });
 });
 
@@ -169,13 +173,13 @@ it('records actual excess loss once, never offers a negative amount and alerts o
       },
     },
   });
-  const r = (await api.requestRefund(request))!;
+  const r = accepted(await api.requestRefund(request));
   await api.claimRefund(r.id, 'staff');
   const dispute = proof(200, 'dispute');
   await api.recordChargeback(paymentKey, 'open', dispute);
   await api.recordProof(r.id, 'proven', proof());
   await api.recordChargeback(paymentKey, 'lost', dispute);
-  expect(await api.recordChargeback(paymentKey, 'won', dispute)).toBeNull();
+  expect(await api.recordChargeback(paymentKey, 'won', dispute)).toEqual({ ok: false, reason: 'refused' });
   await runtime.runDue({ limit: 50, deadlineMs: clock.ms + HOUR });
   await runtime.runDue({ limit: 50, deadlineMs: clock.ms + HOUR });
   expect(effects.map((e) => e.cumulativeMinor).sort()).toEqual([500, 700]);
@@ -191,10 +195,10 @@ it('a racing retry sees the reservation that consumed the last balance', async (
   storage.get = async (type, id) => {
     const snapshot = await get(type, id);
     storage.get = get;
-    expect(await api.requestRefund(request)).toBeTruthy();
+    expect(await api.requestRefund(request)).toMatchObject({ ok: true });
     return snapshot;
   };
-  expect(await api.requestRefund(request)).toMatchObject({ state: 'requested' });
+  expect(await api.requestRefund(request)).toMatchObject({ ok: true, reversal: { state: 'requested' } });
   expect(await storage.reversalsForPayment(paymentKey)).toHaveLength(1);
 });
 
@@ -202,13 +206,13 @@ it('cannot use one transaction as proof against two different payments', async (
   const { api, storage } = await sale();
   const ids = await Promise.all(
     [paymentKey, 'sim:test:2'].map(async (key, i) => {
-      const r = (await api.requestRefund({ ...request, paymentKey: key, requestId: String(i) }))!;
+      const r = accepted(await api.requestRefund({ ...request, paymentKey: key, requestId: String(i) }));
       await api.claimRefund(r.id, 'staff');
       return r.id;
     })
   );
   const wins = await Promise.all(ids.map((id) => api.recordProof(id, 'proven', proof())));
-  expect(wins.filter(Boolean)).toHaveLength(1);
+  expect(wins.filter((result) => result.ok)).toHaveLength(1);
   const facts = await Promise.all([paymentKey, 'sim:test:2'].map((id) => storage.get('payment', id)));
   expect(facts.map((f) => f!.reservedMinor).sort()).toEqual([0, 500]);
   expect(facts.map((f) => f!.refundedMinor).sort()).toEqual([0, 500]);
@@ -226,7 +230,7 @@ it('suppresses an undelivered fulfil after full proof even if the return worker 
   };
   await expect(f.runtime.settle('a.1')).rejects.toThrow('lost acknowledgement');
   f.storage.commit = commit;
-  expect(await f.runtime.refunds.recordExternalRefund(paymentKey, proof())).toBeTruthy();
+  expect(await f.runtime.refunds.recordExternalRefund(paymentKey, proof())).toMatchObject({ ok: true });
   await f.sweep();
   expect(f.grants.size).toBe(0);
   expect((await f.runtime.settle('a.1'))?.fulfilled).toBe(false);
@@ -234,7 +238,7 @@ it('suppresses an undelivered fulfil after full proof even if the return worker 
 
 it('losing the reminder query cannot strand a recovery effect', async () => {
   const { api, storage, sweep } = await sale();
-  const r = (await api.recordExternalRefund(paymentKey, proof()))!;
+  const r = accepted(await api.recordExternalRefund(paymentKey, proof()));
   storage.dueReversals = async () => {
     throw Error('offline');
   };
@@ -244,26 +248,26 @@ it('losing the reminder query cannot strand a recovery effect', async () => {
 });
 it('refuses excess external refunds, including after a partial return', async () => {
   const { api, fact } = await sale();
-  expect(await api.recordExternalRefund(paymentKey, proof(5000))).toBeNull();
-  expect(await api.recordExternalRefund(paymentKey, proof(300))).toBeTruthy();
-  expect(await api.recordExternalRefund(paymentKey, proof(201, 'other'))).toBeNull();
+  expect(await api.recordExternalRefund(paymentKey, proof(5000))).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.recordExternalRefund(paymentKey, proof(300))).toMatchObject({ ok: true });
+  expect(await api.recordExternalRefund(paymentKey, proof(201, 'other'))).toEqual({ ok: false, reason: 'refused' });
   expect((await fact()).refundedMinor).toBe(300);
 });
 
 it('releases unreturned principal and replays the original request and actual proof independently', async () => {
   const { api, fact, storage } = await sale();
-  const r = (await api.requestRefund(request))!;
+  const r = accepted(await api.requestRefund(request));
   await api.claimRefund(r.id, 'staff');
-  expect(await api.recordProof(r.id, 'proven', proof(0))).toBeNull();
-  expect(await api.recordProof(r.id, 'proven', proof(150))).toBeTruthy();
-  expect(await api.recordProof(r.id, 'proven', proof(150))).toBeTruthy();
-  expect(await api.recordProof(r.id, 'proven', proof(500))).toBeNull();
-  expect(await api.requestRefund(request)).toMatchObject({ id: r.id });
+  expect(await api.recordProof(r.id, 'proven', proof(0))).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.recordProof(r.id, 'proven', proof(150))).toMatchObject({ ok: true });
+  expect(await api.recordProof(r.id, 'proven', proof(150))).toMatchObject({ ok: true });
+  expect(await api.recordProof(r.id, 'proven', proof(500))).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.requestRefund(request)).toMatchObject({ ok: true, reversal: { id: r.id } });
   expect(refundableBalance(await fact())).toBe(350);
   expect((await storage.get('effect', 'reversed:' + r.id))?.task).toMatchObject({ amountMinor: 150 });
   await api.recordChargeback(paymentKey, 'open', proof(300, 'case'));
-  expect(await api.recordChargeback(paymentKey, 'lost', proof(301, 'case'))).toBeNull();
-  const lost = await api.recordChargeback(paymentKey, 'lost', proof(50, 'case'));
+  expect(await api.recordChargeback(paymentKey, 'lost', proof(301, 'case'))).toEqual({ ok: false, reason: 'refused' });
+  const lost = accepted(await api.recordChargeback(paymentKey, 'lost', proof(50, 'case')));
   expect(lost).toMatchObject({ openingProof: { amountMinor: 300 }, proof: { amountMinor: 50 } });
   expect(await fact()).toMatchObject({ disputedMinor: 0, chargedBackMinor: 50 });
   expect(refundableBalance(await fact())).toBe(300);
@@ -271,13 +275,13 @@ it('releases unreturned principal and replays the original request and actual pr
 
 it('does not create a second identity for a dispute', async () => {
   const { api, storage } = await sale();
-  expect(await api.recordChargeback(paymentKey, 'won', proof(50, 'case'))).toBeTruthy();
+  expect(await api.recordChargeback(paymentKey, 'won', proof(50, 'case'))).toMatchObject({ ok: true });
   expect(await storage.get('reversalClaim', 'sim:test:chargeback:case')).toBeNull();
 });
 
 it('alerts once per overlap even when proof and the credit note arrive separately', async () => {
   const { api, alerts, sweep } = await sale();
-  const r = (await api.requestRefund(request))!;
+  const r = accepted(await api.requestRefund(request));
   await api.claimRefund(r.id, 'staff');
   await api.recordChargeback(paymentKey, 'open', proof(100, 'case'));
   await api.recordProof(r.id, 'proven', proof());
@@ -290,6 +294,25 @@ it('alerts once per overlap even when proof and the credit note arrive separatel
 it('refuses a proof dated in the future', async () => {
   const { api, clock } = await sale();
   const future = { ...proof(), effectiveAtMs: clock.ms + 1 };
-  expect(await api.recordExternalRefund(paymentKey, future)).toBeNull();
-  expect(await api.recordChargeback(paymentKey, 'open', future)).toBeNull();
+  expect(await api.recordExternalRefund(paymentKey, future)).toEqual({ ok: false, reason: 'refused' });
+  expect(await api.recordChargeback(paymentKey, 'open', future)).toEqual({ ok: false, reason: 'refused' });
+});
+
+it('caps opening and closing disputes independently of refunded principal', async () => {
+  const { api, fact, storage } = await sale();
+  for (const state of ['open', 'lost'] as const) {
+    expect(await api.recordChargeback(paymentKey, state, proof(5000, state))).toEqual({ ok: false, reason: 'refused' });
+    expect(await storage.reversalsForPayment(paymentKey)).toEqual([]);
+  }
+  await api.recordChargeback(paymentKey, 'open', proof(300, 'case'));
+  await api.recordChargeback(paymentKey, 'open', proof(201, 'overlap'));
+  expect((await fact()).disputedMinor).toBe(300);
+  await api.recordChargeback(paymentKey, 'lost', proof(250, 'other'));
+  await api.recordChargeback(paymentKey, 'lost', proof(300, 'case'));
+  expect(await fact()).toMatchObject({ disputedMinor: 300, chargedBackMinor: 250 });
+  await api.recordChargeback(paymentKey, 'lost', proof(250, 'case'));
+  await api.recordChargeback(paymentKey, 'open', proof(1, 'extra'));
+  expect(await fact()).toMatchObject({ disputedMinor: 0, chargedBackMinor: 500 });
+  await api.recordExternalRefund(paymentKey, proof(500));
+  expect(await fact()).toMatchObject({ refundedMinor: 500, chargedBackMinor: 500 });
 });

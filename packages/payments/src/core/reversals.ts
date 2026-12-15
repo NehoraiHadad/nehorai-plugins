@@ -56,6 +56,10 @@ export function refundableBalance(payment: PaymentFact) {
   return !f.succeeded || f.disputedMinor ? 0 : Math.max(0, f.payment.amountMinor - reversedMinor(f) - f.reservedMinor);
 }
 
+export type RefundResult =
+  | { ok: true; reversal: Reversal }
+  | { ok: false; reason: 'refused' | 'reversed_handler_required' };
+
 export interface RefundRequest {
   paymentKey: string;
   requestId: string;
