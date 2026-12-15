@@ -252,9 +252,17 @@ describe('account payments', () => {
     { ExternalIdentifier: 'different' },
     { RecurringCustomerItemIDs: [5] },
     { AuthNumber: null },
-    { PaymentMethod: { ...whole.PaymentMethod, CreditCard_LastDigits: '1122' } },
+    { PaymentMethod: { ...whole.PaymentMethod, ID: 5 } },
   ])('returns contradictions for %o', async (change) => {
     expect(await readPair(row, { ...whole, ...change })).toMatchObject({ ok: true, value: { shown: 'contradictory' } });
+  });
+  it('stores no card details, so a card renewed under the same method id still matches', async () => {
+    const { provider } = setup(reply(envelope(listData([row]))));
+    const list = await provider.listPayments(from, to);
+    const evidence = list.ok ? list.value.items[0]!.payment.listingEvidence! : '';
+    expect(JSON.parse(evidence).paymentMethod).toMatchObject({ id: terms.paymentMethodId, lastDigits: null, expirationMonth: null, expirationYear: null });
+    const renewed = { ...whole, PaymentMethod: { ...whole.PaymentMethod, CreditCard_LastDigits: '1122' } };
+    expect(await readPair(row, renewed)).toMatchObject({ value: { shown: 'succeeded' } });
   });
   it('reports malformed reads as errors', async () => {
     expect(await readPair(row, { ...whole, Amount: '1' })).toMatchObject({ ok: false, error: { kind: 'unavailable' } });

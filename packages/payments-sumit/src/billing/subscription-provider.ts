@@ -11,11 +11,17 @@ function mutationError(error: ProviderError<MutationErrorKind>) {
   return providerError(kind === 'rejected' || kind === 'not_found' ? 'unknown_outcome' : kind, message, error);
 }
 
+/** Card details are never stored: the method's own id already identifies the card. */
+function withCard(p: SumitBillingPayment, card: SumitBillingPayment['paymentMethod']): SumitBillingPayment {
+  const { lastDigits = null, expirationMonth = null, expirationYear = null } = card ?? {};
+  return { ...p, paymentMethod: p.paymentMethod && { ...p.paymentMethod, lastDigits, expirationMonth, expirationYear } };
+}
+
 function listed(p: SumitBillingPayment): RenewalRow {
-  // Keep the normalized row, including the reference and card fields compared by renewalOutcome.
+  // Keep the normalized row, including the reference and method id compared by renewalOutcome.
   // A string also preserves field order when the storage uses JSONB.
   return {
-    payment: { ...toProviderPayment(p), listingEvidence: JSON.stringify(p) },
+    payment: { ...toProviderPayment(p), listingEvidence: JSON.stringify(withCard(p, null)) },
     shown: p.status === 'failed' ? 'declined' : p.status === 'succeeded' ? 'succeeded' : 'unsure',
     recurringItemIds: p.recurringItemIds,
     reference: p.reference,
@@ -109,7 +115,7 @@ export function createSumitSubscriptionProvider(billing: SumitBilling): Subscrip
         if (!listingEvidence) return providerError('unavailable', 'Missing SUMIT listing evidence');
         const result = await billing.getPayment(paymentId);
         if (!result.ok) return result;
-        const row: SumitBillingPayment = JSON.parse(listingEvidence);
+        const row = withCard(JSON.parse(listingEvidence), result.value.paymentMethod);
         const outcome = renewalOutcome(row, result.value);
         const p = outcome.payment;
         return providerOk({
