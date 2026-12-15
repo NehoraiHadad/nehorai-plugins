@@ -57,13 +57,24 @@ export class RawId {
   }
 }
 
+/** Write hundredths without converting the price to a floating point number. */
+export class RawAmount {
+  readonly digits: string;
+
+  constructor(minor: number) {
+    if (!Number.isSafeInteger(minor) || minor < 0) throw new Error('Invalid minor amount');
+    const digits = String(minor).padStart(3, '0');
+    this.digits = (digits.slice(0, -2) + '.' + digits.slice(-2)).replace(/0+$/, '').replace(/\.$/, '');
+  }
+}
+
 /**
  * JSON text of a request we build (plain objects, arrays, strings, finite numbers, booleans, null,
- * RawId), with each RawId written as its digits. Anything else is our bug and throws before
+ * RawId or RawAmount), with each number written as its digits. Anything else is our bug and throws before
  * sending.
  */
 export function requestJson(body: unknown): string {
-  if (body instanceof RawId) return body.digits;
+  if (body instanceof RawId || body instanceof RawAmount) return body.digits;
   if (body === null || typeof body === 'boolean' || typeof body === 'string') return JSON.stringify(body);
   if (typeof body === 'number') {
     if (!Number.isFinite(body)) throw new Error('a request number is not finite');

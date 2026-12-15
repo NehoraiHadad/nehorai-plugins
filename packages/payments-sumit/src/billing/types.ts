@@ -171,6 +171,8 @@ interface PaymentListing {
 
 /** Every readable payments/list row on the account, before any payments/get calls. */
 export interface AccountPayments extends PaymentListing {
+  /** Unreadable rows with enough information to track a possible renewal. */
+  partial?: import('@nehorai/payments/core').RenewalRow[];
   payments: SumitBillingPayment[];
   /** Unreadable rows whose payment id could still be read. */
   unreadableIds: string[];
