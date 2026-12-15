@@ -1,0 +1,157 @@
+import { it, expect } from 'vitest';
+import { createPayments, refundableBalance, type ReversedTask } from '../src/core/index.js';
+import { DAY, HOUR } from '../src/core/periods.js';
+import { fixture, input, listed, proof } from './runtime-fixture.js';
+
+const paymentKey = 'sim:test:1';
+const request = { paymentKey, requestId: 'r', by: 'admin', reason: 'cancel', amountMinor: 500, currency: 'ILS' };
+async function sale(amount = 500) {
+  const f = fixture();
+  f.payments.push(listed('1', amount), listed('2'));
+  await f.runtime.startCheckout(input);
+  await f.runtime.settle('a.1');
+  const fact = async () => (await f.storage.get('payment', paymentKey))!;
+  return { ...f, api: f.runtime.refunds!, fact };
+}
+
+it('keeps legacy apps working and rejects a missing handler when enabled', () => {
+  const { storage, provider, handlers } = fixture();
+  const options = { app: 'test', storage, provider, handlers };
+  expect(createPayments(options).refunds).toBeNull();
+  // @ts-expect-error A refund-enabled runtime must handle recovery.
+  expect(() => createPayments({ ...options, refunds: {} })).toThrow('reversed');
+});
+
+it.each([
+  { amountMinor: 0 },
+  { amountMinor: -1 },
+  { amountMinor: 0.5 },
+  { amountMinor: 501 },
+  { currency: 'USD' },
+  { by: ' ' },
+  { requestId: '' },
+  { reason: '' },
+])('refuses invalid reservation %o', async (change) => {
+  const { api, fact } = await sale();
+  expect(await api.requestRefund({ ...request, ...change })).toBeNull();
+  expect(refundableBalance(await fact())).toBe(500);
+});
+
+it('replays identical requests and proof, including after lost commit answers', async () => {
+  const { api, storage, fact, clock, sweep, alerts } = await sale();
+  const lost = () => {
+    const commit = storage.commit.bind(storage);
+    storage.commit = async (records) => {
+      storage.commit = commit;
+      expect(await commit(records)).toBe(true);
+      throw Error('lost');
+    };
+  };
+  lost();
+  await expect(api.requestRefund(request)).rejects.toThrow('lost');
+  const r = (await api.requestRefund(request))!;
+  expect(r.state).toBe('requested');
+  expect(await api.requestRefund({ ...request, amountMinor: 1 })).toBeNull();
+  expect(await api.requestRefund({ ...request, paymentKey: 'sim:test:2' })).toBeNull();
+  expect(await api.claimRefund(r.id, '')).toBeNull();
+  lost();
+  await expect(api.claimRefund(r.id, 'one')).rejects.toThrow('lost');
+  expect(await api.claimRefund(r.id, 'one')).toBeNull();
+  expect(await api.withdrawRefund(r.id, 'two')).toBeNull();
+  clock.ms += HOUR;
+  await sweep();
+  expect(await storage.get('reversal', r.id)).toMatchObject({ state: 'unknown', claimed: { by: 'one' } });
+  expect(await api.claimRefund(r.id, 'two')).toBeNull();
+  expect(await api.recordExternalRefund(paymentKey, proof())).toBeNull();
+  expect(await api.recordProof(r.id, 'proven', proof(499))).toBeNull();
+  expect(await api.recordProof(r.id, 'failed', { ...proof(), evidence: '' })).toBeNull();
+  expect(refundableBalance(await fact())).toBe(0);
+  lost();
+  await expect(api.recordProof(r.id, 'proven', proof())).rejects.toThrow('lost');
+  expect(await api.recordProof(r.id, 'proven', proof())).toMatchObject({ state: 'proven' });
+  expect(await api.recordProof(r.id, 'failed', proof())).toBeNull();
+  expect(await fact()).toMatchObject({ reversalVersion: 1, refundedMinor: 500, reservedMinor: 0 });
+  clock.ms += DAY;
+  await sweep();
+  expect(alerts.filter((a) => a === 'reversal_due')).toHaveLength(2);
+  expect(await api.recordCreditNote(r.id, { decision: 'not_required', by: 'staff', reason: ' ' })).toBeNull();
+  expect(await api.recordCreditNote(r.id, { decision: 'not_required', by: 'staff', reason: 'reviewed' })).toMatchObject({ nextCheckAtMs: null });
+  expect(await storage.dueReversals(clock.ms + DAY, 5)).toEqual([]);
+});
+
+it('withdraws only before dispatch and releases an unknown only on named failure proof', async () => {
+  const { api, fact } = await sale();
+  const r = (await api.requestRefund(request))!;
+  expect(await api.withdrawRefund(r.id, 'admin')).toMatchObject({ state: 'failed' });
+  expect(await api.claimRefund(r.id, 'admin')).toBeNull();
+  const retry = (await api.requestRefund({ ...request, requestId: 'retry' }))!;
+  await api.claimRefund(retry.id, 'operator');
+  await api.markUnknown(retry.id);
+  expect(await api.requestRefund({ ...request, requestId: 'again' })).toBeNull();
+  expect(await api.recordProof(retry.id, 'failed', proof())).toMatchObject({ state: 'failed' });
+  expect(refundableBalance(await fact())).toBe(500);
+});
+
+it('keeps a partial hold open, blocks resolution and claims each document once', async () => {
+  const { api, runtime, storage } = await sale();
+  const key = 'sim:test:2';
+  const hold = { by: 'staff', paymentKey: key, note: 'review' };
+  const r = (await api.requestRefund({ ...request, paymentKey: key, amountMinor: 120 }))!;
+  expect(await runtime.resolveHold({ ...hold, action: 'dismissed' })).toBe(false);
+  await api.claimRefund(r.id, 'one');
+  await api.recordProof(r.id, 'proven', proof(120));
+  expect(await storage.openHolds(5)).toHaveLength(1);
+  expect(await runtime.resolveHold({ ...hold, action: 'dismissed' })).toBe(false);
+  const next = (await api.recordExternalRefund(key, proof(380, 'return-2')))!;
+  expect(await storage.openHolds(5)).toHaveLength(0);
+  expect(await storage.get('effect', 'reversed:' + next.id)).toBeNull();
+  const decision = { decision: 'issued', by: 'staff', documentId: 'unique' } as const;
+  expect(await api.recordCreditNote(next.id, decision)).toBeTruthy();
+  expect(await api.recordCreditNote(r.id, decision)).toBeNull();
+  expect(await storage.get('reversal', r.id)).toMatchObject({ creditNote: null });
+});
+
+it('allows only a later proven checkout payment to be refunded', async () => {
+  const f = fixture();
+  await f.runtime.startCheckout(input);
+  f.payments.push(listed('1', 500, 'unsure'));
+  f.clock.ms += 100 * DAY;
+  await f.runtime.settle('a.1');
+  expect(await f.storage.get('payment', paymentKey)).toMatchObject({ succeeded: false });
+  expect(await f.runtime.refunds!.requestRefund(request)).toBeNull();
+  f.payments[0] = listed('1');
+  await f.runtime.settle('a.1');
+  expect(await f.runtime.refunds!.requestRefund(request)).toBeTruthy();
+});
+
+it('records actual excess loss once, never offers a negative amount and alerts on incomplete recovery', async () => {
+  const { api, fact, clock, storage, provider, handlers, alerts } = await sale();
+  const effects: ReversedTask[] = [];
+  const runtime = createPayments({
+    app: 'app',
+    storage,
+    provider,
+    handlers,
+    now: () => clock.ms,
+    refunds: {
+      async reversed(task) {
+        effects.push(task);
+        return 'partial' as const;
+      },
+    },
+  });
+  const r = (await api.requestRefund(request))!;
+  await api.claimRefund(r.id, 'staff');
+  const dispute = proof(200, 'dispute');
+  await api.recordChargeback(paymentKey, 'open', dispute);
+  await api.recordProof(r.id, 'proven', proof());
+  await api.recordChargeback(paymentKey, 'lost', dispute);
+  expect(await api.recordChargeback(paymentKey, 'won', dispute)).toBeNull();
+  await runtime.runDue({ limit: 50, deadlineMs: clock.ms + HOUR });
+  await runtime.runDue({ limit: 50, deadlineMs: clock.ms + HOUR });
+  expect(effects.map((e) => e.cumulativeMinor).sort()).toEqual([500, 700]);
+  expect(refundableBalance(await fact())).toBe(0);
+  expect(alerts).toContain('reversal_conflict');
+  expect(alerts).toContain('recovery_incomplete');
+  expect((await runtime.settle('a.1'))?.fulfilled).toBe(false);
+});

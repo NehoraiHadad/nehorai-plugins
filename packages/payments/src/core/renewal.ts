@@ -1,4 +1,4 @@
-import { initialBalance } from './reversals.js';
+import { initialBalance, reversedMinor } from './reversals.js';
 import { alertEffect } from './effects.js';
 import { alert, edit, grant, owe, publish, type Change } from './lifecycle.js';
 import { DAY, HOUR, instant, periodAt } from './periods.js';
@@ -140,6 +140,7 @@ export function admitHeld(
 ): PaymentsRecord[] | null {
   const { subscription: link, disposition, evidence } = fact;
   if (
+    fact.reservedMinor > 0 || fact.disputedMinor > 0 || reversedMinor(fact) > 0 ||
     !link ||
     link.subjectId !== before.id ||
     !evidence ||

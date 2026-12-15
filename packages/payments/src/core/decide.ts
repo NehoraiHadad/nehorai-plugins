@@ -108,7 +108,7 @@ export function hasUndecidedPayment(checkout: Checkout): boolean {
 }
 
 /** The payment's own fields and nothing else an adapter's object may carry: this is what is stored. */
-const factsOf = (p: ProviderPayment): ProviderPayment => ({
+export const factsOf = (p: ProviderPayment): ProviderPayment => ({
   paymentId: p.paymentId,
   amountMinor: p.amountMinor,
   currency: p.currency,

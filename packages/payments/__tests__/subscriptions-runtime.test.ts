@@ -9,7 +9,7 @@ import {
   type PaymentsRecord,
 } from '../src/core/index.js';
 import { providerOk, providerError } from '../src/types/provider-result.js';
-import { account, fixture, minute } from './runtime-fixture.js';
+import { account, fixture, minute, proof } from './runtime-fixture.js';
 import { now, feb, policy, input, item, row } from './subscriptions-fixture.js';
 import { DAY, HOUR } from '../src/core/periods.js';
 
@@ -59,6 +59,7 @@ function setup() {
   const subscriptions = { policy, provider, account, salesEnabled: true };
   const runtime = createPayments({
     app: 'app',
+    refunds: { async reversed() {} },
     storage,
     handlers,
     now: () => clock.ms,
@@ -178,7 +179,7 @@ it('ends a held first checkout, refuses fulfilment and allows another purchase',
   expect(s.nextCheckAtMs).toBe(now + DAY);
   const hold = { paymentKey: 'sim:test:1', by: 'operator', note: 'verified' };
   expect(await f.runtime.resolveHold({ ...hold, action: 'fulfilled' })).toBe(false);
-  expect(await f.runtime.resolveHold({ ...hold, action: 'refunded' })).toBe(true);
+  expect(await f.runtime.refunds!.recordExternalRefund(hold.paymentKey, proof(501))).toBeTruthy();
   expect(await f.runtime.subscribe({ ...input, orderId: 'second', page: {} })).toMatchObject({ status: 'redirect' });
 });
 it('closes an expired checkout and holds a later payment', async () => {
@@ -404,8 +405,9 @@ it('closes the refund obligation with its held renewal', async () => {
   f.rows.push(row());
   f.clock.ms = feb + HOUR;
   await f.sweep();
-  expect(await f.runtime.resolveHold({ paymentKey: 'sim:test:2', action: 'refunded', by: 'operator', note: 'returned' })).toBe(true);
-  expect((await f.subscriber()).owed[0].resolution?.note).toBe('returned');
+  const refund = await f.runtime.refunds!.recordExternalRefund('sim:test:2', proof());
+  expect(refund).toBeTruthy();
+  expect((await f.subscriber()).owed[0].resolution?.note).toBe(refund!.id);
 });
 
 it('grants on return, leaving order creation for the sweep', async () => {
@@ -464,8 +466,11 @@ it('retries operator decisions after a conflict', async () => {
   let attempts = 0;
   f.storage.commit = async (writes) => ++attempts % 2 === 0 && commit(writes);
   expect(await f.runtime.retryOrder('buyer', item.description + '#create1')).toBe(true);
-  expect(await f.runtime.resolveOwed('buyer', 'sim:test:1', 'refund', { by: 'admin', note: 'returned' })).toBe(true);
-  expect((await f.subscriber()).owed[0].resolution?.note).toBe('returned');
+  // @ts-expect-error Only proof may settle money owed.
+  expect(await f.runtime.resolveOwed('buyer', 'sim:test:1', 'refund', { by: 'admin', note: 'returned' })).toBe(false);
+  const refund = await f.runtime.refunds!.recordExternalRefund('sim:test:1', proof());
+  expect(refund).toBeTruthy();
+  expect((await f.subscriber()).owed[0].resolution?.note).toBe(refund!.id);
 });
 
 it('never replaces a disabled or expired first page during resume', async () => {

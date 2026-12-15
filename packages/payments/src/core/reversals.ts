@@ -92,8 +92,10 @@ export interface ReversedTask {
 
 export interface RefundHandlers {
   /** Serialize with fulfil and periodPaid by paymentKey. Persist the cumulative target even before delivery. */
-  reversed(task: ReversedTask & { key: string }): Promise<void>;
+  reversed(task: ReversedTask & { key: string }): Promise<void | Recovery>;
 }
+
+export type Recovery = 'recovered' | 'partial' | 'absent' | 'erased' | 'irreversible';
 
 export interface ReversalStorage extends PaymentsStorage {
   dueReversals(nowMs: number, limit: number): Promise<Reversal[]>;

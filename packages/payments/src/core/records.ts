@@ -6,7 +6,7 @@
  * version means.
  */
 
-import type { PaymentBalance, Reversal, ReversalClaim } from './reversals.js';
+import type { PaymentBalance, Recovery, Reversal, ReversalClaim, ReversedTask } from './reversals.js';
 import type { GrantResult, PendingPayment, RenewalEvidence, Scan, Subscriber, SubscriptionTask } from './subscriptions.js';
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -170,7 +170,7 @@ export type HoldReason =
 export interface Hold {
   reason: HoldReason;
   heldAtMs: number;
-  resolution: null | { action: 'refunded' | 'fulfilled' | 'dismissed'; by: string; note: string; atMs: number };
+  resolution: null | { action: 'refunded' | 'charged_back' | 'fulfilled' | 'dismissed'; by: string; note: string; atMs: number };
 }
 
 /** What became of a payment. */
@@ -197,6 +197,9 @@ export interface PaymentFact extends PaymentBalance {
 
 export interface Alert {
   reason:
+    | 'recovery_incomplete'
+    | 'reversal_due'
+    | 'reversal_conflict'
     | 'payment_held'
     /** A payment carrying this checkout's reference is already recorded under another one. */
     | 'payment_recorded_elsewhere'
@@ -222,6 +225,7 @@ export interface Alert {
 
 /** Something the app must do, with everything it needs: nothing is read again when it runs. */
 export type EffectTask =
+  | ReversedTask
   | SubscriptionTask
   | { kind: 'fulfil'; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }
   | { kind: 'close'; checkoutId: string; order: Order; reason: ClosedReason }
@@ -243,6 +247,7 @@ export interface Effect {
   lastError: string | null;
   createdAtMs: number;
   doneAtMs: number | null;
+  recovery?: Recovery;
   result?: GrantResult | null;
 }
 

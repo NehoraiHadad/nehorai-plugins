@@ -46,13 +46,13 @@ export interface Stop {
 export interface Subscription {
   sequence: number;
   status: 'awaiting_first_payment' | 'live' | 'ended';
-  endedReason: 'not_paid' | 'stopped' | 'unpaid' | 'erased' | null;
+  endedReason: 'reversed' | 'not_paid' | 'stopped' | 'unpaid' | 'erased' | null;
   plan: Plan;
   firstCheckoutId: string;
   customerId: string | null;
   paymentMethodId: string | null;
   schedule: Schedule | null;
-  periods: Array<{ index: number; paymentKey: string; admittedAtMs: number }>;
+  periods: Array<{ index: number; paymentKey: string; admittedAtMs: number; reversedAtMs?: number }>;
   paidEndMs: number | null;
   entitledUntilMs: number | null;
   order: StandingOrder | null;

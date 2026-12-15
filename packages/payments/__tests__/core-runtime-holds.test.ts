@@ -1,6 +1,6 @@
 import { initialBalance } from '../src/core/index.js';
 import { expect, it } from 'vitest';
-import { account, fixture, input, listed, order } from './runtime-fixture.js';
+import { account, fixture, input, listed, order, proof } from './runtime-fixture.js';
 
 const resolution = { paymentKey: 'sim:test:1', action: 'fulfilled', by: 'operator', note: 'checked' } as const;
 
@@ -35,7 +35,9 @@ it('refuses another fulfilment but can record a refund already made', async () =
   await runtime.settle('a.1');
   const duplicate = { ...resolution, paymentKey: 'sim:test:2' };
   expect(await runtime.resolveHold(duplicate)).toBe(false);
-  expect(await runtime.resolveHold({ ...duplicate, action: 'refunded' })).toBe(true);
+  // @ts-expect-error A note cannot establish a refund, including from untyped callers.
+  expect(await runtime.resolveHold({ ...duplicate, action: 'refunded' })).toBe(false);
+  expect(await runtime.refunds!.recordExternalRefund(duplicate.paymentKey, proof())).toBeTruthy();
   expect(await runtime.resolveHold({ ...duplicate, action: 'dismissed' })).toBe(false);
   expect(await storage.openHolds(10)).toEqual([]);
   expect(await storage.get('payment', duplicate.paymentKey)).toMatchObject({

@@ -22,6 +22,10 @@ export function listed(paymentId = '1', amountMinor = 500, shown: Shown = 'succe
   return { payment, shown };
 }
 
+export function proof(amountMinor = 500, reference = 'return-1') {
+  return { by:'operator',amountMinor,currency:'ILS',reference,evidence:'case-1',effectiveAtMs:123 };
+}
+
 export function fixture() {
   const storage = new InMemoryPaymentsStorage();
   const clock = { ms: 1_800_000_000_000 };
@@ -49,7 +53,7 @@ export function fixture() {
     async alert({ reason }) { alerts.push(reason); },
     async close({ checkoutId }) { closed.push(checkoutId); },
   };
-  const runtime = createPayments({ app: 'app', storage, provider, handlers, now });
+  const runtime = createPayments({ refunds: { async reversed() {} }, app: 'app', storage, provider, handlers, now });
   const sweep = (limit = 10) => runtime.runDue({ deadlineMs: now() + minute, limit });
   return { storage, clock, provider, pages, observations, payments, handlers, grants, alerts, closed, runtime, sweep };
 }
