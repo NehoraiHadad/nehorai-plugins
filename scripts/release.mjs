@@ -154,7 +154,12 @@ try {
   console.error(e.message);
 } finally {
   spawnSync('git', ['worktree', 'remove', '--force', work], { cwd: root });
-  fs.rmSync(work, { recursive: true, force: true });
+  // After a failed step, another package's tests may still hold files there (Windows).
+  try {
+    fs.rmSync(work, { recursive: true, force: true });
+  } catch (e) {
+    console.error(`Left the release worktree behind (${e.code}): ${work}`);
+  }
 }
 if (!packed) process.exit(1);
 

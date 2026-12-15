@@ -443,8 +443,10 @@ describe('the strict reader', () => {
     expect(() => parseStrict('{"a":1,}')).toThrow(SyntaxError);
   });
 
-  it('reads 1 000 000 levels of nesting without recursion', () => {
-    const n = 1_000_000;
+  it('reads nesting deeper than the call stack', () => {
+    const n = 100_000;
+    const recurse = (depth: number): number => (depth === 0 ? 0 : 1 + recurse(depth - 1));
+    expect(() => recurse(n)).toThrow(RangeError);
     expect(() => parseStrict('{"a":'.repeat(n) + '1' + '}'.repeat(n))).not.toThrow();
   });
 
