@@ -9,3 +9,6 @@ dist/
 
 # Firebase emulator logs
 *-debug.log
+
+# Tarballs packed by scripts/release.mjs
+release/
