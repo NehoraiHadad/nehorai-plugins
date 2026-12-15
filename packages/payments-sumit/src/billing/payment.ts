@@ -97,7 +97,9 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
     'Payment.Amount': readAmount(p('Amount'), 'value'),
     'Payment.Currency': readEnum(p('Currency'), DOCUMENT_CURRENCY),
     'Payment.AuthNumber': readString(p('AuthNumber')),
-    'Payment.FirstPaymentAmount': readAmount(p('FirstPaymentAmount')),
+    // A first instalment of 0 is an amount that contradicts the whole one, not a missing field;
+    // NonFirstPaymentAmount 0 is no further instalment.
+    'Payment.FirstPaymentAmount': readAmount(p('FirstPaymentAmount'), 'value'),
     'Payment.NonFirstPaymentAmount': readAmount(p('NonFirstPaymentAmount')),
     'Payment.RecurringCustomerItemIDs': readIdList(p('RecurringCustomerItemIDs')),
     'Payment.ExternalIdentifier': readString(p('ExternalIdentifier')),

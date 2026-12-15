@@ -298,7 +298,12 @@ export class SumitBilling {
           // The row's own id, when that much can be read: it may be another version of a payment
           // read elsewhere, and checkoutOutcome must see that.
           const id = raw instanceof JsonObject ? readId(field(raw, 'ID')) : undefined;
-          if (id?.state === 'value') unreadableIds.push(id.value);
+          if (id?.state === 'value') {
+            // An id seen before, read or not, is a listing that overlaps.
+            if (seen.has(id.value)) overlap = true;
+            seen.add(id.value);
+            unreadableIds.push(id.value);
+          }
         } else {
           if (seen.has(p.payment.paymentId)) overlap = true;
           seen.add(p.payment.paymentId);

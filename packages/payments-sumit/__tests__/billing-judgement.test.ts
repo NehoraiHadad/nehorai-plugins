@@ -708,3 +708,17 @@ describe('round 7', () => {
     expect((await outcome(page([validPagePayment({ Amount: 0 })]))).outcome).toMatchObject({ status: 'paid_wrong_amount' });
   });
 });
+
+describe('round 9', () => {
+  it('unreadable rows that share an id are an overlapping listing', async () => {
+    const { listing, outcome: o } = await outcome(page([validPagePayment({ ID: 1, Amount: 2 }), { ID: 9, Amount: 1.001 }, { ID: 9, Amount: 1.002 }]));
+    expect(listing.complete).toBe(false);
+    expect(o.status).toBe('unknown');
+  });
+
+  it('a first instalment of 0 contradicts the amount', async () => {
+    const { listing, outcome: o } = await outcome(page([validPagePayment({ FirstPaymentAmount: 0 })]));
+    expect(listing.unreadable).toBe(1);
+    expect(o.status).toBe('unknown');
+  });
+});
