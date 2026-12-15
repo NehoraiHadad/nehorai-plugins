@@ -1,0 +1,158 @@
+# SUMIT billing flow: sandbox checklist
+
+The billing client (`SumitBilling`, design D18 option B, `docs/billing-flow-design.md`) is built
+from the swagger published on 2026-12-14 (https://api.sumit.co.il/swagger/v1/swagger.json) and
+tested against recorded answers (`__tests__/fixtures/sumit-live.ts`) and synthetic ones built
+from them (`__tests__/fixtures/sumit-billing.ts`). Live answers recorded so far are marked [x]
+with their date. The harness is `scripts/sandbox/probe.mjs`: it drives the built adapter, takes
+credentials from the environment only, and redacts its output. Before any of it reaches
+production, the owner runs each open item once in the SUMIT **test organization**, records the
+raw request and response, and replaces the matching synthetic fixture with the recording.
+
+Every item names what the code assumes today, and what changes if the answer differs.
+
+Rules for the run:
+
+- Test organization only, test cards only. Never the production company.
+- Card data is typed by the owner on SUMIT's page, never by a script or an agent.
+- Record full responses (status, body) with the API key removed. Keep each recording under
+  `__tests__/fixtures/` with the date, and update the comment at the top of the fixture file.
+- An answer that contradicts an assumption is a code change in this package, with a test that
+  fails on the old code. It is never patched in an app.
+
+## 1. Hosted billing page (`beginCheckout`)
+
+- [x] `/billing/payments/beginredirect/` answers HTTP 200, Status 0, `Data` = `{ RedirectURL }`;
+      the link is `https://pay.sumit.co.il/<org>/a/redirectpayment/?redirectid=<uuid>` (no key
+      in it). The page shows a test-terminal banner, the amount, the item with our reference,
+      the customer and a card field (2026-12-14; `liveBeginRedirect`).
+- [x] The request body is a one-shot stream (sent chunked), so Node's fetch cannot send it twice
+      (it replays a buffered body after HTTP 421). SUMIT accepts it (2026-12-14).
+- [x] A declined attempt (code 003) leaves a payment with `ValidPayment: false`, `DocumentID` 0
+      and `ExternalIdentifier` equal to our reference; `payments/list` lists it
+      (`liveBillingDecline`, `livePaymentsList`). A card refused on the page as invalid leaves
+      no payment. The customer is created and the declined card saved on it as its active
+      method. The page stays payable after a decline, and a decline does not reach
+      `RedirectURL` (2026-12-14).
+- [x] `ExpirationHours` is honoured: an unpaid page (ExpirationHours 1, opened 20:59:24Z)
+      showed "הדף לא פעיל" from about 21:59:30Z and left no payment (2026-12-14).
+- [x] Quick retries are rate-limited ("Too many attempts detected, please try again later").
+      Two submissions before that hung on the spinner and left nothing at SUMIT: no payment,
+      no saved card, no return; `payments/list` was read every minute from 21:57 to 22:07Z
+      (2026-12-14).
+- [x] `findPaymentsByReference` + `checkoutOutcome`, run live by the harness (`confirm`) on
+      2026-12-15: the declined page is `not_paid` with its one decline (2756977053, code 003,
+      method 2756977052); the expired page is `not_paid` with nothing; both listings complete
+      and readable.
+- [ ] An approved payment on the page: the return parameters (`OG-PaymentID`,
+      `OG-CustomerID`, `OG-ExternalIdentifier`), `getPayment` on it, the document, the saved
+      card and its expiry. Does the approved payment carry our reference in
+      `Payment.ExternalIdentifier`, as the declined ones do? (`checkoutOutcome` relies on it.)
+- [ ] The approval form of a valid payment: is `Status` "000" and is `AuthNumber` set? The
+      adapter grants only on that form (`paymentContradiction`); a valid payment in another
+      form reads as `unknown`, so if the live form differs, adjust the rule from the recording.
+- [ ] The `Date` of a payment: its offset (or none) and its zone, against the window and the
+      charge time the adapter checks it against.
+- [ ] Does the page stay payable after a successful payment? (If so, a second valid payment on
+      one reference is `paid_more_than_once`, which the app holds for a refund.)
+- [ ] Which test cards the test terminal approves: entries 2 (Mastercard ****0772, code 004),
+      7 (Visa ****1341, invalid on the page), 8 (Visa ****4982, code 003), 5 (****9154, hung)
+      and 11 (****8378, hung, entered with an expired date) of SUMIT's published list all
+      failed (2026-12-14). SUMIT documents no approving card.
+- [ ] Is there a length limit on `RedirectURL` or `ExternalIdentifier`? (None is documented.)
+- [ ] Does `payments/list` filter `Date_From`/`Date_To` on `Payment.Date`? The adapter takes a row
+      dated outside the window as a listing that contradicts the query (incomplete).
+- [ ] Does the return carry anything that proves it came from SUMIT (a signature)? Today it is
+      a hint only: nothing is granted from it, only from a judged read.
+
+Assumed today: `beginCheckout` moves no money and is safe to repeat (`idempotency: 'none'`);
+`MaximumPayments: 1` is one payment with no instalments.
+
+## 2. Standing order (`subscribeOnSavedMethod`, `cancelRecurring`)
+
+- [ ] How far a charge's `Payment.Date` is from our clock: the adapter allows 5 minutes either
+      side of the call (`CLOCK_SKEW_MS`), an assumption until the first live charge.
+
+- [ ] `recurring/charge` with `PaymentMethod: { ID }` and `Date_Start` one month ahead: is
+      nothing charged today (`Payment` null, no document), and is exactly one id in
+      `RecurringCustomerItemIDs`? (Today that is the only `ok` with a later start.) Harness:
+      `subscribe <customerId> <paymentMethodId>`.
+- [ ] It charges the pinned method, not the customer's active one, and still does after a later
+      declined attempt makes another card the active one.
+- [ ] Without `Date_Start` (charged today): a valid payment of the amount on the pinned method,
+      with `Payment.RecurringCustomerItemIDs` absent or the one created id.
+- [ ] A declined first payment: is `RecurringCustomerItemIDs` an explicit empty list, and no
+      item created? (Today only an explicit `[]` with no document is `rejected`.)
+- [ ] `recurring/cancel` answers with empty `Data`, and the item is listed as canceled with
+      `IncludeInactive: true`. Harness: `cancel <customerId> <recurringItemId>`.
+- [ ] `recurring/listforcustomer` returns our reference (`Description`) unchanged, for every
+      item. (Today another item's description never rules it out: `found` needs our item alone.)
+
+## 3. 3-D Secure
+
+- [ ] Does the hosted billing page perform 3-D Secure (with a 3DS test card)?
+- [ ] Does a later `recurring/charge` on the saved method need 3DS again, or fail for a card
+      that requires it?
+
+Assumed today: unknown. D18 condition (a) blocks go-live until this is shown.
+
+## 4. Status enums
+
+- [ ] `recurring/listforcustomer`: record one item in each reachable state: 0 Active,
+      1 Cancelled, 3 DisabledFailedBillingPayment, 11 GracePeriod, 12 PendingForFirstPayment,
+      13 CancelledByCustomer, 14 PendingRetry (9 FinishedExpired if reachable).
+- [x] The envelope `Status` and `Payment.Currency` are integers (2026-12-14). The swagger
+      types every enum as an integer; any other form is unreadable.
+
+## 5. Lost-response reconciliation
+
+For each money call, simulate a lost response (send the call, drop the connection before
+reading the response, for example with a proxy), then reconcile.
+
+- [ ] `recurring/charge` lost: does `findRecurringByReference` find the item by `Description`,
+      and how long after the call does it appear? (No bound is documented, rule N2.)
+- [ ] `payments/list` window: which time zone do `Date_From` / `Date_To` use? (Today the window is
+      sent as UTC ISO text.)
+- [ ] `payments/list` paging: is a page always 1000 rows, and can a page be short before the
+      last? (Swagger: "Add 1000 to StartIndex". Today a short page that promises more makes the
+      listing incomplete.)
+- [ ] Do the answers ever carry a field the swagger does not list? (Today any such field makes
+      the answer unclear: the schemas say `additionalProperties: false`.)
+- [ ] What does `listforcustomer` return for a customer that does not exist (BusinessError
+      text)? Today that is `rejected`, never absence.
+
+## 6. Declines and errors
+
+- [x] A decline's text (2026-12-14, codes 003 and 004): `Status` the issuer code,
+      `StatusDescription` ` (קוד <code>)`. Only this form is a clean decline today.
+- [ ] Other decline texts: record each code and description the test terminal produces (invalid
+      card, expired card, CVV, 3DS failure). Each unrecorded form is `unknown_outcome` until then.
+
+- [ ] Is a BusinessError ever returned after money moved, and which BusinessErrors on a money
+      call prove nothing was applied? (Today every BusinessError on a money call is
+      `unknown_outcome`; on a read it is `rejected`.)
+- [ ] Which socket errors does a refused or unresolvable SUMIT host produce on the deployed
+      runtime? (Today `not_sent` needs `getaddrinfo` with ENOTFOUND / EAI_AGAIN, or `connect`
+      with ECONNREFUSED / EHOSTUNREACH / ENETUNREACH, on every address tried; Node 22.19.)
+- [ ] Does any endpoint answer with a redirect (3xx), or any status but 200 with a body? (Today
+      only 200 is a final answer; a money call that gets anything else is `unknown_outcome`.)
+- [ ] Invalid credentials: HTTP 401/403, or a 200 with BusinessError/TechnicalError?
+
+## 7. Amounts and VAT
+
+- [ ] With `VATIncluded: true` (always sent), is `Payment.Amount` the amount charged? A valid
+      payment of any other amount or currency is `paid_wrong_amount` (checkout) or
+      `unknown_outcome` (standing order).
+- [ ] USD and EUR: `UnitPrice` and `Currency` as sent, and `Payment.Currency` as returned.
+
+## Retired: the token flow (2026-12-14)
+
+The token client (`SumitTokenPayments`: TokenizeOnly page, then `payments/charge` with the token)
+was replaced by option B before it was published. What its probes showed, and why it was
+dropped: TokenizeOnly asks for the card number only and twice never returned; `payments/charge`
+with a token requires the expiry, which no hosted page returns to the app; and no token-charge
+field carries our reference, so a lost charge could never be found. The recordings are in git
+history (`fixtures/sumit-token.ts`, removed with the client); two of them remain in
+`fixtures/sumit-live.ts` as payment shapes (`liveTokenDecline`, `livePaymentsGet`).
+
+Recording each answer here, with the date, closes the item.

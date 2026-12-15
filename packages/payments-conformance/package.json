@@ -1,0 +1,25 @@
+{
+  "name": "@nehorai/payments-conformance",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Conformance suite every @nehorai/payments adapter runs: typed results under injected faults, total status maps, no proof of absence from an incomplete listing. Not published.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@nehorai/payments": "workspace:^"
+  },
+  "devDependencies": {
+    "@nehorai/payments": "workspace:*",
+    "@types/node": "^22.13.4",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  },
+  "license": "MIT",
+  "author": "Nehorai Hadad"
+}
