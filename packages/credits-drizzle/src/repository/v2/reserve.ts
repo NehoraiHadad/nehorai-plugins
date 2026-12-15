@@ -76,7 +76,7 @@ export async function reserveCreditsV2(
             sql`${creditBalances.balance} + ${creditBalances.bonusCredits} - ${creditBalances.reserved} >= ${num(input.amount)}`
           )
         )
-        .returning({ userId: creditBalances.userId })
+        .returning()
 
       if (held[0]) {
         return { outcome: 'created', reservation } as const

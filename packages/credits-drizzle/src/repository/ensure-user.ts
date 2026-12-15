@@ -1,5 +1,3 @@
-import { balanceFields } from './backing.js'
-import { balanceInsertTable } from '../schema/balances.js'
 import { eq } from 'drizzle-orm'
 import {
   getConfigMonthlyLimit,
@@ -30,7 +28,7 @@ export async function ensureUserCredits(
   tier: SubscriptionTier = getDefaultTier()
 ): Promise<PortableUserCredits> {
   const existing = await db
-    .select(balanceFields)
+    .select()
     .from(creditBalances)
     .where(eq(creditBalances.userId, userId))
     .limit(1)
@@ -42,7 +40,7 @@ export async function ensureUserCredits(
   // diverge from both `initializeUserCredits` implementations.
   const initialBalance = storedMonthlyLimit(getConfigMonthlyLimit(tier))
   const inserted = await db
-    .insert(balanceInsertTable)
+    .insert(creditBalances)
     .values({
       userId,
       tier,
@@ -51,12 +49,12 @@ export async function ensureUserCredits(
       monthlyResetAt: getNextMonthlyReset(),
     })
     .onConflictDoNothing()
-    .returning(balanceFields)
+    .returning()
 
   if (inserted[0]) return toUserCredits(inserted[0])
 
   const afterConflict = await db
-    .select(balanceFields)
+    .select()
     .from(creditBalances)
     .where(eq(creditBalances.userId, userId))
     .limit(1)
@@ -99,7 +97,7 @@ export async function lockUserCreditsIfPresent(
   userId: string
 ): Promise<PortableUserCredits | null> {
   const rows = await tx
-    .select(balanceFields)
+    .select()
     .from(creditBalances)
     .where(eq(creditBalances.userId, userId))
     .for('update')

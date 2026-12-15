@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { sql } from 'drizzle-orm'
 import { CreditErrorCode } from '@nehorai/credits'
+import { verifyColumns } from '../../src/migrations/index.js'
 import { SCENARIOS, checkScenario } from '../../../credits/__tests__/helpers/hold-close-order.js'
 import { createDrizzleCreditRepository, DrizzleCreditRepository } from '../../src/repository/index.js'
 import {
@@ -142,27 +143,67 @@ describeIntegration('credit policies (PostgreSQL)', () => {
     expect(resolveMonthlyReset).not.toHaveBeenCalled()
   })
 
-  it('supports the previous schema without policies', async () => {
+  it('keeps direct writes and refuses caps on a transactionless handle', async () => {
+    const { db } = ctx
+    const repo = new DrizzleCreditRepository({
+      select: db.select.bind(db), insert: db.insert.bind(db), update: db.update.bind(db),
+    })
+    await seedBalance(ctx.pool, id, { balance: 20, reserved: 10, bonusCredits: 3 })
+    await repo.updateUserCredits(id, { balanceIncrement: 2 })
+    expect((await repo.getUserCredits(id))?.balance).toBe(22)
+    const tier = { tier: 'premium', monthlyLimit: 100 }
+    await repo.updateUserTier(id, { ...tier, balance: 0 })
+    expect((await repo.getUserCredits(id))?.balance).toBe(7)
+    await expect(repo.updateUserTier(id, { ...tier, balanceCap: 0 })).rejects.toMatchObject({
+      code: CreditErrorCode.UNSUPPORTED_OPERATION,
+    })
+  })
+
+  it('reports a missing migration even without policies', async () => {
     await expect(ctx.db.transaction(async tx => {
       await tx.execute(sql`ALTER TABLE credit_balances DROP COLUMN expired_backing`)
-      const repo = new DrizzleCreditRepository(tx)
-      await repo.initializeUserCredits(id, 'premium', 100)
-      await repo.updateUserCredits(id, {
-        monthlyResetAt: due.toISOString(),
-        subscriptionExpiresAt: due.toISOString(),
-      })
-      expect((await repo.checkAndHandleSubscriptionExpiry(id)).credits.balance).toBe(25)
-      expect((await repo.atomicMonthlyReset(id, 'free', due)).wasReset).toBe(true)
-      expect((await repo.getUserCredits(id))?.balance).toBe(25)
-      throw new Error('restore schema')
-    })).rejects.toThrow('restore schema')
+      await expect(verifyColumns(tx)).rejects.toThrow('credit_balances.expired_backing')
+      await new DrizzleCreditRepository(tx).getUserCredits(id)
+    })).rejects.toMatchObject({ code: '42703' })
+  })
+
+  it.each([5, 50])('runs holds, reset and both expiries without deadlock at cap %i', { repeats: 4 }, async cap => {
+    await seed(100, 0, 'premium')
+    const repo = new DrizzleCreditRepository(ctx.db, {
+      resolveMonthlyReset: () => ({ balance: cap }),
+      getDowngradeBalanceCap: () => cap,
+    })
+    const input = { userId: id, amount: 10, operationType: 'story_generation', expiresAt: due } as const
+    const reserve = (idempotencyKey: string) => repo.reserveCreditsV2({ ...input, idempotencyKey })
+    const hold = async (key: string) => {
+      const result = await reserve(key)
+      if (result.outcome !== 'created') throw new Error('expected hold')
+      return result.reservation.id
+    }
+    const [commit, release, expire, keep] = await Promise.all(['a', 'b', 'c', 'd'].map(hold))
+    const [retry, fresh, committed, released, expired, reset, downgrade] = await Promise.all([
+      reserve('a'),
+      reserve('e'),
+      repo.commitReservationV2(id, commit),
+      repo.releaseReservationV2(id, release),
+      repo.expireReservationV2(id, expire),
+      repo.atomicMonthlyReset(id, 'premium', due),
+      repo.checkAndHandleSubscriptionExpiry(id),
+    ])
+    expect(retry.outcome).toBe('replayed')
+    expect([committed.outcome, released.outcome, expired.outcome]).toEqual(['committed', 'released', 'expired'])
+    expect(reset.wasReset && downgrade.wasDowngraded).toBe(true)
+    expect(cap === 50 ? ['created'] : ['created', 'insufficient']).toContain(fresh.outcome)
+    if (fresh.outcome === 'created') await repo.releaseReservationV2(id, fresh.reservation.id)
+    await repo.releaseReservationV2(id, keep)
+    expect(await repo.getUserCredits(id)).toMatchObject({ reserved: 0, tier: 'free' })
   })
 
   for (const scenario of SCENARIOS) {
     it(scenario.name, async () => {
       const problems = await checkScenario(
         scenario,
-        options => createDrizzleCreditRepository(ctx.db, { resolveMonthlyReset: () => null, ...options }),
+        options => createDrizzleCreditRepository(ctx.db, options),
         newUserId
       )
       expect(problems).toEqual([])

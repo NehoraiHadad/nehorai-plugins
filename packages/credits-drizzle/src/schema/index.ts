@@ -1,3 +1,4 @@
+import type { ExpiredBackingFields } from '@nehorai/credits'
 import { sql } from 'drizzle-orm'
 import {
   boolean,
@@ -12,8 +13,20 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core'
 
-import { creditBalances } from './balances.js'
-export { creditBalances }
+export const creditBalances = pgTable('credit_balances', {
+  userId: uuid('user_id').primaryKey(),
+  balance: numeric('balance', { precision: 12, scale: 2 }).notNull().default('0'),
+  bonusCredits: numeric('bonus_credits', { precision: 12, scale: 2 }).notNull().default('0'),
+  expiredBacking: jsonb('expired_backing').$type<ExpiredBackingFields>(),
+  reserved: numeric('reserved', { precision: 12, scale: 2 }).notNull().default('0'),
+  tier: text('tier').notNull().default('free'),
+  monthlyLimit: numeric('monthly_limit', { precision: 12, scale: 2 }).notNull().default('0'),
+  monthlyUsed: numeric('monthly_used', { precision: 12, scale: 2 }).notNull().default('0'),
+  monthlyResetAt: timestamp('monthly_reset_at', { withTimezone: true }).notNull(),
+  subscriptionExpiresAt: timestamp('subscription_expires_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
 
 export const creditReservations = pgTable(
   'credit_reservations',

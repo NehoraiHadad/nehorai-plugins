@@ -18,7 +18,7 @@ compare-and-set and no ledger movement to journal; it inserts under the partial
 unique index on `(user_id, idempotency_key)` and lets PostgreSQL arbitrate. The
 three that end a hold — commit, release and expire — each:
 
-1. take `SELECT … FOR UPDATE` on the reservation row, then the balance row —
+1. take `SELECT … FOR UPDATE` on the balance row, then the reservation row —
    always in that order, so two of *these* transitions cannot deadlock against
    each other. It is not an absolute guarantee: a caller-owned outer transaction
    that has already locked one of those rows in the other order still can, and
@@ -79,13 +79,16 @@ preserves its stored value. The expiry cap also becomes the new monthly limit.
 It never increases the balance. Both callbacks run synchronously under the
 balance lock and should be free of side effects. A throw aborts the operation.
 
-Before enabling policies, rerun the migration below and upgrade all workers.
+Without callbacks, the repository uses the configured tier defaults.
 The nullable `expired_backing` column records credits retained solely to cover
 holds. A release or expiry removes that hold's share. A commit spends it first.
-Without policies the repository continues to support the previous schema and
-the configured tier defaults.
 
-## Migration (required before V2 calls)
+## Migration (required before deployment)
+
+**Run `runCreditsV2Migration` before deploying this version**, including on
+existing V2 installations. Without `credit_balances.expired_backing`, every
+balance read fails, even when no policy is configured. Upgrade all workers
+before enabling policies so they all respect marked credits.
 
 The migration installs four nullable columns (`idempotency_key` on `credit_reservations`
 and `credit_journal_entries`, `hold_placed_at` on `credit_reservations`, and

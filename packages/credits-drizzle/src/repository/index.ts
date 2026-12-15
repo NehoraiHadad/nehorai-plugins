@@ -1,5 +1,4 @@
-import { backingForTarget, balanceFields } from './backing.js'
-import { balanceInsertTable } from '../schema/balances.js'
+import { backingForTarget } from './backing.js'
 import { and, count, desc, eq, gte, lte, lt, notInArray, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type {
@@ -132,12 +131,8 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     private readonly options: CreditPolicyOptions = {}
   ) {}
 
-  private get hasPolicy(): boolean {
-    return !!(this.options.resolveMonthlyReset || this.options.getDowngradeBalanceCap)
-  }
-
   async getUserCredits(userId: string): Promise<PortableUserCredits | null> {
-    const rows = await this.db.select(balanceFields).from(creditBalances).where(eq(creditBalances.userId, userId)).limit(1)
+    const rows = await this.db.select().from(creditBalances).where(eq(creditBalances.userId, userId)).limit(1)
     return rows[0] ? toUserCredits(rows[0]) : null
   }
 
@@ -168,7 +163,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     const monthlyLimit = getConfigMonthlyLimit(tier)
     assertRepresentableTierAmount(monthlyLimit, 'monthlyLimit', { userId, tier })
     const rows = await this.db
-      .insert(balanceInsertTable)
+      .insert(creditBalances)
       .values({
         userId,
         tier,
@@ -181,7 +176,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
         target: creditBalances.userId,
         set: { updatedAt: new Date() },
       })
-      .returning(balanceFields)
+      .returning()
 
     return toUserCredits(rows[0])
   }
@@ -263,46 +258,60 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     assertValidTierBalanceInput(input, { userId, operation: 'updateUserTier' })
 
     const { balance, balanceCap } = input
-    const fields = {
-      tier: input.tier,
-      monthlyLimit: String(input.monthlyLimit),
-      monthlyUsed: input.monthlyUsed?.toString(),
-      subscriptionExpiresAt:
-        input.subscriptionExpiresAt !== undefined ? dateValue(input.subscriptionExpiresAt) : undefined,
-      updatedAt: new Date(),
-    }
-    if (balanceCap === undefined && (balance === undefined || !this.db.transaction || !this.db.execute)) {
-      // Legacy handles can apply an absolute target in one guarded statement.
-      await this.db.update(creditBalances).set({
-        ...fields,
-        balance: balance === undefined
-          ? undefined
-          : sql`greatest(${String(balance)}::numeric, greatest(${creditBalances.reserved} - ${creditBalances.bonusCredits}, 0::numeric))`,
-      }).where(eq(creditBalances.userId, userId))
+    if (balanceCap !== undefined || (balance !== undefined && this.db.transaction && this.db.execute)) {
+      // The cap depends on the tier in configuration, which SQL cannot read, so
+      // the decision is made in code from a row locked against every balance
+      // writer: a concurrent charge is either visible here or waits for this write.
+      await withTx(this.db, async (tx) => {
+        const current = await lockUserCreditsIfPresent(tx, userId)
+        if (!current) {
+          if (balanceCap !== undefined) throw new Error(`User ${userId} not found`)
+          return
+        }
+        const { reserved, bonusCredits, expiredHoldBacking } = current
+        const plan = balance !== undefined
+          ? planBalanceTarget(balance, reserved, bonusCredits)
+          : balanceCap !== undefined && !isFreeTier(current.tier)
+            ? planBalanceCap(current.balance, balanceCap, reserved, bonusCredits, expiredHoldBacking)
+            : undefined
+        await tx
+          .update(creditBalances)
+          .set({
+            tier: input.tier,
+            monthlyLimit: String(input.monthlyLimit),
+            balance: plan?.balance.toString(),
+            expiredBacking: plan && await backingForTarget(tx, userId, plan.expiredHoldBacking),
+            monthlyUsed: input.monthlyUsed !== undefined ? String(input.monthlyUsed) : undefined,
+            subscriptionExpiresAt:
+              input.subscriptionExpiresAt !== undefined ? dateValue(input.subscriptionExpiresAt) : undefined,
+            updatedAt: new Date(),
+          })
+          .where(eq(creditBalances.userId, userId))
+      })
       return
     }
 
-    // Explicit tier writes use the caller's amount. Only subscription
-    // expiry asks the policy for a cap.
-    await withTx(this.db, async (tx) => {
-      const current = await lockUserCreditsIfPresent(tx, userId)
-      if (!current) {
-        if (balanceCap !== undefined) throw new Error(`User ${userId} not found`)
-        return
-      }
-      const { reserved, bonusCredits, expiredHoldBacking } = current
-      const planned = balance !== undefined
-        ? planBalanceTarget(balance, reserved, bonusCredits)
-        : balanceCap !== undefined && !isFreeTier(current.tier)
-          ? planBalanceCap(current.balance, balanceCap, reserved, bonusCredits, expiredHoldBacking)
-          : undefined
-      const expiredBacking = planned
-        ? await backingForTarget(tx, current, planned.expiredHoldBacking, this.hasPolicy)
-        : undefined
-      await tx.update(creditBalances)
-        .set({ ...fields, balance: planned?.balance.toString(), expiredBacking })
-        .where(eq(creditBalances.userId, userId))
-    })
+    await this.db
+      .update(creditBalances)
+      .set({
+        tier: input.tier,
+        monthlyLimit: String(input.monthlyLimit),
+        // A tier write may lower the balance, but never below what still backs
+        // the outstanding holds: cutting `balance + bonusCredits` under
+        // `reserved` strands every live reservation at commit time. The floor
+        // is computed by PostgreSQL from the row's own columns, so it cannot
+        // race a concurrent reserve. See `backedBalanceFloor` in the core
+        // package; the in-memory adapter applies the same clamp.
+        balance:
+          input.balance !== undefined
+            ? sql`greatest(${String(input.balance)}::numeric, greatest(${creditBalances.reserved} - ${creditBalances.bonusCredits}, 0::numeric))`
+            : undefined,
+        monthlyUsed: input.monthlyUsed !== undefined ? String(input.monthlyUsed) : undefined,
+        subscriptionExpiresAt:
+          input.subscriptionExpiresAt !== undefined ? dateValue(input.subscriptionExpiresAt) : undefined,
+        updatedAt: new Date(),
+      } as any)
+      .where(eq(creditBalances.userId, userId))
   }
 
   async createReservation(input: CreateReservationInput): Promise<PortableReservation> {
@@ -726,24 +735,13 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     // deriving the new balance in code from the locked row cannot race a
     // concurrent reserve or commit.
     return await withTx(this.db, async (tx) => {
-      // Use the same millisecond window for the locked read and the write.
-      // A JS Date cannot express PostgreSQL's sub-millisecond precision.
-      const matches = expected && Number.isFinite(expected.getTime())
-        ? and(
-            gte(creditBalances.monthlyResetAt, expected),
-            lt(creditBalances.monthlyResetAt, new Date(expected.getTime() + 1))
-          )
-        : sql`false`
-      const [row] = await tx
-        .select({ ...balanceFields, matches })
-        .from(creditBalances)
-        .where(eq(creditBalances.userId, userId))
-        .for('update')
-      if (!row) throw new Error(`User ${userId} not found`)
-      const current = toUserCredits(row)
+      const current = await lockUserCreditsIfPresent(tx, userId)
+      if (!current) throw new Error(`User ${userId} not found`)
       const tier = current.tier
       const resolve = this.options.resolveMonthlyReset
-      if (!row.matches || (resolve && Date.parse(current.monthlyResetAt) > Date.now())) {
+      if (!resolve) assertRepresentableTierAmount(getConfigMonthlyLimit(tier), 'monthlyLimit', { userId, tier })
+      if (!expected || !Number.isFinite(expected.getTime())) return { wasReset: false, credits: current }
+      if (resolve && (Date.parse(current.monthlyResetAt) !== expected.getTime() || expected.getTime() > Date.now())) {
         return { wasReset: false, credits: current }
       }
       const spendable = spendableBalance(current.balance, current.expiredHoldBacking)
@@ -758,14 +756,13 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
           assertValidBalanceTarget(decision.monthlyLimit, 'resolveMonthlyReset monthlyLimit', { userId, tier })
         }
       } else {
-        assertRepresentableTierAmount(getConfigMonthlyLimit(tier), 'monthlyLimit', { userId, tier })
         const configured = monthlyResetBalance(tier)
         target = configured.kind === 'atLeast' ? Math.max(spendable, configured.value) : configured.value
       }
 
       const planned = planBalanceTarget(target, current.reserved, current.bonusCredits)
       const newBalance = planned.balance
-      const expiredBacking = await backingForTarget(tx, current, planned.expiredHoldBacking, this.hasPolicy)
+      const expiredBacking = await backingForTarget(tx, userId, planned.expiredHoldBacking)
 
       if (decision) {
         assertRepresentableFields({
@@ -774,6 +771,23 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
         }, { userId, tier })
       }
 
+      // The CAS is the SQL predicate below, evaluated by PostgreSQL against
+      // the stored column — never a JS `getTime()` compare over driver-mapped
+      // values, which cannot see the column at all below one millisecond.
+      //
+      // Its granularity is deliberate: the caller's expectation arrives
+      // through a JS `Date`, which cannot express microseconds, so exact
+      // equality would *permanently* refuse any row whose stored value carries
+      // genuine sub-millisecond precision (schema-valid, e.g. written by SQL
+      // `now()`) — the caller re-reads, re-truncates, re-mismatches, forever.
+      // The predicate therefore accepts exactly the one millisecond the caller
+      // names: `expected <= monthly_reset_at < expected + 1ms`. That is the
+      // full precision the interface can express, and it is sound here because
+      // the row is locked FOR UPDATE (nothing moves during the operation) and
+      // every reset advances the column by about a month — a *stale*
+      // expectation therefore misses by far more than a millisecond and
+      // refuses. A successful reset writes a millisecond-precision JS date, so
+      // the row is exact-round-trip from then on.
       const rows = await tx
         .update(creditBalances)
         .set({
@@ -784,8 +798,14 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
           monthlyResetAt: getNextMonthlyReset(),
           updatedAt: new Date(),
         } as any)
-        .where(and(eq(creditBalances.userId, userId), matches))
-        .returning(balanceFields)
+        .where(
+          and(
+            eq(creditBalances.userId, userId),
+            gte(creditBalances.monthlyResetAt, expected),
+            lt(creditBalances.monthlyResetAt, new Date(expected.getTime() + 1))
+          )
+        )
+        .returning()
       if (!rows[0]) {
         // Another request already performed the reset.
         return { wasReset: false, credits: current }
@@ -860,7 +880,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
       if (cap) {
         assertRepresentableAmount(sumAmounts(planned.balance, credits.bonusCredits), 'journal balanceAfter', { userId })
       }
-      const expiredBacking = await backingForTarget(tx, credits, planned.expiredHoldBacking, this.hasPolicy)
+      const expiredBacking = await backingForTarget(tx, userId, planned.expiredHoldBacking)
       const rows = await tx
         .update(creditBalances)
         .set({
@@ -872,7 +892,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
           updatedAt: new Date(),
         } as any)
         .where(eq(creditBalances.userId, userId))
-        .returning(balanceFields)
+        .returning()
       const updatedCredits = rows[0] ? toUserCredits(rows[0]) : credits
 
       // The journal line commits with the downgrade or not at all. Written

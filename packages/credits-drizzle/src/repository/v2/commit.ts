@@ -1,5 +1,4 @@
-import { lockUserCreditsIfPresent } from '../ensure-user.js'
-import { balanceFields, remainingBacking } from '../backing.js'
+import { remainingBacking } from '../backing.js'
 import { and, eq, sql } from 'drizzle-orm'
 import {
   CreditError,
@@ -17,7 +16,7 @@ import {
   assertTrustworthyReservation,
   balanceAfter,
   invariantViolation,
-  lockReservation,
+  lockTransition,
   publicReservation,
   num,
   rejectOverflowAsAmountError,
@@ -30,8 +29,7 @@ import {
 /**
  * Spend a hold. Exactly one concurrent caller wins.
  *
- * Order inside the single transaction: lock the reservation, compare-and-set
- * its status, lock and update the balance, write one journal
+ * Lock both rows, compare-and-set the status, update the balance and write one journal
  * entry. Everything after the CAS only ever runs for the winner, so the
  * balance can move at most once and the ledger gains at most one row.
  *
@@ -62,7 +60,7 @@ async function commitInTransaction(
   options?: ReservationTransitionOptions
 ): Promise<CommitOutcome> {
   return withTx(db, async (tx) => {
-    const locked = await lockReservation(tx, userId, reservationId)
+    const { current, locked } = await lockTransition(tx, userId, reservationId)
     if (!locked) return { outcome: 'not_found', reservationId }
 
     // Before the CAS, before any balance write, and before the terminal-status
@@ -115,9 +113,6 @@ async function commitInTransaction(
       completedAt: new Date().toISOString(),
     }
 
-    // Serialize commits of different holds before deciding which credits
-    // this one may spend. Other holds retain their own expired backing.
-    const current = await lockUserCreditsIfPresent(tx, userId)
     if (!current) throw invariantViolation(userId, reservationId, amount, 'balance row is missing')
     const plan = planHoldCommit(
       current.balance,
@@ -147,7 +142,7 @@ async function commitInTransaction(
           sql`${creditBalances.balance} + ${creditBalances.bonusCredits} >= ${num(amount)}`
         )
       )
-      .returning(balanceFields)
+      .returning()
 
     if (!moved[0]) {
       // Either the funds went away under the hold, or `reserved` no longer
@@ -196,7 +191,7 @@ async function explainFailedDebit(
   amount: number
 ): Promise<CreditError> {
   const rows = await tx
-    .select(balanceFields)
+    .select()
     .from(creditBalances)
     .where(eq(creditBalances.userId, userId))
     .limit(1)

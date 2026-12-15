@@ -1,4 +1,3 @@
-import { balanceFields } from '../backing.js'
 import { and, eq, lte } from 'drizzle-orm'
 import {
   getOperationLabel,
@@ -7,6 +6,7 @@ import {
   type ExpireReservationV2Options,
   type ReleaseOutcome,
   type PortableReservation,
+  type PortableUserCredits,
   type ReservationTransitionOptions,
 } from '@nehorai/credits'
 import { creditBalances, creditReservations } from '../../schema/index.js'
@@ -15,7 +15,7 @@ import {
   assertTrustworthyReservation,
   balanceAfter,
   invariantViolation,
-  lockReservation,
+  lockTransition,
   publicReservation,
   readReservation,
   releaseHold,
@@ -37,7 +37,7 @@ export async function releaseReservationV2(
   options?: ReservationTransitionOptions
 ): Promise<ReleaseOutcome> {
   return withTx(db, async (tx) => {
-    const locked = await lockReservation(tx, userId, reservationId)
+    const { current, locked } = await lockTransition(tx, userId, reservationId)
     if (!locked) return { outcome: 'not_found', reservationId }
 
     // A corrupt stored amount cannot be handed back any more safely than it can
@@ -75,6 +75,7 @@ export async function releaseReservationV2(
       reservationId,
       amount: locked.amount,
       hold: locked,
+      current,
       operationType: locked.operationType,
       source: 'operation_release',
       transition: 'release',
@@ -110,7 +111,7 @@ export async function expireReservationV2(
 ): Promise<ExpireOutcome> {
   const asOf = options?.asOf ?? new Date()
   return withTx(db, async (tx) => {
-    const locked = await lockReservation(tx, userId, reservationId)
+    const { current, locked } = await lockTransition(tx, userId, reservationId)
     if (!locked) return { outcome: 'not_found', reservationId }
 
     // Ahead of both early exits: `not_due` is also a success outcome, and a
@@ -158,6 +159,7 @@ export async function expireReservationV2(
       reservationId,
       amount: locked.amount,
       hold: locked,
+      current,
       operationType: locked.operationType,
       source: 'reservation_expired',
       transition: 'expire',
@@ -194,6 +196,7 @@ async function terminalFallback(
 
 interface UnspentTransition {
   hold: PortableReservation
+  current: PortableUserCredits | null
   userId: string
   reservationId: string
   amount: number
@@ -214,7 +217,7 @@ async function finishUnspentTransition(
   tx: DrizzleLikeDB,
   input: UnspentTransition
 ): Promise<string> {
-  const after = await releaseHold(tx, input.hold)
+  const after = await releaseHold(tx, input.hold, input.current)
   if (!after) {
     // `releaseHold` refuses when `reserved` does not cover the hold, so that
     // handing this one back cannot manufacture availability other holds never
@@ -251,7 +254,7 @@ async function explainFailedRelease(
   amount: number
 ): Promise<Error> {
   const rows = await tx
-    .select(balanceFields)
+    .select()
     .from(creditBalances)
     .where(eq(creditBalances.userId, userId))
     .limit(1)
