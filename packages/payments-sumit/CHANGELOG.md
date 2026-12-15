@@ -1,5 +1,16 @@
 # @nehorai/payments-sumit
 
+## 0.13.0
+
+### Minor Changes
+
+- 91188da: Add createSumitSubscriptionProvider for monthly standing orders, cancellation and renewal reconciliation.
+
+### Patch Changes
+
+- Updated dependencies [6c25e47]
+  - @nehorai/payments@0.7.0
+
 ## 0.12.0
 
 ### Minor Changes

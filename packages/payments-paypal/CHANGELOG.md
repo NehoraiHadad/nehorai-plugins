@@ -1,5 +1,13 @@
 # @nehorai/payments-paypal
 
+## 0.3.3
+
+### Patch Changes
+
+- 6c25e47: Pass the standing order's customer ID to cancellation and retain provider evidence for renewal comparisons. Update the adapters' payments peer range.
+- Updated dependencies [6c25e47]
+  - @nehorai/payments@0.7.0
+
 ## 0.3.2
 
 ### Patch Changes
