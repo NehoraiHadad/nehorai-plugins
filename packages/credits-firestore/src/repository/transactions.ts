@@ -35,12 +35,14 @@ import {
 } from "./shared.js";
 import {
   applyCallerDocUpdate,
+  assertGrantNotBlocked,
   assertMayCreateAccount,
   deterministicDocId,
   readStoredCredits,
   type AccountSeedOptions,
   type CallerDocUpdate,
   type FirestoreUserCredits,
+  type GrantGuardOptions,
 } from "./credits-doc.js";
 import { planHoldBacking } from "./hold-backing.js";
 import {
@@ -164,6 +166,9 @@ export async function getTransactions(
   });
 }
 
+/** The core options and the Firestore-only `unlessExists`. */
+export interface FirestoreAddCreditsOptions extends AddCreditsAtomicOptions, GrantGuardOptions {}
+
 /**
  * Atomically add credits to user balance, with its transaction record and journal
  * entry in the same transaction.
@@ -175,7 +180,7 @@ export async function addCreditsAtomic(
   description: string,
   paymentRef?: string,
   seedOptions?: AccountSeedOptions & LotLedgerOptions,
-  options?: AddCreditsAtomicOptions
+  options?: FirestoreAddCreditsOptions
 ): Promise<void> {
   const context = { userId, operation: "addCreditsAtomic" };
   assertValidCreditAmount(amount, context);
@@ -189,6 +194,7 @@ export async function addCreditsAtomic(
   await db.runTransaction(async (transaction) => {
     report.begin();
     const balanceDoc = await transaction.get(balanceRef);
+    await assertGrantNotBlocked(transaction, options);
     if (!balanceDoc.exists) assertMayCreateAccount(userId, seedOptions);
     const raw = balanceDoc.exists ? (balanceDoc.data() as FirestoreUserCredits) : null;
     const current = raw ? readStoredCredits(raw) : null;
@@ -285,7 +291,7 @@ export async function addCreditsAtomic(
 /**
  * A paid credit that applies once per payment.
  */
-export interface AddCreditsIdempotentInput {
+export interface AddCreditsIdempotentInput extends GrantGuardOptions {
   userId: string;
   amount: number;
   description: string;
@@ -363,6 +369,7 @@ export async function addCreditsIdempotent(
         : { outcome: "conflict", paymentRef, existing, mismatch };
     }
 
+    await assertGrantNotBlocked(transaction, input);
     if (!balanceDoc.exists) assertMayCreateAccount(userId, seedOptions);
     const raw = balanceDoc.exists ? (balanceDoc.data() as FirestoreUserCredits) : null;
     const current = raw ? readStoredCredits(raw) : null;

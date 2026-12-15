@@ -127,6 +127,47 @@ export function applyCallerDocUpdate(transaction: Transaction, update?: CallerDo
   if (update) transaction.update(update.ref, update.data);
 }
 
+/**
+ * A grant guarded by one of the caller's own documents.
+ */
+export interface GrantGuardOptions {
+  /**
+   * Refuse the grant while this document exists, for example a record that the account's
+   * deletion has begun. It is read in the grant's own transaction, so a document created
+   * concurrently either commits after the grant or makes it throw `GrantBlockedError`
+   * with nothing written. A repeat of a grant that already landed does not read it.
+   */
+  unlessExists?: DocumentReference;
+}
+
+/**
+ * The `unlessExists` document exists, so nothing was written. A retry gives the same
+ * answer for as long as that document exists.
+ */
+export class GrantBlockedError extends Error {
+  /** The path of the document that refused the grant. */
+  readonly guardPath: string;
+
+  constructor(guardPath: string) {
+    super("Grant refused: its unlessExists document exists. Nothing was written.");
+    this.name = "GrantBlockedError";
+    this.guardPath = guardPath;
+  }
+}
+
+/**
+ * Call inside the transaction, before any write: after the check for a repeat, which keeps
+ * its result, and before the missing-account check, because a deletion that removed the
+ * account must not read as an account that may still appear.
+ */
+export async function assertGrantNotBlocked(
+  transaction: Transaction,
+  guard?: GrantGuardOptions
+): Promise<void> {
+  const ref = guard?.unlessExists;
+  if (ref && (await transaction.get(ref)).exists) throw new GrantBlockedError(ref.path);
+}
+
 /** A document id for a caller key, which may contain `/`. */
 export function deterministicDocId(prefix: string, key: string): string {
   return `${prefix}-${createHash("sha256").update(key).digest("hex")}`;
