@@ -1,6 +1,5 @@
 import type { Firestore } from "firebase-admin/firestore";
 import type {
-  AddCreditsAtomicOptions,
   AddCreditsOutcome,
   DeductJournalInput,
   ICreditRepository,
@@ -71,9 +70,10 @@ export {
 export * from "./shared.js";
 export * from "./state-machine.js";
 export * from "./validation.js";
-export type { CallerDocUpdate } from "./credits-doc.js";
+export { GrantBlockedError } from "./credits-doc.js";
+export type { CallerDocUpdate, GrantGuardOptions } from "./credits-doc.js";
 export type { InitializeUserCreditsOptions } from "./balance.js";
-export type { AddCreditsIdempotentInput } from "./transactions.js";
+export type { AddCreditsIdempotentInput, FirestoreAddCreditsOptions } from "./transactions.js";
 export type {
   SubscriptionCycleGrantInput,
   SubscriptionCycleGrantOutcome,
@@ -265,7 +265,7 @@ export class FirestoreCreditRepository
     amount: number,
     description: string,
     paymentRef?: string,
-    options?: AddCreditsAtomicOptions
+    options?: TransactionOps.FirestoreAddCreditsOptions
   ): Promise<void> {
     return TransactionOps.addCreditsAtomic(
       this.db,

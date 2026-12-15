@@ -29,4 +29,5 @@ export {
 } from './checkout.js';
 export { EFFECT_ALERT_TRIES, claimEffect, completeEffect, failEffect, type EffectHandlers } from './effects.js';
 export type { CheckoutProvider } from './provider.js';
+export * from './runtime.js';
 export { InMemoryPaymentsStorage } from './memory.js';

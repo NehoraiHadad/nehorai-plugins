@@ -1,0 +1,40 @@
+{
+  "name": "@nehorai/payments-postgres",
+  "version": "0.0.0",
+  "description": "Postgres storage for @nehorai/payments/core over SQL or Supabase RPC",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./sql/0001_payments_core.sql": "./sql/0001_payments_core.sql"
+  },
+  "files": ["dist", "sql"],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap --clean",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "pnpm build",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@nehorai/payments": "workspace:^"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.14",
+    "@nehorai/payments": "workspace:*",
+    "@nehorai/payments-conformance": "workspace:*",
+    "@types/node": "^22.13.4",
+    "@types/pg": "^8.11.10",
+    "pg": "^8.13.1",
+    "tsup": "^8.0.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  },
+  "license": "MIT",
+  "author": "Nehorai Hadad"
+}
