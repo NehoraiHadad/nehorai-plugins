@@ -119,6 +119,12 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     const recordedElsewhere: string[] = [];
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
       const decision = decideCheckout(checkout, observation, now(), { policy, recordedElsewhere });
+      // A late hold can arrive after the subscriber stopped checking this checkout.
+      if (checkout.order.kind === 'subscription_first' && decision.writes.some((r) => r.type === 'payment' && r.disposition.status === 'held')) {
+        const { subscriber } = edit((await storage.get('subscriber', checkout.order.subjectId))!);
+        due(subscriber, now());
+        decision.writes.push(subscriber);
+      }
       if (await storage.commit(decision.writes)) return decision;
       checkout = await readCheckout(checkout.id);
       recordedElsewhere.push(...(await paymentsRecordedElsewhere(storage, decision)));
