@@ -83,20 +83,26 @@ describe('openCheckout', () => {
     expect(after({ payments: [{ payment: { ...PAYMENT, amountMinor: 1 }, shown: 'succeeded' }] })).toEqual({ status: 'refused', reason: 'not_settled' });
   });
 
-  it('replaces an expired page only after a complete look read since it expired', () => {
-    const expired = T0 + HOUR;
-    const early = see(open(), expired - 1);
-    expect(openCheckout(input({ latest: early, nowMs: expired + 1 }))).toEqual({ status: 'refused', reason: 'not_settled' });
-    const looked = see(early, expired);
-    const { checkout, writes } = begin({ latest: looked, nowMs: expired + 1 });
-    expect(checkout).toMatchObject({ id: 'order1.2', sequence: 2 });
-    expect(writes[0]).toMatchObject({ id: 'order1.1', version: looked.version + 1, state: 'closed', closedReason: 'superseded' });
-    expect(writes[0]).toHaveProperty('nextCheckAtMs', looked.nextCheckAtMs);
+  it('does not send a buyer to pay again after a look that failed or was partial', () => {
+    const latest = see(open(), T0 + 2, { complete: false });
+    expect(openCheckout(input({ latest, nowMs: T0 + 3 }))).toEqual({ status: 'refused', reason: 'not_settled' });
+    expect(openCheckout(input({ latest: see(latest, T0 + 4), nowMs: T0 + 5 })).status).toBe('reuse');
+  });
+
+  it('never replaces a page a buyer was given, however it looks after it expired', () => {
+    const expired = see(open(), T0 + HOUR);
+    expect(openCheckout(input({ latest: expired, nowMs: T0 + HOUR }))).toEqual({ status: 'refused', reason: 'not_settled' });
+    const unpaid = see(expired, T0 + 2 * HOUR);
+    expect(openCheckout(input({ latest: unpaid, nowMs: T0 + 2 * HOUR }))).toEqual({ status: 'refused', reason: 'order_closed' });
   });
 
   it('replaces a page whose answer never came, and then gives that link to nobody', () => {
     const first = begin();
     const second = begin({ latest: first.checkout, nowMs: T0 + 5 });
+    expect(second.writes.slice(0, 2)).toMatchObject([
+      { id: 'order1.1', version: 2, state: 'closed', closedReason: 'superseded', nextCheckAtMs: first.checkout.nextCheckAtMs },
+      { id: 'order1.2', version: 1, sequence: 2 },
+    ]);
     const late = recordPage(second.writes[0] as Checkout, first.attempt, providerOk(PAGE), T0 + 6);
     expect(late.url).toBeNull();
     expect(late.writes.map((r) => r.type)).toEqual(['attempt']);

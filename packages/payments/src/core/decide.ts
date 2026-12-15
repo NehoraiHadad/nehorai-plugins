@@ -56,7 +56,11 @@ export interface CheckoutPolicy {
   closeAfterMs: number;
   /** Without a complete listing for this long, a person is told. */
   incompleteAlertAfterMs: number;
-  /** After the checkout closed or was paid: look this often, for this long after expiry. */
+  /**
+   * After the checkout closed or was paid: look this often, for this long after expiry. A payment
+   * the provider first lists later than that is found only if something looks the checkout up again,
+   * such as its webhook; `decideCheckout` then decides it as usual.
+   */
   lateWatchEveryMs: number;
   lateWatchForMs: number;
 }
@@ -74,7 +78,7 @@ export const DEFAULT_CHECKOUT_POLICY: Readonly<CheckoutPolicy> = Object.freeze({
 export interface DecideOptions {
   policy?: CheckoutPolicy;
   /**
-   * Payment ids a commit refused because the payment is already recorded for another checkout.
+   * Ids of payments already recorded for another checkout (`paymentsRecordedElsewhere`).
    * They are never counted here; a person is told.
    */
   recordedElsewhere?: readonly string[];

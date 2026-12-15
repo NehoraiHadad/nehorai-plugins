@@ -3,7 +3,7 @@
  * breaks one promise.
  */
 import { describe, expect, it } from 'vitest';
-import { InMemoryPaymentsStorage, type CommitResult, type PaymentsRecord, type PaymentsStorage } from '@nehorai/payments/core';
+import { InMemoryPaymentsStorage, type PaymentsRecord, type PaymentsStorage } from '@nehorai/payments/core';
 import { runPaymentsStorageSuite } from '../src/storage.js';
 
 runPaymentsStorageSuite({ name: 'in memory', create: () => new InMemoryPaymentsStorage() }, { describe, it });
@@ -19,7 +19,7 @@ async function expectCaught(create: () => PaymentsStorage, names: string[]): Pro
 }
 
 /** Commits through `write`, which reaches the good storage underneath. */
-const breaking = (write: (good: InMemoryPaymentsStorage, records: readonly PaymentsRecord[]) => Promise<CommitResult>) => () => {
+const breaking = (write: (good: InMemoryPaymentsStorage, records: readonly PaymentsRecord[]) => Promise<boolean>) => () => {
   const good = new InMemoryPaymentsStorage();
   return new Proxy(good, {
     get(_target, name) {
@@ -31,11 +31,10 @@ const breaking = (write: (good: InMemoryPaymentsStorage, records: readonly Payme
 };
 
 /** Writes the records whatever version is stored. */
-async function force(good: InMemoryPaymentsStorage, records: readonly PaymentsRecord[]): Promise<CommitResult> {
+async function force(good: InMemoryPaymentsStorage, records: readonly PaymentsRecord[]): Promise<boolean> {
   for (;;) {
     const stored = await Promise.all(records.map((r) => good.get(r.type, r.id)));
-    const result = await good.commit(records.map((r, i) => ({ ...r, version: (stored[i]?.version ?? 0) + 1 })));
-    if (result.ok) return result;
+    if (await good.commit(records.map((r, i) => ({ ...r, version: (stored[i]?.version ?? 0) + 1 })))) return true;
   }
 }
 
@@ -49,15 +48,14 @@ describe('the suite catches', { timeout: 120_000 }, () => {
     const piecemeal = breaking(async (good, records) => {
       const results = [];
       for (const record of records) results.push(await good.commit([record]));
-      return results.find((r) => !r.ok) ?? { ok: true };
+      return results.every(Boolean);
     });
     await expectCaught(piecemeal, ['writes all records or none']);
   });
 
   it('a storage that records one payment for two orders', async () => {
     const payments = breaking(async (good, records) => {
-      const result = await good.commit(records);
-      return result.ok || result.conflict.type !== 'payment' ? result : good.commit(records.filter((r) => r.type !== 'payment'));
+      return (await good.commit(records)) || good.commit(records.filter((r) => r.type !== 'payment' && r.type !== 'effect'));
     });
     await expectCaught(payments, ['one payment is listed under two orders']);
   });
@@ -65,10 +63,32 @@ describe('the suite catches', { timeout: 120_000 }, () => {
   it('a storage that checks versions before it writes, in two steps', async () => {
     const racy = breaking(async (good, records) => {
       const current = await Promise.all(records.map((r) => good.get(r.type, r.id)));
-      const stale = records.findIndex((r, i) => (current[i]?.version ?? 0) !== r.version - 1);
-      if (stale >= 0) return { ok: false, conflict: { type: records[stale]!.type, id: records[stale]!.id } };
+      const stale = records.some((r, i) => (current[i]?.version ?? 0) !== r.version - 1);
+      if (stale) return false;
       return force(good, records);
     });
     await expectCaught(racy, ['lets exactly one of many concurrent writers win']);
+  });
+
+  it('a storage whose queries or ids leave a record out', async () => {
+    const without = (change: (good: InMemoryPaymentsStorage) => Partial<PaymentsStorage>) => () => {
+      const good = new InMemoryPaymentsStorage();
+      return Object.assign(good, change(good));
+    };
+    const noRetries = without((good) => {
+      const due = good.dueEffects.bind(good);
+      return { dueEffects: async (now, limit) => (await due(now, limit)).filter((e) => e.lastError === null) };
+    });
+    await expectCaught(noRetries, ['lists due effects']);
+    const noLateWatch = without((good) => {
+      const due = good.dueCheckouts.bind(good);
+      return { dueCheckouts: async (now, limit) => (await due(now, limit)).filter((c) => c.nextCheckAtMs! < c.page.expiresAtMs + 2 * 86_400_000) };
+    });
+    await expectCaught(noLateWatch, ['lists due checkouts', 'return page, webhook and sweep']);
+    const lowerCase = without((good) => {
+      const [commit, get] = [good.commit.bind(good), good.get.bind(good)];
+      return { commit: (records) => commit(records.map((r) => ({ ...r, id: r.id.toLowerCase() }))), get: (type, id) => get(type, id.toLowerCase()) };
+    });
+    await expectCaught(lowerCase, ['takes ids as they are']);
   });
 });

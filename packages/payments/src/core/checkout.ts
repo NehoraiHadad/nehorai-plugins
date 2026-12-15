@@ -23,13 +23,13 @@ export interface OpenCheckoutInput {
 export type OpenCheckoutDecision =
   /** Commit the writes, then ask the provider for the page, then {@link recordPage}. */
   | { status: 'open'; checkout: Checkout; attempt: ProviderAttempt; writes: PaymentsRecord[] }
-  /** The order's page is still payable: send the buyer to it again. */
+  /** The order's page is still payable and the last look at it was good: send the buyer to it again. */
   | { status: 'reuse'; checkout: Checkout; url: string }
   | {
       status: 'refused';
       reason:
         | 'already_paid'
-        /** A payment may have been made on the last page. Look it up and settle it first. */
+        /** A payment may have been made on the order's page. The sweep settles it; say "we are checking". */
         | 'not_settled'
         /** The order ended and was released. Buying again is a new order. */
         | 'order_closed'
@@ -40,8 +40,14 @@ export type OpenCheckoutDecision =
 const openPageKey = (checkoutId: string) => `open_page:${checkoutId}`;
 
 /**
- * Open the order's page. An order has at most one payable page: the new checkout's id follows
- * from the last one's, so of two requests at once one commit wins and the other reads again.
+ * Open the order's page. An order's buyer is only ever given one link: a page once given out is
+ * never replaced, because it may have been paid where no listing shows it yet. After it expires
+ * the order closes as unpaid, and buying again is a new order. Only a page whose link never
+ * arrived is asked for again. The new checkout's id follows from the last one's, so of two
+ * requests at once one commit wins and the other reads again.
+ *
+ * Look the latest checkout up and settle it first: a payment just made is then found, and the
+ * buyer is not sent to pay again.
  */
 export function openCheckout(input: OpenCheckoutInput): OpenCheckoutDecision {
   checkInput(input);
@@ -55,9 +61,9 @@ export function openCheckout(input: OpenCheckoutInput): OpenCheckoutDecision {
     if (latest.state === 'closed') return { status: 'refused', reason: 'order_closed' };
     if (canonical(latest.order) !== canonical(order)) return { status: 'refused', reason: 'order_changed' };
     if (latest.state === 'open') {
-      if (nowMs < latest.page.expiresAtMs && latest.page.url !== null) return { status: 'reuse', checkout: latest, url: latest.page.url };
-      // The buyer had that link. Asking for money again takes a complete look after it expired.
-      if (!latest.lastReadComplete || (latest.lastReadAtMs ?? 0) < latest.page.expiresAtMs) return { status: 'refused', reason: 'not_settled' };
+      const unclear = latest.lastReadAtMs !== null && !latest.lastReadComplete;
+      if (unclear || nowMs >= latest.page.expiresAtMs || latest.page.url === null) return { status: 'refused', reason: 'not_settled' };
+      return { status: 'reuse', checkout: latest, url: latest.page.url };
     }
     // Still `opening`: nobody was given its link, and recordPage will not give it out any more.
     writes.push({ ...latest, version: latest.version + 1, state: 'closed', closedReason: 'superseded', updatedAtMs: nowMs });

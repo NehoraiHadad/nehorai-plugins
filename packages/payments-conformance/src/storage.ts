@@ -9,7 +9,7 @@
  * It takes the test runner's `describe` and `it`, so it has no runner dependency.
  */
 import assert from 'node:assert/strict';
-import { claimEffect, completeEffect, type Checkout, type Effect, type PaymentFact, type PaymentsRecord, type PaymentsStorage } from '@nehorai/payments/core';
+import { claimEffect, completeEffect, failEffect, type Checkout, type Effect, type PaymentFact, type PaymentsRecord, type PaymentsStorage } from '@nehorai/payments/core';
 import { DAY, everyInterleaving, HOUR, MINUTE, toEnd, World, type Party } from './storage-world.js';
 
 export interface StorageSuiteTarget {
@@ -95,7 +95,7 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
   const it = (name: string, fn: () => Promise<void>) => define(name, fn, target.timeoutMs ?? 120_000);
   const stored = async (...records: PaymentsRecord[]) => {
     const storage = await target.create();
-    for (const record of records) assert.deepEqual(await storage.commit([record]), { ok: true });
+    for (const record of records) assert.equal(await storage.commit([record]), true);
     return storage;
   };
 
@@ -116,11 +116,34 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       };
       const records = [checkout('a.1'), attempt, held('sim:test:7', T), effect('fulfil:sim:test:7')];
       const storage = await target.create();
-      assert.deepEqual(await storage.commit(records), { ok: true });
+      assert.equal(await storage.commit(records), true);
       for (const record of records) assert.deepEqual(await storage.get(record.type, record.id), record);
       assert.equal(await storage.get('checkout', 'b.1'), null);
       assert.equal(await storage.get('payment', 'a.1'), null);
       assert.equal(await storage.latestCheckout('b'), null);
+    });
+
+    it('keeps every kind of effect', async () => {
+      const reasons = ['payment_held', 'payment_recorded_elsewhere', 'listing_incomplete', 'wrong_page', 'effect_failing'] as const;
+      const { order } = checkout('a.1');
+      const effects = [
+        ...reasons.map((reason) => effect(`alert:${reason}`, { task: { kind: 'alert', alert: { reason, checkoutId: null, paymentId: null, detail: 'x' } } })),
+        effect('fulfil:x', { task: { kind: 'fulfil', checkoutId: 'a.1', order, account: ACCOUNT, payment: PAYMENT } }),
+        effect('close:x', { task: { kind: 'close', checkoutId: 'a.1', order, reason: 'unpaid' } }),
+      ];
+      const storage = await target.create();
+      assert.equal(await storage.commit(effects), true);
+      for (const record of effects) assert.deepEqual(await storage.get('effect', record.id), record);
+      assert.equal((await storage.dueEffects(T, 100)).length, effects.length);
+    });
+
+    it('takes ids as they are: case, spaces, accents and wildcards make different records', async () => {
+      const idsApart = ['sim:test:ab', 'sim:test:Ab', 'sim:test:ab ', 'sim:test:a_', 'sim:test:a%', 'sim:test:a/b', 'sim:test:\u00e9', 'sim:test:e\u0301', 'sim:test:07', 'sim:test:7'];
+      const storage = await stored(...idsApart.map((id) => held(id, T)));
+      for (const id of idsApart) assert.equal((await storage.get('payment', id))?.id, id);
+      assert.equal((await storage.openHolds(100)).length, idsApart.length);
+      const orders = await stored(checkout('Ab.1'), checkout('ab.2'));
+      assert.equal((await orders.latestCheckout('Ab'))!.id, 'Ab.1');
     });
 
     it('keeps its own copy: changing a record in memory changes nothing stored', async () => {
@@ -136,14 +159,13 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
     it('creates a record once, and changes it only from the version it was read at', async () => {
       const first = checkout('a.1');
       const storage = await stored(first);
-      const conflict = { ok: false, conflict: { type: 'checkout', id: 'a.1' } };
-      assert.deepEqual(await storage.commit([first]), conflict);
+      assert.equal(await storage.commit([first]), false);
       const second = next(first, { state: 'open' });
-      assert.deepEqual(await storage.commit([second]), { ok: true });
-      assert.deepEqual(await storage.commit([second]), conflict);
-      assert.deepEqual(await storage.commit([{ ...first, version: 4 }]), conflict);
+      assert.equal(await storage.commit([second]), true);
+      assert.equal(await storage.commit([second]), false);
+      assert.equal(await storage.commit([{ ...first, version: 4 }]), false);
       assert.deepEqual(await storage.get('checkout', 'a.1'), second);
-      assert.deepEqual(await storage.commit([checkout('b.1', { version: 2 })]), { ok: false, conflict: { type: 'checkout', id: 'b.1' } });
+      assert.equal(await storage.commit([checkout('b.1', { version: 2 })]), false);
       assert.equal(await storage.get('checkout', 'b.1'), null);
     });
 
@@ -154,7 +176,7 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
         const storage = await stored(a, taken);
         const writes: PaymentsRecord[] = [next(a, { state: 'paid' }), effect('fulfil:sim:test:7')];
         writes.splice(order, 0, { ...taken, checkoutId: 'b.1' });
-        assert.deepEqual(await storage.commit(writes), { ok: false, conflict: { type: 'payment', id: taken.id } });
+        assert.equal(await storage.commit(writes), false);
         assert.deepEqual(await storage.get('checkout', 'a.1'), a);
         assert.deepEqual(await storage.get('payment', taken.id), taken);
         assert.equal(await storage.get('effect', 'fulfil:sim:test:7'), null);
@@ -168,7 +190,7 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       const created = await Promise.all(writers.map((w) => storage.commit([checkout('a.1', { winningPaymentId: w }), effect(w)])));
       const changed = await Promise.all(writers.map(async (w) => storage.commit([next((await storage.get('checkout', 'a.1'))!, { winningPaymentId: w }), effect(`c${w}`)])));
       for (const [results, prefix] of [[created, ''], [changed, 'c']] as const) {
-        const winners = writers.filter((_, i) => results[i]!.ok);
+        const winners = writers.filter((_, i) => results[i]);
         assert.equal(winners.length, 1, `${winners.length} writers won`);
         for (const w of writers) assert.equal((await storage.get('effect', `${prefix}${w}`)) !== null, winners.includes(w));
       }
@@ -181,7 +203,7 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       const results = await Promise.all(
         Array.from({ length: 10 }, (_, i) => storage.commit(i % 2 === 0 ? [next(a), next(b)] : [next(b), next(a)]))
       );
-      assert.equal(results.filter((r) => r.ok).length, 1);
+      assert.equal(results.filter(Boolean).length, 1);
     });
   });
 
@@ -196,7 +218,11 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       const storage = await stored(checkout('a.1', { nextCheckAtMs: T }), late, checkout('c.1', { nextCheckAtMs: T + 1 }), checkout('d.1'));
       assert.deepEqual(ids(await storage.dueCheckouts(T, 10)), ['b.1', 'a.1']);
       assert.deepEqual(await storage.dueCheckouts(T, 1), [late]);
-      await storage.commit([next(late, { nextCheckAtMs: null })]);
+      const paid = next(late, { state: 'paid', nextCheckAtMs: T + 6 * DAY });
+      await storage.commit([paid]);
+      assert.deepEqual(ids(await storage.dueCheckouts(T + 6 * DAY - 1, 10)), ['a.1', 'c.1']);
+      assert.deepEqual(ids(await storage.dueCheckouts(T + 6 * DAY, 10)), ['a.1', 'c.1', 'b.1']);
+      await storage.commit([next(paid, { nextCheckAtMs: null })]);
       assert.deepEqual(ids(await storage.dueCheckouts(T + 1, 10)), ['a.1', 'c.1']);
     });
 
@@ -208,7 +234,10 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       const claim = claimEffect(late, T, MINUTE)!;
       await storage.commit(claim.writes);
       assert.deepEqual(ids(await storage.dueEffects(T, 10)), ['a']);
-      await storage.commit([completeEffect(claim.effect, T)]);
+      const failed = failEffect(claim.effect, 'down', T);
+      await storage.commit([failed]);
+      assert.deepEqual(ids(await storage.dueEffects(failed.dueAtMs!, 10)), ['a', 'c', 'b']);
+      await storage.commit([completeEffect(failed, T)]);
       assert.deepEqual(ids(await storage.dueEffects(T + DAY, 10)), ['a', 'c']);
     });
 
@@ -349,25 +378,25 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
     });
 
     story(
-      'the expired page is replaced while its payment becomes visible: the old one is held or the new page never opens',
+      'the buyer comes back to an expired page while its payment becomes visible: there is no second link',
       async (world) => {
         const id = await bought(world);
         world.nowMs += HOUR + MINUTE;
-        await toEnd(world.lookup(id));
-        return [step(() => world.makePayment('1', id)), world.buy(world.order('a')), world.lookup(id)];
+        return [step(() => world.makePayment('1', id)), world.buy(world.order('a')), world.lookup(id), world.lookup(id, 'unreadable')];
       },
-      (world) => assert.equal(world.fulfilled.size === 1, !world.links.has('a.2'))
+      (world) => assert.deepEqual(fulfilledBy(world), ['1'])
     );
 
     story(
-      'one payment is listed under two orders: it fulfils one of them, and a person is told',
+      'one payment is listed under two orders, one of them with a payment of its own: none is lost or counted twice',
       async (world) => {
         const [a, b] = [await bought(world, 'a'), await bought(world, 'b')];
         world.makePayment('1', [a, b]);
+        world.makePayment('2', b);
         return [world.lookup(a), world.lookup(b), world.lookup(b)];
       },
       (world) => {
-        assert.equal(world.fulfilled.size, 1);
+        assert.ok(fulfilledBy(world).includes('1'));
         assert.ok([...world.alerts.values()].some((alert) => alert.reason === 'payment_recorded_elsewhere'));
       }
     );

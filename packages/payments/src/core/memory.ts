@@ -1,5 +1,5 @@
 import type { Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordType } from './records.js';
-import type { CommitResult, PaymentsStorage } from './storage.js';
+import type { PaymentsStorage } from './storage.js';
 
 const key = (type: RecordType, id: string) => `${type}/${id}`;
 /** Records are plain JSON: what JSON would not carry, a database would not either. */
@@ -10,17 +10,17 @@ const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export class InMemoryPaymentsStorage implements PaymentsStorage {
   private readonly records = new Map<string, PaymentsRecord>();
 
-  async commit(records: readonly PaymentsRecord[]): Promise<CommitResult> {
+  async commit(records: readonly PaymentsRecord[]): Promise<boolean> {
     // No await between the checks and the writes: that is what makes it atomic here.
     const keys = new Set<string>();
     for (const { type, id, version } of records) {
       if (keys.has(key(type, id))) throw new TypeError(`commit writes ${key(type, id)} twice`);
       keys.add(key(type, id));
       if (!Number.isSafeInteger(version) || version < 1) throw new TypeError(`${key(type, id)} has version ${version}`);
-      if ((this.records.get(key(type, id))?.version ?? 0) !== version - 1) return { ok: false, conflict: { type, id } };
+      if ((this.records.get(key(type, id))?.version ?? 0) !== version - 1) return false;
     }
     for (const record of copy(records)) this.records.set(key(record.type, record.id), record);
-    return { ok: true };
+    return true;
   }
 
   async get<T extends RecordType>(type: T, id: string): Promise<RecordOf<T> | null> {
@@ -46,7 +46,7 @@ export class InMemoryPaymentsStorage implements PaymentsStorage {
     return this.oldest('payment', heldAt, Number.POSITIVE_INFINITY, limit);
   }
 
-  /** The stored records themselves: cloned before they leave. */
+  /** The stored records themselves: copied before they leave. */
   private all<T extends RecordType>(type: T): RecordOf<T>[] {
     return [...this.records.values()].filter((r): r is RecordOf<T> => r.type === type);
   }

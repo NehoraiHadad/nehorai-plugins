@@ -14,6 +14,7 @@ import {
   completeEffect,
   decideCheckout,
   openCheckout,
+  paymentsRecordedElsewhere,
   recordPage,
   type Alert,
   type CheckoutObservation,
@@ -98,11 +99,9 @@ export class World {
       const checkout = await this.storage.get('checkout', checkoutId);
       if (checkout === null) return;
       yield;
-      const result = await this.storage.commit(decideCheckout(checkout, observation, this.nowMs, { recordedElsewhere }).writes);
-      if (result.ok) return;
-      if (result.conflict.type !== 'payment') continue;
-      const fact = await this.storage.get('payment', result.conflict.id);
-      if (fact !== null && fact.checkoutId !== checkoutId) recordedElsewhere.push(fact.payment.paymentId);
+      const decision = decideCheckout(checkout, observation, this.nowMs, { recordedElsewhere });
+      if (await this.storage.commit(decision.writes)) return;
+      recordedElsewhere.push(...(await paymentsRecordedElsewhere(this.storage, decision)));
     }
   }
 
@@ -111,7 +110,7 @@ export class World {
     for (const due of await this.storage.dueCheckouts(this.nowMs, 10)) {
       yield;
       const claimed = claimCheckout(due, this.nowMs, LEASE);
-      if (claimed === null || !(await this.storage.commit([claimed])).ok) continue;
+      if (claimed === null || !(await this.storage.commit([claimed]))) continue;
       yield;
       yield* this.lookup(due.id, listing);
     }
@@ -124,7 +123,7 @@ export class World {
       if (checkout === null) return;
       yield;
       const decision = cancelCheckout(checkout, this.nowMs);
-      if (decision.status !== 'canceled' || (await this.storage.commit(decision.writes)).ok) return;
+      if (decision.status !== 'canceled' || (await this.storage.commit(decision.writes))) return;
     }
   }
 
@@ -138,7 +137,7 @@ export class World {
       const opening = openCheckout({ app: 'app', account: ACCOUNT, order, validForMs: HOUR, latest, nowMs: this.nowMs });
       if (opening.status === 'refused') return;
       if (opening.status === 'reuse') return this.giveLink(opening.checkout.id, order.id, opening.checkout.page.expiresAtMs);
-      if (!(await this.storage.commit(opening.writes)).ok) continue;
+      if (!(await this.storage.commit(opening.writes))) continue;
       yield;
       yield* this.receivePage(opening.checkout.id, order, answer);
       return;
@@ -160,7 +159,7 @@ export class World {
       if (checkout === null || asked === null) return void this.broken.push(`${checkoutId} or its attempt was not stored`);
       yield;
       const { url, writes } = recordPage(checkout, asked, result, this.nowMs);
-      if (!(await this.storage.commit(writes)).ok) continue;
+      if (!(await this.storage.commit(writes))) continue;
       if (url !== null) this.giveLink(checkoutId, order.id, expiresAtMs);
       return;
     }
@@ -168,9 +167,7 @@ export class World {
 
   private giveLink(checkoutId: string, orderId: string, expiresAtMs: number): void {
     for (const [id, link] of this.links) {
-      if (id !== checkoutId && link.orderId === orderId && link.expiresAtMs > this.nowMs) {
-        this.broken.push(`order ${orderId} has two payable pages: ${id} and ${checkoutId}`);
-      }
+      if (id !== checkoutId && link.orderId === orderId) this.broken.push(`the buyer of ${orderId} got two links: ${id} and ${checkoutId}`);
     }
     this.links.set(checkoutId, { orderId, expiresAtMs });
   }
@@ -180,7 +177,7 @@ export class World {
     for (const due of await this.storage.dueEffects(this.nowMs, 50)) {
       yield;
       const claim = claimEffect(due, this.nowMs, LEASE);
-      if (claim === null || !(await this.storage.commit(claim.writes)).ok) continue;
+      if (claim === null || !(await this.storage.commit(claim.writes))) continue;
       yield;
       this.handle(claim.effect);
       if (dies) return;
@@ -208,10 +205,21 @@ export class World {
       const [checkout] = await this.storage.dueCheckouts(FOREVER, 1);
       const [effect] = await this.storage.dueEffects(FOREVER, 1);
       const times = [checkout?.nextCheckAtMs, effect?.dueAtMs].filter((t): t is number => typeof t === 'number');
-      if (times.length === 0) return;
+      if (times.length === 0) return this.checkNothingIsLeft();
       this.nowMs = Math.max(this.nowMs, Math.min(...times));
     }
     this.broken.push('the work never ends');
+  }
+
+  /** The queries said that nothing is due: the records themselves must agree. */
+  private async checkNothingIsLeft(): Promise<void> {
+    for (const orderId of this.orders.keys()) {
+      const latest = await this.storage.latestCheckout(orderId);
+      for (let sequence = latest?.sequence ?? 0; sequence > 0; sequence--) {
+        const checkout = await this.storage.get('checkout', `${orderId}.${sequence}`);
+        if (checkout?.nextCheckAtMs !== null) this.broken.push(`checkout ${orderId}.${sequence} is due and no query lists it`);
+      }
+    }
   }
 
   /** What must hold at the end, whatever happened in whatever order. */
@@ -285,6 +293,8 @@ const INTERRUPTIONS = 3;
  * running (always option 0 while it is not done) or, while interruptions are left, another.
  */
 async function tell(story: () => Promise<Story>, pick: (step: number, options: number) => number, interruptions: number): Promise<{ picks: number[]; options: number[] }> {
+  // Let the test runner breathe: an in-memory storage never leaves the microtask queue.
+  await new Promise((resolve) => setImmediate(resolve));
   const { parties, check } = await story();
   const names = new Map(parties.map((party, i) => [party, i]));
   const picks: number[] = [];
