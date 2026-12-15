@@ -6,6 +6,7 @@
  * version means.
  */
 
+import type { PaymentBalance, Reversal, ReversalClaim } from './reversals.js';
 import type { GrantResult, PendingPayment, RenewalEvidence, Scan, Subscriber, SubscriptionTask } from './subscriptions.js';
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -179,7 +180,7 @@ export type Disposition = { status: 'declined' } | { status: 'fulfilled' } | { s
  * One payment that moved money, or may have, and what was done with it. `id` is its identity
  * across the whole database ({@link paymentKey}), so a payment is decided once, for one checkout.
  */
-export interface PaymentFact {
+export interface PaymentFact extends PaymentBalance {
   type: 'payment';
   id: string;
   version: number;
@@ -245,7 +246,7 @@ export interface Effect {
   result?: GrantResult | null;
 }
 
-export type PaymentsRecord = Checkout | ProviderAttempt | PaymentFact | Effect | Subscriber | Scan | PendingPayment;
+export type PaymentsRecord = Checkout | ProviderAttempt | PaymentFact | Effect | Subscriber | Scan | PendingPayment | Reversal | ReversalClaim;
 export type RecordType = PaymentsRecord['type'];
 export type RecordOf<T extends RecordType> = Extract<PaymentsRecord, { type: T }>;
 

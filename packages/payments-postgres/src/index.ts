@@ -3,6 +3,8 @@ import type {
   Effect,
   PaymentFact,
   PendingPayment,
+  Reversal,
+  ReversalStorage,
   RecordOf,
   RecordType,
   Subscriber,
@@ -12,7 +14,7 @@ import type {
 type Call = (fn: string, args: Record<string, unknown>) => Promise<unknown>;
 
 /** The caller returns the RPC result (an array for SETOF) and throws on database errors. */
-export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage {
+export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage & ReversalStorage {
   return {
     commit: (records) => call('payments_core_commit', { records }) as Promise<boolean>,
     get: <T extends RecordType>(type: T, id: string) =>
@@ -26,6 +28,9 @@ export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage {
     openHolds: (limit) => call('payments_core_open_holds', { max_rows: limit }) as Promise<PaymentFact[]>,
     dueSubscribers: (nowMs, limit) =>
       call('payments_core_due_subscribers', { now_ms: nowMs, max_rows: limit }) as Promise<Subscriber[]>,
+    dueReversals: (nowMs, limit) =>
+      call('payments_core_due_reversals', { now_ms: nowMs, max_rows: limit }) as Promise<Reversal[]>,
+    reversalsForPayment: (key) => call('payments_core_reversals_for_payment', { payment_key: key }) as Promise<Reversal[]>,
     duePending: (nowMs, limit) =>
       call('payments_core_due_pending', { now_ms: nowMs, max_rows: limit }) as Promise<PendingPayment[]>,
     subscribersByCustomer: ({ provider, merchantAccount }, customerId) =>

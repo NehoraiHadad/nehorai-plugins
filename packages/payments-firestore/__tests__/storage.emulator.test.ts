@@ -1,3 +1,4 @@
+import { initialBalance } from '@nehorai/payments/core';
 /**
  * Conformance and real-concurrency tests against the Firestore emulator.
  *
@@ -78,7 +79,7 @@ function makeEffect(id: string, over: Partial<Effect> = {}): Effect {
 
 function makeHold(id: string, heldAtMs: number, over: Partial<PaymentFact> = {}): PaymentFact {
   return {
-    type: 'payment',
+    ...initialBalance(true), type: 'payment',
     id,
     version: 1,
     account: ACCOUNT,

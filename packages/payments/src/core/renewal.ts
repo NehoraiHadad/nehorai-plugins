@@ -1,3 +1,4 @@
+import { initialBalance } from './reversals.js';
 import { alertEffect } from './effects.js';
 import { alert, edit, grant, owe, publish, type Change } from './lifecycle.js';
 import { DAY, HOUR, instant, periodAt } from './periods.js';
@@ -101,6 +102,7 @@ export function decidePayment(
   const period = at === null ? null : periodAt(sub.schedule!, at);
   const fact: PaymentFact = {
     type: 'payment',
+    ...initialBalance(lookup.shown === 'succeeded'),
     id,
     account,
     version: (previous?.version ?? 0) + 1,

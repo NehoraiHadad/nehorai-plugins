@@ -1,3 +1,4 @@
+import { initialBalance } from '@nehorai/payments/core';
 /**
  * The suite every PaymentsStorage adapter passes before an app uses it.
  *
@@ -92,7 +93,7 @@ const effect = (id: string, over: Partial<Effect> = {}): Effect => ({
   ...over,
 });
 const held = (id: string, heldAtMs: number, over: Partial<PaymentFact> = {}): PaymentFact => ({
-  type: 'payment',
+  ...initialBalance(true), type: 'payment',
   id,
   version: 1,
   account: ACCOUNT,

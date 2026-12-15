@@ -1,3 +1,4 @@
+import { initialBalance } from '../src/core/index.js';
 import { expect, it } from 'vitest';
 import { account, fixture, input, listed, order } from './runtime-fixture.js';
 
@@ -49,7 +50,7 @@ it('refuses another fulfilment but can record a refund already made', async () =
 it('requires a checkout for a grant but can dismiss a hold without one', async () => {
   const { storage, runtime, clock } = fixture();
   await storage.commit([{
-    type: 'payment', id: resolution.paymentKey, version: 1, payment: listed().payment, account, checkoutId: null,
+    ...initialBalance(true), type: 'payment', id: resolution.paymentKey, version: 1, payment: listed().payment, account, checkoutId: null,
     disposition: { status: 'held', hold: { reason: 'unclear', heldAtMs: clock.ms, resolution: null } }, recordedAtMs: clock.ms,
   }]);
   expect(await runtime.resolveHold(resolution)).toBe(false);

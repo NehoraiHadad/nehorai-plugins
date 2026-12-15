@@ -1,3 +1,4 @@
+import { initialBalance } from './reversals.js';
 /**
  * The one decision of a one-time payment: from a checkout as stored and what the provider lists
  * under its reference now, what to record, what to fulfil and what to hold. Pure.
@@ -189,6 +190,7 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
     seen.decision = disposition === 'fulfilled' ? 'fulfilled' : 'held';
     records.push({
       type: 'payment',
+      ...initialBalance(seen.shown === 'succeeded'),
       id,
       version: 1,
       account: before.account,

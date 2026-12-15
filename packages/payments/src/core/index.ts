@@ -6,6 +6,7 @@
  * grants anything: handlers deliver the effects a decision records.
  */
 export * from './records.js';
+export * from './reversals.js';
 export * from './storage.js';
 export {
   DEFAULT_CHECKOUT_POLICY,
