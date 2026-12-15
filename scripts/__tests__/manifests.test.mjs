@@ -28,7 +28,7 @@ const adapters = pkgs.filter(({ m, dir }) => m.name !== CORE && importsCore(dir)
 test('the adapters of the core are found by their imports', () => {
   assert.deepEqual(
     adapters.map((p) => p.m.name).sort(),
-    ['@nehorai/payments-conformance', '@nehorai/payments-drizzle', '@nehorai/payments-il', '@nehorai/payments-nextjs', '@nehorai/payments-paypal', '@nehorai/payments-stripe', '@nehorai/payments-sumit']
+    ['@nehorai/payments-conformance', '@nehorai/payments-drizzle', '@nehorai/payments-il', '@nehorai/payments-nextjs', '@nehorai/payments-paypal', '@nehorai/payments-postgres', '@nehorai/payments-stripe', '@nehorai/payments-sumit']
   );
 });
 

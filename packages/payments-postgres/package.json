@@ -21,11 +21,12 @@
     "prepublishOnly": "pnpm build",
     "test": "vitest run"
   },
-  "dependencies": {
+  "peerDependencies": {
     "@nehorai/payments": "workspace:^"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.3.14",
+    "@nehorai/payments": "workspace:*",
     "@nehorai/payments-conformance": "workspace:*",
     "@types/node": "^22.13.4",
     "@types/pg": "^8.11.10",
