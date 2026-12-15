@@ -1,4 +1,5 @@
 import { it, expect, describe, beforeAll } from 'vitest';
+import { providerError } from '@nehorai/payments';
 import { InMemoryPaymentsStorage, type EffectTask } from '@nehorai/payments/core';
 import { subscriptions } from '../src/subscription-stories.js';
 import { DAY, HOUR, MINUTE } from '../src/storage-world.js';
@@ -146,6 +147,24 @@ describe('a charge before the stop, judged after the subscription ended', () => 
     w.advance(february + 2 * DAY + 5 * HOUR);
     await w.drain();
     expect((await w.first()).periods).toHaveLength(2);
+    await checkLedger(w);
+  });
+  it('asks a person about a charge that could not be read for a week, and again once it can', async () => {
+    const w = new SubscriptionWorld(new InMemoryPaymentsStorage());
+    await w.start();
+    const read = w.sumit.getPayment;
+    w.sumit.getPayment = async () => providerError('not_sent', 'timeout');
+    w.advance(february);
+    await w.drain();
+    expect(await w.storage.get('payment', key(2))).toBeNull();
+    w.advance(february + 8 * DAY);
+    await w.drain();
+    await w.held(2, 'unclear');
+    expect(w.alertsFor('payment_held')).toHaveLength(1);
+    w.sumit.getPayment = read;
+    w.advance(february + 10 * DAY);
+    await w.drain();
+    expect(w.alertsFor('payment_held')).toHaveLength(2);
     await checkLedger(w);
   });
   it('keeps the stop when a known order was ambiguous for a while', async () => {

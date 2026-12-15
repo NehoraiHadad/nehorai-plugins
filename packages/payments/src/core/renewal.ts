@@ -59,7 +59,7 @@ function admit(change: Change, sub: Subscription, fact: PaymentFact, period: num
 export function decidePayment(
   before: PendingPayment,
   customers: Subscriber[],
-  lookup: RenewalLookup | null,
+  read: RenewalLookup | null,
   previous: PaymentFact | null,
   now: number,
   policy: SubscriptionPolicy,
@@ -87,6 +87,8 @@ export function decidePayment(
     }
     return writes;
   }
+  // A payment nobody could read for a week needs a person, like one SUMIT stays unsure about.
+  const lookup = read ?? (aged ? { payment: seen.payment, shown: 'unsure' as const, recurringItemIds, reference: null } : null);
   if (!lookup || lookup.payment.paymentId !== paymentId) return writes;
   if (!proven(lookup) && (previous || (lookup.shown === 'unsure' && !aged))) return writes;
   const { s, sub: original } = candidates[0];
