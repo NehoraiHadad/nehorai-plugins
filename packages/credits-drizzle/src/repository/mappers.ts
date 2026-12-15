@@ -39,6 +39,7 @@ export function iso(value: Date | string | null | undefined): string {
 export function toUserCredits(row: CreditBalanceRow): PortableUserCredits {
   return {
     userId: row.userId,
+    ...(row.lastGrantOrder && { lastGrantOrder: row.lastGrantOrder }),
     ...(row.expiredBacking && {
       expiredHoldBacking: row.expiredBacking.expiredHoldBacking,
       expiredBackingFrontier: row.expiredBacking.expiredBackingFrontier,

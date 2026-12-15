@@ -5,6 +5,8 @@ import type {
   AddCreditsAtomicOptions,
   AddCreditsOutcome,
   AddCreditsV2Input,
+  GrantResult,
+  OrderedSubscriptionGrant,
   CommitOutcome,
   CreateJournalEntryInput,
   CreateReservationInput,
@@ -37,6 +39,10 @@ import type {
 } from '@nehorai/credits'
 import {
   createInsufficientCreditsError,
+  createUserNotFoundError,
+  nextGrantOrder,
+  planSubscriptionGrant,
+  subscriptionGrantKey,
   createPaymentRefConflictError,
   createReservationAlreadyProcessedError,
   createReservationNotFoundError,
@@ -96,6 +102,25 @@ import { reserveCreditsV2 } from './v2/reserve.js'
 import { rejectOverflowAsAmountError } from './v2/shared.js'
 
 export type { DrizzleLikeDB } from './db.js'
+
+/** A marker row identified by a string or UUID column. */
+export interface GrantGuardRow {
+  column: AnyPgColumn
+  value: string
+}
+
+async function guardExists(tx: DrizzleLikeDB, { column, value }: GrantGuardRow): Promise<boolean> {
+  // A missing row cannot be locked FOR UPDATE. SHARE conflicts with the ROW
+  // EXCLUSIVE lock of even a plain INSERT, through commit. A separate READ
+  // COMMITTED statement then sees any writer we waited for.
+  const result = await tx.execute!(sql`show transaction_isolation`)
+  if ((result.rows ?? result)[0].transaction_isolation !== 'read committed') {
+    throw new Error('Subscription grant guards require READ COMMITTED')
+  }
+  await tx.execute!(sql`lock table ${column.table} in share mode`)
+  const rows = await tx.select({ marker: column }).from(column.table).where(eq(column, value)).limit(1)
+  return rows.length > 0
+}
 
 /**
  * Run a V2 operation and normalise whatever escapes it into a `CreditError`.
@@ -247,6 +272,46 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
         }
         await write(tx)
       })
+    })
+  }
+
+  async grantSubscriptionCycle(input: OrderedSubscriptionGrant<GrantGuardRow>): Promise<GrantResult> {
+    const { userId, grantKey, tier, order, unlessExists } = input
+    const idempotencyKey = subscriptionGrantKey(grantKey)
+    return withTx(this.db, async tx => {
+      const current = await lockUserCreditsIfPresent(tx, userId)
+      const [entry] = await tx.select({ id: creditJournalEntries.id })
+        .from(creditJournalEntries)
+        .where(and(
+          eq(creditJournalEntries.userId, userId),
+          eq(creditJournalEntries.idempotencyKey, idempotencyKey)
+        )).limit(1)
+      if (entry) return 'granted'
+      if (unlessExists && await guardExists(tx, unlessExists)) return 'blocked'
+      if (!current) throw createUserNotFoundError(userId)
+      const lastGrantOrder = nextGrantOrder(order, current.lastGrantOrder)
+      if (!lastGrantOrder) return 'superseded'
+
+      const { balance, expiredHoldBacking, monthlyLimit, journal } =
+        planSubscriptionGrant(input, current.reserved, current.bonusCredits)
+      await tx.update(creditBalances).set({
+        tier,
+        balance: String(balance),
+        expiredBacking: await backingForTarget(tx, userId, expiredHoldBacking),
+        monthlyLimit: String(monthlyLimit),
+        monthlyUsed: '0',
+        monthlyResetAt: dateValue(input.monthlyResetAt),
+        subscriptionExpiresAt: dateValue(input.subscriptionExpiresAt),
+        lastGrantOrder,
+        updatedAt: new Date(),
+      }).where(eq(creditBalances.userId, userId))
+      await tx.insert(creditJournalEntries).values({
+        ...journal,
+        amount: String(journal.amount),
+        balanceAfter: String(journal.balanceAfter),
+        idempotencyKey,
+      })
+      return 'granted'
     })
   }
 

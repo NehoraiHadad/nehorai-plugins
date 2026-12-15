@@ -422,6 +422,30 @@ import { ... } from "@nehorai/credits/adapters";     // Adapter types
 import { ... } from "@nehorai/credits/sdk";          // REST API clients
 ```
 
+### Ordered subscription grants
+
+`SubscriptionGrantRepository<Guard>` exposes `grantSubscriptionCycle` on memory,
+Firestore and Drizzle. Initialize the account first. A paid period handler can
+return its `Promise<GrantResult>` directly.
+
+```ts
+return repo.grantSubscriptionCycle({
+  ...allotment, // tier, credits, monthlyResetAt, subscriptionExpiresAt, description
+  userId: task.subjectId,
+  grantKey: task.key,
+  order: { sequence: task.sequence, period: task.period },
+  unlessExists: guard,
+});
+```
+
+A key already applied to this user returns `"granted"`, even after erasure.
+An erasure marker returns `"blocked"`. An equal or older pair returns
+`"superseded"`, comparing sequence first. Only a newer pair replaces the
+spendable balance and records `lastGrantOrder` and a journal entry together.
+Both order fields must be non-negative safe integers. Use a synchronous
+`() => erased.has(subjectId)` in memory, a document reference in Firestore,
+or a Drizzle column and value. Omit the guard only when no marker is needed.
+
 ## Related Packages
 
 | Package | Description |

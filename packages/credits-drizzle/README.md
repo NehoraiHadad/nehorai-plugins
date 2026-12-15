@@ -83,16 +83,32 @@ Without callbacks, the repository uses the configured tier defaults.
 The nullable `expired_backing` column records credits retained solely to cover
 holds. A release or expiry removes that hold's share. A commit spends it first.
 
+## Ordered subscription grants
+
+Pass `order: { sequence, period }` and a stable `grantKey` to
+`repo.grantSubscriptionCycle`. For an erasure marker use, for example,
+`unlessExists: { column: erasedSubjects.subjectId, value: subjectId }`.
+Use a dedicated marker table with a text or UUID key.
+
+The grant locks the account, checks the journal for a replay, then takes a
+`SHARE` lock on the marker table. PostgreSQL cannot row-lock an absent marker.
+Even a plain insert needs a conflicting `ROW EXCLUSIVE` lock, so it either
+waits for the grant to commit or finishes before the guard reads. The guard
+requires `READ COMMITTED` so that read sees a writer the grant waited for.
+Grants can run together, but all marker writes wait until the transaction
+ends. Keep outer transactions short and lock the account first if erasure
+also changes the balance.
+
 ## Migration (required before deployment)
 
 **Run `runCreditsV2Migration` before deploying this version**, including on
-existing V2 installations. Without `credit_balances.expired_backing`, every
+existing V2 installations. Without `expired_backing` and `last_grant_order`, every
 balance read fails, even when no policy is configured. Upgrade all workers
 before enabling policies so they all respect marked credits.
 
-The migration installs four nullable columns (`idempotency_key` on `credit_reservations`
+The migration installs five nullable columns (`idempotency_key` on `credit_reservations`
 and `credit_journal_entries`, `hold_placed_at` on `credit_reservations`, and
-`expired_backing` on `credit_balances`)
+`expired_backing` and `last_grant_order` on `credit_balances`)
 and three **partial unique indexes** — the two idempotency keys, and
 `payment_ref` on `credit_plugin_transactions`, which the credit path
 deduplicates through. Without them the adapter fails loudly on the first V2
@@ -114,7 +130,7 @@ console.log(report.indexes)                      // the catalog state it confirm
 The runner does not trust names — its own included. Before it builds anything it
 reads the catalog and compares identity field by field:
 
-- **Columns.** `idempotency_key`, `hold_placed_at`, `expired_backing` and `payment_ref` must exist
+- **Columns.** `idempotency_key`, `hold_placed_at`, `expired_backing`, `last_grant_order` and `payment_ref` must exist
   with the exact type, be nullable, and have no `DEFAULT`, generated expression
   or identity. A `varchar(20)` key truncates the value uniqueness is enforced
   on; a `DEFAULT now()` on `hold_placed_at` would forge the hold-origin fact for

@@ -1,4 +1,5 @@
 import { sumAmounts } from "./amount.js";
+import type { GrantOrder } from "./subscription-grant.js";
 import type { LotDraw, LotTotals } from "./lots.js";
 /**
  * Portable credits types - framework and database agnostic
@@ -144,6 +145,8 @@ export type ResourceType = string;
  */
 export interface PortableUserCredits {
   userId: string;
+  /** Latest paid cycle applied to this account. Absent until the first ordered grant. */
+  lastGrantOrder?: GrantOrder;
   /** Current available balance (monthly credits, reset each month) */
   balance: number;
   /** Bonus credits from purchases/admin (never reset, persist until used) */

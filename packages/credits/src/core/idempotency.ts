@@ -48,7 +48,7 @@ export function assertValidIdempotencyKey(
 }
 
 /**
- * Namespace the V2 reservation transitions own. Public writes may not use it.
+ * Namespaces owned by reservation transitions and subscription grants. Public writes may not use it.
  *
  * A transition that finds its deterministic key already present treats an
  * exactly-matching row as its own retry and reuses it. That is correct against
@@ -64,9 +64,10 @@ export function assertValidIdempotencyKey(
  */
 export const RESERVED_JOURNAL_KEY_PREFIX = "reservation:";
 
-/** True when a key belongs to the namespace the V2 transitions own. */
+/** True when a key is reserved for an internal journal write. */
 export function isReservedJournalKey(key: unknown): boolean {
-  return typeof key === "string" && key.startsWith(RESERVED_JOURNAL_KEY_PREFIX);
+  return typeof key === "string" &&
+    (key.startsWith(RESERVED_JOURNAL_KEY_PREFIX) || key.startsWith("subscription-grant:"));
 }
 
 /**
@@ -78,8 +79,8 @@ export function isReservedJournalKey(key: unknown): boolean {
 export function assertPublicJournalKey(key: unknown, userId: string): void {
   if (!isReservedJournalKey(key)) return;
   throw new CreditError(
-    `Idempotency keys starting with "${RESERVED_JOURNAL_KEY_PREFIX}" are reserved for ` +
-      'the V2 reservation transitions and cannot be written directly. Use a key of ' +
+    `Idempotency keys starting with "${RESERVED_JOURNAL_KEY_PREFIX}" or "subscription-grant:" are reserved for ` +
+      'reservation transitions and subscription grants and cannot be written directly. Use a key of ' +
       'your own, or commit/release/expire the reservation through the V2 methods.',
     CreditErrorCode.INVALID_IDEMPOTENCY_KEY,
     { userId, idempotencyKey: key, reason: "reserved_namespace" }

@@ -5,6 +5,7 @@ import {
   storedAmountFloor,
 } from "@nehorai/credits";
 import type {
+  GrantOrder,
   ExpiredBackingFrontier,
   LotLedgerState,
   PortableUserCredits,
@@ -23,6 +24,7 @@ import { toISOString } from "./shared.js";
  * The balance document as stored.
  */
 export interface FirestoreUserCredits {
+  lastGrantOrder?: GrantOrder;
   userId: string;
   balance: number;
   bonusCredits?: number;
@@ -77,6 +79,7 @@ export function toPortableCredits(raw: FirestoreUserCredits): PortableUserCredit
   const data = readStoredCredits(raw);
   return {
     userId: data.userId,
+    ...(data.lastGrantOrder && { lastGrantOrder: data.lastGrantOrder }),
     balance: data.balance,
     bonusCredits: data.bonusCredits ?? 0,
     reserved: data.reserved,

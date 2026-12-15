@@ -20,6 +20,8 @@
  * ```
  */
 
+export * from "./subscription-grant.js";
+
 // ==================== Types ====================
 export type {
   BuiltinTier,

@@ -1,7 +1,10 @@
 import { FieldValue } from "firebase-admin/firestore";
-import type { Firestore } from "firebase-admin/firestore";
+import type { DocumentReference, Firestore } from "firebase-admin/firestore";
 import type {
   PortableUserCredits,
+  SubscriptionCycleInput,
+  OrderedSubscriptionGrant,
+  GrantResult,
   SubscriptionTier,
   MonthlyResetResult,
   SubscriptionExpiryResult,
@@ -10,6 +13,9 @@ import type {
   LotSpec,
 } from "@nehorai/credits";
 import {
+  nextGrantOrder,
+  subscriptionGrantKey,
+  planSubscriptionGrant,
   assertRepresentableFields,
   assertValidBalanceTarget,
   assertValidIdempotencyKey,
@@ -36,6 +42,7 @@ import {
 import {
   applyCallerDocUpdate,
   assertGrantNotBlocked,
+  GrantBlockedError,
   deterministicDocId,
   readStoredCredits,
   toPortableCredits,
@@ -458,19 +465,7 @@ export async function checkAndHandleSubscriptionExpiry(
 /**
  * One paid subscription allotment: a renewal or an upgrade.
  */
-export interface SubscriptionCycleGrantInput extends GrantGuardOptions {
-  userId: string;
-  /** The cycle or upgrade id. A repeat of this key changes nothing. */
-  grantKey: string;
-  tier: SubscriptionTier;
-  /** The balance this grant sets. */
-  credits: number;
-  /** Defaults to `credits`. */
-  monthlyLimit?: number;
-  subscriptionExpiresAt: Date | string;
-  monthlyResetAt: Date | string;
-  description: string;
-  metadata?: Record<string, unknown>;
+export interface SubscriptionCycleGrantInput extends SubscriptionCycleInput, GrantGuardOptions {
   /** Written only when the grant applies, for example a `creditsGranted` flag. */
   alsoUpdate?: CallerDocUpdate;
   /**
@@ -480,6 +475,8 @@ export interface SubscriptionCycleGrantInput extends GrantGuardOptions {
    */
   lot?: LotSpec;
 }
+
+export type OrderedCycleInput = SubscriptionCycleGrantInput & OrderedSubscriptionGrant<DocumentReference>;
 
 export type SubscriptionCycleGrantOutcome =
   | { outcome: "granted"; credits: PortableUserCredits; journalEntryId: string }
@@ -501,18 +498,32 @@ const isoOf = (value: Date | string) => (value instanceof Date ? value.toISOStri
  * `credits` stays marked: otherwise a grant smaller than the holds would turn expired
  * credits spendable on release.
  */
-export async function grantSubscriptionCycle(
+export function grantSubscriptionCycle(
+  db: Firestore,
+  input: OrderedCycleInput,
+  lotOptions?: LotLedgerOptions
+): Promise<GrantResult>;
+export function grantSubscriptionCycle(
   db: Firestore,
   input: SubscriptionCycleGrantInput,
   lotOptions?: LotLedgerOptions
-): Promise<SubscriptionCycleGrantOutcome> {
-  const { userId, grantKey, tier, credits, description, metadata, alsoUpdate } = input;
+): Promise<SubscriptionCycleGrantOutcome>;
+export async function grantSubscriptionCycle(
+  db: Firestore,
+  input: SubscriptionCycleGrantInput | OrderedCycleInput,
+  lotOptions?: LotLedgerOptions
+): Promise<SubscriptionCycleGrantOutcome | GrantResult> {
+  const { userId, grantKey, tier, credits, alsoUpdate } = input;
+  const order = "order" in input ? input.order : undefined;
   const context = { userId, grantKey, operation: "grantSubscriptionCycle" };
-  assertValidIdempotencyKey(grantKey, context);
-  if (input.lot !== undefined) assertValidLotSpec(input.lot);
-  assertValidBalanceTarget(credits, "credits", context);
-  const monthlyLimit = input.monthlyLimit ?? credits;
-  assertValidBalanceTarget(monthlyLimit, "monthlyLimit", context);
+  if (order === undefined) {
+    assertValidIdempotencyKey(grantKey, context);
+    if (input.lot !== undefined) assertValidLotSpec(input.lot);
+    assertValidBalanceTarget(credits, "credits", context);
+    assertValidBalanceTarget(input.monthlyLimit ?? credits, "monthlyLimit", context);
+  } else {
+    subscriptionGrantKey(grantKey);
+  }
 
   const balanceRef = getUserCreditsCollection(db, userId).doc(BALANCE_DOC_ID);
   const entryRef = getUserJournalCollection(db, userId).doc(
@@ -520,11 +531,12 @@ export async function grantSubscriptionCycle(
   );
 
   const report = new LotDriftReporter(lotOptions, userId, "grantSubscriptionCycle");
-  const outcome = await db.runTransaction(async (transaction): Promise<SubscriptionCycleGrantOutcome> => {
+  const outcome = await db.runTransaction(async (transaction): Promise<SubscriptionCycleGrantOutcome | GrantResult> => {
     report.begin();
     const [entryDoc, balanceDoc] = await transaction.getAll(entryRef, balanceRef);
 
     if (entryDoc.exists) {
+      if (order !== undefined) return "granted";
       const entry = entryDoc.data() ?? {};
       const mismatch = !sameAmount(entry.amount, credits)
         ? "amount"
@@ -536,7 +548,12 @@ export async function grantSubscriptionCycle(
         : { outcome: "replayed", journalEntryId: entryRef.id };
     }
 
-    await assertGrantNotBlocked(transaction, input);
+    try {
+      await assertGrantNotBlocked(transaction, input);
+    } catch (error) {
+      if (order !== undefined && error instanceof GrantBlockedError) return "blocked";
+      throw error;
+    }
     if (!balanceDoc.exists) {
       throw new CreditError(
         `User credits not found for user ${userId}`,
@@ -545,11 +562,12 @@ export async function grantSubscriptionCycle(
       );
     }
     const raw = balanceDoc.data() as FirestoreUserCredits;
+    const lastGrantOrder = order === undefined ? undefined : nextGrantOrder(order, raw.lastGrantOrder);
+    if (lastGrantOrder === null) return "superseded";
+    if (lastGrantOrder && input.lot !== undefined) assertValidLotSpec(input.lot);
     const current = readStoredCredits(raw);
     const bonusCredits = current.bonusCredits ?? 0;
-    const planned = planBalanceTarget(credits, current.reserved ?? 0, bonusCredits);
-    const balanceAfter = sumAmounts(planned.balance, bonusCredits);
-    assertRepresentableFields({ balance: planned.balance, balanceAfter }, context);
+    const planned = planSubscriptionGrant(input, current.reserved ?? 0, bonusCredits);
     // Only the new allotment: the old balance lots keep what backs open holds, and the
     // rest of them expires as breakage.
     const after = lotBucketsAfter(planned.balance, planned.expiredHoldBacking, bonusCredits);
@@ -583,7 +601,8 @@ export async function grantSubscriptionCycle(
       tier,
       balance: planned.balance,
       ...backing,
-      monthlyLimit,
+      monthlyLimit: planned.monthlyLimit,
+      ...(lastGrantOrder && { lastGrantOrder }),
       monthlyUsed: 0,
       subscriptionExpiresAt: isoOf(input.subscriptionExpiresAt),
       monthlyResetAt: isoOf(input.monthlyResetAt),
@@ -594,20 +613,12 @@ export async function grantSubscriptionCycle(
       updatedAt: FieldValue.serverTimestamp(),
     });
     transaction.create(entryRef, {
-      userId,
-      entryType: "credit",
-      amount: credits,
+      ...planned.journal,
       balanceBefore: sumAmounts(current.balance, bonusCredits),
-      balanceAfter,
-      source: "subscription_grant",
-      referenceId: grantKey,
-      referenceType: "subscription",
-      description,
-      // Caller metadata first: `tier` is what a repeat is compared on.
-      metadata: { ...metadata, tier },
       createdAt: FieldValue.serverTimestamp(),
     });
     applyCallerDocUpdate(transaction, alsoUpdate);
+    if (order !== undefined) return "granted";
 
     return {
       outcome: "granted",
