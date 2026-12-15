@@ -171,9 +171,14 @@ runConformance(
           { name: 'no items', replies: [reply(envelope(recurringListData([])))], expect: { status: 'proven_absent', calls: 1 } },
           { name: 'our item', replies: [reply(envelope(recurringListData([recurringItem(7, 'sc:sub-1')])))], expect: { status: 'found', id: '7', calls: 1 } },
           {
-            name: 'our item and another description: SUMIT is not verified to keep descriptions',
-            replies: [reply(envelope(recurringListData([recurringItem(7, 'sc:sub-1'), recurringItem(8, 'other')])))],
-            expect: { status: 'unknown', candidateIds: ['7', '8'], calls: 1 },
+            name: 'our item among others',
+            replies: [reply(envelope(recurringListData([recurringItem(8, 'other'), recurringItem(7, 'sc:sub-1'), recurringItem(9, null)])))],
+            expect: { status: 'found', id: '7', calls: 1 },
+          },
+          {
+            name: 'only another item: its description may have been edited in SUMIT',
+            replies: [reply(envelope(recurringListData([recurringItem(8, 'other')])))],
+            expect: { status: 'unknown', candidateIds: ['8'], calls: 1 },
           },
           {
             name: 'two items carry our reference',

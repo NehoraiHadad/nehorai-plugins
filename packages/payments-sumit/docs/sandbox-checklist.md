@@ -53,10 +53,10 @@ Rules for the run:
       payment that `payments/get` states (2026-12-15, 2 and 13 minutes after the payment, so not a
       lag of minutes; the adapter is right either way;
       `livePaidPaymentsList`). 0.10.0 judged the row alone, so it never reached `paid`.
-- [ ] Does `payments/list` also leave out `RecurringCustomerItemIDs` of a standing-order payment?
-      If so, that payment reads as one that may be ours, and keeps every checkout in its window
-      `unknown`. Record one listed standing-order payment before enabling subscriptions; if it is
-      left out, such a payment must be read with `payments/get` too.
+- [x] `payments/list` states `RecurringCustomerItemIDs` of a standing-order payment, so it never
+      holds a checkout in its window; `payments/get` leaves it null (2026-12-15, 2758875795;
+      `liveRecurringPaymentListed`, `liveRecurringPaymentWhole`). A renewal is therefore linked to
+      its standing order from the listing, never from `getPayment`.
 - [x] The approval form of a valid payment: `Status` "000", `StatusDescription` ` (קוד 000)` and
       an `AuthNumber`, in `payments/get` (2026-12-15). The adapter grants only on that form.
 - [x] The `Date` of a payment carries its offset (`+02:00`, Israel), to the second; the approved one
@@ -81,28 +81,35 @@ Assumed today: `beginCheckout` moves no money and is safe to repeat (`idempotenc
 
 ## 2. Standing order (`subscribeOnSavedMethod`, `cancelRecurring`)
 
-- [ ] How far a charge's `Payment.Date` is from our clock: the adapter allows 5 minutes either
-      side of the call (`CLOCK_SKEW_MS`), an assumption until the first live charge.
+- [x] A charge's `Payment.Date` against our clock: 0.4 seconds after sending, within the call
+      (2026-12-15). The adapter allows 5 minutes either side (`CLOCK_SKEW_MS`).
 
-- [ ] `recurring/charge` with `PaymentMethod: { ID }` and `Date_Start` one month ahead: is
-      nothing charged today (`Payment` null, no document), and is exactly one id in
-      `RecurringCustomerItemIDs`? (Today that is the only `ok` with a later start.) Harness:
-      `subscribe <customerId> <paymentMethodId>`.
+- [x] `recurring/charge` with `PaymentMethod: { ID }` and a later `Date_Start` (the next day):
+      nothing charged (`Payment` and `DocumentID` null), one id in `RecurringCustomerItemIDs`,
+      the item listed with status 12 (2026-12-15, item 2758875622; `liveRecurringLater`). Harness:
+      `subscribe <customerId> <paymentMethodId> <YYYY-MM-DD>`.
+- [ ] That item's first scheduled charge: its date, the card it took, and how the listing shows it.
 - [x] A new card replaces the active one: after the approval on ****9154, `getforcustomer` shows it
       alone, with `InactivePaymentMethods` null; the declined ****4982, active the day before, is
       not shown at all (2026-12-15).
 - [ ] It charges the pinned method, not the customer's active one, and still does after a later
       declined attempt makes another card the active one.
-- [ ] Without `Date_Start` (charged today): a valid payment of the amount on the pinned method,
-      with `Payment.RecurringCustomerItemIDs` absent or the one created id.
+- [x] Without `Date_Start`: charged at once, a valid payment of the amount on the pinned method,
+      with the one created id in `Payment.RecurringCustomerItemIDs`; the document's id is beside the
+      payment, whose own `DocumentID` is 0 (2026-12-15, item 2758875796; `liveRecurringToday`).
+      Its `StatusDescription` is `מאושר (קוד 000)`, not the ` (קוד 000)` the reads show: 0.10.0
+      judged that charge `unknown_outcome`.
 - [ ] A declined first payment: is `RecurringCustomerItemIDs` an explicit empty list, and no
-      item created? (Today only an explicit `[]` with no document is `rejected`.)
-- [ ] `recurring/cancel` answers with empty `Data`, and the item is listed as canceled with
-      `IncludeInactive: true`. Harness: `cancel <customerId> <recurringItemId>`.
+      item created? (Today only an explicit `[]` with no document is `rejected`.) The approval carries
+      a word before its code here, so a decline may too; until recorded it is `unknown_outcome`.
+- [x] `recurring/cancel` answers with empty `Data`, and the item is listed at once with status 1
+      under `IncludeInactive: true`; its `Date_NextBilling` stays (2026-12-15). Harness: `cancel <customerId> <recurringItemId>`.
 - [x] `recurring/listforcustomer` and `paymentmethods/getforcustomer` find the customer by our own
       `ExternalIdentifier` with `SearchMode` 2, as by ID (2026-12-15; `liveRecurringEmpty`).
-- [ ] `recurring/listforcustomer` returns our reference (`Description`) unchanged, for every
-      item. (Today another item's description never rules it out: `found` needs our item alone.)
+- [x] `recurring/listforcustomer` returns our reference (`Description`) unchanged, on both items and
+      after the cancel (2026-12-15; `liveOrdersListed`). The one item that carries it is `found`,
+      whatever else is listed. Without it, any other item keeps the answer `unknown`: a person may
+      have edited a description in SUMIT.
 
 ## 3. 3-D Secure
 
@@ -127,8 +134,8 @@ Assumed today: unknown. D18 condition (a) blocks go-live until this is shown.
 For each money call, simulate a lost response (send the call, drop the connection before
 reading the response, for example with a proxy), then reconcile.
 
-- [ ] `recurring/charge` lost: does `findRecurringByReference` find the item by `Description`,
-      and how long after the call does it appear? (No bound is documented, rule N2.)
+- [ ] `recurring/charge` lost: how long after the call does the item appear? It was listed
+      about a second after the answer (2026-12-15); no bound is documented (rule N2).
 - [x] `payments/list` window: UTC ISO text is read as the instant it names (2026-12-15, section 1).
 - [ ] `payments/list` paging: is a page always 1000 rows, and can a page be short before the
       last? (Swagger: "Add 1000 to StartIndex". Today a short page that promises more makes the

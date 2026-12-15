@@ -436,12 +436,14 @@ export class SumitBilling {
       else unreadable++;
     }
     const proven = items.filter((i) => i.description === reference);
-    const possible = items.filter((i) => i.description !== reference);
-    const candidates = [...proven, ...possible];
+    const others = items.filter((i) => i.description !== reference);
+    const candidates = [...proven, ...others];
     if (proven.length > 1) return providerOk({ status: 'unknown', reason: `${proven.length} standing orders carry this reference`, candidates });
     if (unreadable > 0) return providerOk({ status: 'unknown', reason: `${unreadable} item(s) could not be read`, candidates });
-    if (possible.length > 0) return providerOk({ status: 'unknown', reason: `${possible.length} item(s) without proof either way may be ours`, candidates });
+    // SUMIT lists our reference as we sent it (recorded 2026-12-15), so the one item that carries it is ours.
     if (proven.length === 1) return providerOk({ status: 'found', value: proven[0]! });
+    // The description is also text a person may edit in SUMIT: without ours, another item is no proof of absence.
+    if (others.length > 0) return providerOk({ status: 'unknown', reason: `none of the ${others.length} item(s) listed carries this reference; one of them may be ours with its description changed`, candidates });
     return providerOk({ status: 'proven_absent', listedFrom });
   }
 

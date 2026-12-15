@@ -3,7 +3,7 @@
  * (sumit-live.ts) show. An approved payment has two shapes: payments/get
  * shows it whole, payments/list without its authorization number and document (listedForm).
  */
-import { CARD_TOKEN, liveBillingApproval, liveBillingDecline } from './sumit-live.js';
+import { CARD_TOKEN, liveBillingApproval, liveBillingDecline, liveRecurringLater, liveRecurringPayment, liveRecurringPaymentWhole, liveRecurringToday, liveTodayOrder } from './sumit-live.js';
 
 export const REFERENCE = 'sc:checkout-1';
 export const CUSTOMER_ID = '2756972686';
@@ -27,9 +27,9 @@ export function validPagePayment(changes: Payment = {}): Payment {
   return pagePayment({ ...structuredClone(liveBillingApproval), ExternalIdentifier: REFERENCE, ID: 2756990001, DocumentID: 2756990002, ...changes });
 }
 
-/** SYNTHETIC: a valid payment billed by a standing order, with no reference. None is recorded yet. */
+/** A valid payment billed by a standing order, with no reference: the recorded one's form. */
 export function standingOrderPayment(changes: Payment = {}): Payment {
-  return validPagePayment({ ID: 2756990101, ExternalIdentifier: null, RecurringCustomerItemIDs: [2756990102], ...changes });
+  return { ...structuredClone(liveRecurringPaymentWhole), ID: 2756990101, RecurringCustomerItemIDs: [2756990102], ...changes };
 }
 
 /** A payment as payments/list shows it (recorded 2026-12-15): a valid one without what only payments/get states. */
@@ -41,28 +41,21 @@ export const listedForm = (p: unknown): unknown => {
 
 export const listData = (payments: unknown[], hasNextPage = false) => ({ Payments: payments, HasNextPage: hasNextPage });
 
-/** SYNTHETIC (recurring/charge is not recorded yet): an answer that created one standing order and charged nothing today (a later Date_Start). */
-export const laterStartData = (itemId = 2756991001) => ({
-  Payment: null,
-  DocumentID: null,
-  CustomerID: Number(CUSTOMER_ID),
-  DocumentDownloadURL: null,
-  RecurringCustomerItemIDs: [itemId],
-});
+/** An answer that created one standing order and charged nothing today (a later Date_Start): the recorded form. */
+export const laterStartData = (itemId = 2756991001) => ({ ...liveRecurringLater.Data, RecurringCustomerItemIDs: [itemId] });
 
 /** Now, as SUMIT writes a payment date: a charge made by the call under test is dated around it. */
 const now = () => new Date().toISOString();
 
-/** SYNTHETIC (recurring/charge is not recorded yet): an answer that charged today, on the pinned method. */
+/** An answer that charged today: the recorded form, on the method these tests pin. */
 export const todayData = (itemId = 2756991001, payment: Payment = {}) => ({
-  Payment: validPagePayment({ ID: 2756991002, Date: now(), PaymentMethod: structuredClone(liveBillingDecline.PaymentMethod), ExternalIdentifier: null, RecurringCustomerItemIDs: [itemId], DocumentID: 2756991003, ...payment }),
+  ...liveRecurringToday.Data,
+  Payment: { ...structuredClone(liveRecurringPayment), ID: 2756991002, Date: now(), PaymentMethod: structuredClone(liveBillingDecline.PaymentMethod), RecurringCustomerItemIDs: [itemId], ...payment } as Payment,
   DocumentID: 2756991003,
-  CustomerID: Number(CUSTOMER_ID),
-  DocumentDownloadURL: 'https://app.sumit.co.il/d/1',
   RecurringCustomerItemIDs: [itemId],
 });
 
-/** SYNTHETIC (recurring/charge is not recorded yet): an answer whose charge today was cleanly declined. */
+/** SYNTHETIC (a declined recurring/charge is not recorded yet): an answer whose charge today was cleanly declined. */
 export const declinedTodayData = () => ({
   Payment: pagePayment({ ID: 2756991004, Date: now(), ExternalIdentifier: null }),
   DocumentID: null,
@@ -71,19 +64,8 @@ export const declinedTodayData = () => ({
   RecurringCustomerItemIDs: [],
 });
 
-/** SYNTHETIC: only an empty recurring/listforcustomer is recorded (liveRecurringEmpty). */
-export const recurringItem = (id: number, description: string | null, status = 0) => ({
-  ID: id,
-  Item: { ID: 5, Name: 'Monthly plan', Description: null, Price: 1, Currency: 0, Properties: { x: 1 } },
-  Quantity: 1,
-  UnitPrice: 1,
-  Date_Start: '2027-01-14T00:00:00',
-  Date_Last: null,
-  Date_NextBilling: '2027-01-14T00:00:00',
-  Date_PreviousBilling: null,
-  Status: status,
-  Description: description,
-});
+/** A listed standing order: the recorded form. */
+export const recurringItem = (id: number, description: string | null, status = 0) => ({ ...structuredClone(liveTodayOrder), ID: id, Status: status, Description: description });
 
 export const recurringListData = (items: unknown[]) => ({ RecurringItems: items });
 

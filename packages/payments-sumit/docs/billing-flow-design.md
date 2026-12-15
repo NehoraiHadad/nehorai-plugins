@@ -203,9 +203,8 @@ copied time, a bound of 0 valid.
 Answered on 2026-12-15 (checklist section 1): the page closes after a successful payment, and the
 approved payment carries our reference, a document, the customer and the saved card.
 
-- `recurring/charge` with `PaymentMethod: { ID }` and `Date_Start` ahead: charged today or
-  not, the item's status, the answer's shape (`Payment` null?), and that it charges the pinned
-  method.
+- The first scheduled charge of an order with `Date_Start` ahead: which card it takes. (Creating it
+  charges nothing, and a charge at once takes the pinned method: 2026-12-15, checklist section 2.)
 - After a later decline makes another card the customer's active one, the standing order still
   charges its pinned method.
 - Which test card the test terminal approves (the published list documents none).

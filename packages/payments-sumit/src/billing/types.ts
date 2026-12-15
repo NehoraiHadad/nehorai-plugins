@@ -144,7 +144,11 @@ export interface SumitBillingPayment {
   /** As SUMIT wrote it. */
   date: string | null;
   paymentMethod: SumitBillingPaymentMethod | null;
-  /** The standing orders this payment belongs to (swagger: "Relevant only for payments originating from recurring payments"). */
+  /**
+   * The standing orders this payment belongs to. payments/list and the answer to recurring/charge
+   * state them; payments/get does not (recorded 2026-12-15), so empty on a payment read by
+   * getPayment proves nothing.
+   */
   recurringItemIds: string[];
   /** SUMIT's free-text `Status` / `StatusDescription` (an issuer code such as "003"), for logs only. */
   providerStatus: string | null;
@@ -243,6 +247,7 @@ export interface SumitStandingOrder {
   /** In minor units, when SUMIT's price is a whole number of them. */
   unitAmountMinor: number | null;
   dateStart: string | null;
+  /** SUMIT keeps this date on a canceled item too (recorded): only `status` says whether it will be charged. */
   dateNextBilling: string | null;
 }
 

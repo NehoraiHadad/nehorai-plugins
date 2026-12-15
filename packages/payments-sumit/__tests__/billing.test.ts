@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { lookupPermitsCreate } from '@nehorai/payments';
 import { SUMIT_BILLING_CAPABILITIES, SUMIT_BILLING_ENDPOINTS, SumitBilling, checkoutOutcome } from '../src/index.js';
 import { parseStrict, JsonNumber, JsonObject } from '../src/billing/json.js';
@@ -22,11 +22,19 @@ import {
   EXPIRED_PAGE_REFERENCE,
   liveBeginRedirect,
   liveBillingApproval,
+  liveBillingApprovalListed,
   liveCheckoutReturn,
   livePaidPaymentsList,
   livePaymentsGet,
   livePaymentsList,
+  LATER_ORDER_REFERENCE,
+  TODAY_ORDER_REFERENCE,
+  liveOrdersAfterCancel,
+  liveOrdersListed,
   liveRecurringEmpty,
+  liveRecurringLater,
+  liveRecurringPaymentListed,
+  liveRecurringToday,
 } from './fixtures/sumit-live.js';
 
 /** A fetch that answers each call with the next body, recording the requests' text. */
@@ -249,6 +257,23 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
     expect(JSON.parse(r.sent[0]!.body).Customer).toEqual({ ExternalIdentifier: 'probe-user-1797283200614', SearchMode: 2 });
   });
 
+  it('a standing-order payment in the window leaves a checkout decided (recorded)', async () => {
+    const listing = envelope(listData([liveRecurringPaymentListed]));
+    const unpaid = await recorder(listing).client.findPaymentsByReference(EXPIRED_PAGE_REFERENCE, window);
+    expect(unpaid.ok && checkoutOutcome(unpaid.value, AMOUNT).status).toBe('not_paid');
+    const both = envelope(listData([liveBillingApprovalListed, liveRecurringPaymentListed]));
+    const paid = await recorder(both, envelope({ Payment: liveBillingApproval })).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
+    expect(paid.ok && checkoutOutcome(paid.value, AMOUNT).status).toBe('paid');
+  });
+
+  it('a standing order is found by our reference beside another, charged, waiting or canceled (recorded)', async () => {
+    const find = async (answer: unknown, reference: string) => recorder(answer).client.findRecurringByReference(reference, { id: CUSTOMER_ID });
+    expect(await find(liveOrdersListed, TODAY_ORDER_REFERENCE)).toMatchObject({ ok: true, value: { status: 'found', value: { recurringItemId: '2758875796', status: 'active', unitAmountMinor: 100 } } });
+    expect(await find(liveOrdersListed, LATER_ORDER_REFERENCE)).toMatchObject({ ok: true, value: { status: 'found', value: { recurringItemId: '2758875622', status: 'pending_first_payment' } } });
+    expect(await find(liveOrdersAfterCancel, TODAY_ORDER_REFERENCE)).toMatchObject({ ok: true, value: { status: 'found', value: { status: 'canceled' } } });
+    expect(await find(liveOrdersListed, 'sc:sub-1')).toMatchObject({ ok: true, value: { status: 'unknown', candidates: [{}, {}] } });
+  });
+
   it('the page left unpaid until it expired shows no payment at all', async () => {
     const res = await recorder(livePaymentsList).client.findPaymentsByReference(EXPIRED_PAGE_REFERENCE, window);
     expect(res.ok && res.value.attempts).toEqual([]);
@@ -315,6 +340,23 @@ function validFact(id: string) {
 }
 
 describe('subscribeOnSavedMethod', () => {
+  it('reads both recorded answers: nothing charged before a later start, and one charge today', async () => {
+    const order = { ...subscription, paymentMethodId: '2757603145' };
+    expect(await recorder(liveRecurringLater).client.subscribeOnSavedMethod(order)).toEqual({
+      ok: true,
+      value: { recurringItemId: '2758875622', customerId: CUSTOMER_ID, payment: null, documentId: null },
+    });
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T07:40:54.380Z') });
+    try {
+      expect(await recorder(liveRecurringToday).client.subscribeOnSavedMethod({ ...order, dateStart: undefined })).toMatchObject({
+        ok: true,
+        value: { recurringItemId: '2758875796', documentId: '2758875803', payment: { paymentId: '2758875795', status: 'succeeded', authNumber: '0494273', recurringItemIds: ['2758875796'] } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('pins the first payment\'s method, starts a month later, and stamps our reference', async () => {
     const r = recorder(envelope(laterStartData()));
     const res = await r.client.subscribeOnSavedMethod(subscription);
