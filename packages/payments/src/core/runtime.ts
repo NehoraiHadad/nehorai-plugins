@@ -1,3 +1,4 @@
+import { closeUndelivered, finishBlocked } from './delivery.js';
 import { manualRefunds, remindOperators } from './refunds.js';
 import { fullyReversed, normalizePayment, reversedMinor, type RefundHandlers } from './reversals.js';
 import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOwed, type Change } from './lifecycle.js';
@@ -84,6 +85,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
 
     const { id: key, task } = claim.effect;
     let incomplete = false;
+    let blocked: string | undefined;
     let result: GrantResult | null = null;
     try {
       switch (task.kind) {
@@ -96,8 +98,16 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
           break;
         case 'fulfil': {
           const { checkoutId, order, account, payment } = task;
-          if (order.kind !== 'subscription_first' && !(await reversed(paymentKey(account, payment.paymentId))))
-            await handlers.fulfil({ key, checkoutId, order, account, payment });
+          if (order.kind === 'subscription_first') break;
+          const fact = (await storage.get('payment', paymentKey(account, payment.paymentId)))!;
+          const d = fact.disposition;
+          if (fullyReversed(fact) || (d.status === 'held' && d.hold.resolution?.action !== 'fulfilled')) {
+            blocked = 'delivery no longer authorized';
+          } else {
+            const answer = await handlers.fulfil({ key, checkoutId, order, account, payment });
+            if (answer?.status === 'blocked') blocked = answer.reason;
+          }
+          if (blocked !== undefined) result = 'blocked';
           break;
         }
         case 'close': {
@@ -124,6 +134,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     // A lost commit answer must never turn a successful handler into a failed one.
     const completed = completeEffect(claim.effect, now(), result);
     const writes: PaymentsRecord[] = [completed];
+    if (blocked !== undefined) await finishBlocked(storage, completed, blocked, writes, now());
     if (task.kind === 'reversed' && incomplete) {
       writes.push(
         alertEffect('recovery:' + key, { reason: 'recovery_incomplete', checkoutId: null, paymentId: null, detail: task.reversalId }, now())
@@ -202,8 +213,10 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       }
       return { checkout, fulfilled: effect?.result === 'granted' && !(await reversed(paymentKey(checkout.account, id))) };
     }
-    const effect = id === null ? null : await storage.get('effect', `fulfil:${paymentKey(checkout.account, id)}`);
-    return { checkout, fulfilled: effect !== null && effect.doneAtMs !== null && !(await reversed(paymentKey(checkout.account, id!))) };
+    if (id === null) return { checkout, fulfilled: false };
+    const key = paymentKey(checkout.account, id);
+    const effect = await storage.get('effect', checkout.fulfilKey ?? `fulfil:${key}`);
+    return { checkout, fulfilled: !!effect && effect.result !== 'blocked' && effect.doneAtMs !== null && !(await reversed(key)) };
   }
 
   async function settleReference(reference: unknown) {
@@ -322,13 +335,18 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
           continue;
         }
         const checkout = await storage.get('checkout', checkoutId);
-        if (!checkout || checkout.order.kind === 'subscription_first' || checkout.state === 'paid' || checkout.closedReason === 'superseded')
-          return false;
+        if (!checkout || checkout.order.kind === 'subscription_first' || checkout.closedReason === 'superseded') return false;
+        const retry = hold.reason === 'blocked' && checkout.winningPaymentId === payment.paymentId;
+        if (checkout.state === 'paid' && !retry) return false;
+        if (checkout.closedReason === 'held' && (await storage.get('effect', 'close:' + checkoutId))) return false;
+        const fulfilKey = retry ? `fulfil-retry:${fact.version}:${id}` : `fulfil:${id}`;
         // Compete on the checkout too: two different holds cannot both win the order.
         writes.push(
-          { ...checkout, version: checkout.version + 1, state: 'paid', closedReason: null, winningPaymentId: payment.paymentId, updatedAtMs: atMs },
-          newEffect(`fulfil:${id}`, { kind: 'fulfil', checkoutId, order: checkout.order, account, payment }, atMs)
+          { ...checkout, fulfilKey, version: checkout.version + 1, state: 'paid', closedReason: null, winningPaymentId: payment.paymentId, updatedAtMs: atMs },
+          newEffect(fulfilKey, { kind: 'fulfil', checkoutId, order: checkout.order, account, payment }, atMs)
         );
+      } else {
+        await closeUndelivered(storage, fact, writes, atMs);
       }
       if (await storage.commit(writes)) return true;
     }

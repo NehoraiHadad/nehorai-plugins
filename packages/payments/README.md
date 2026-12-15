@@ -1,5 +1,24 @@
 # Shared payments core
 
+## When delivery is blocked
+
+For ordinary checkouts, return nothing from `fulfil` after delivery. Throw for a
+transient failure. For a final refusal return, for example,
+`{ status: 'blocked', reason: 'stock lock expired' }`. Save the answer by effect
+key with the business decision and replay it on retries. Use a short reason safe
+for operators. The payment stays paid. Settlement reports `fulfilled: false`.
+The core opens a hold with reason `blocked` and the app's reason in `detail`.
+
+An operator can authorize another attempt with `resolveHold` and action
+`fulfilled`. It has a fresh effect key. Another refusal opens the hold again.
+For a return already made use `refunds.recordExternalRefund`.
+
+Implement `close` to release a waiting order once per key. A checkout closed
+on holds waits for the last eligible hold to be dismissed or fully reversed.
+For a blocked winner only that payment decides closure. Both use reason `held`.
+A duplicate payment cannot close a delivered order. A handler can run again
+after a crash, so commit the key and the release together.
+
 ## Manual refunds and chargebacks
 
 Every Postgres app must apply `0003_payments_reversals.sql` after the subscription
