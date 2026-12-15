@@ -12,7 +12,7 @@ import { LEGACY_BASE_SCHEMA_SQL } from './legacy-schema.js'
  */
 export const TEST_DATABASE_URL = process.env.CREDITS_TEST_DATABASE_URL
 
-export const describeIntegration: typeof describe = TEST_DATABASE_URL
+export const describeIntegration = TEST_DATABASE_URL
   ? describe
   : describe.skip
 

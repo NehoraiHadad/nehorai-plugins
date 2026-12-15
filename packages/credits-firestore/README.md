@@ -137,12 +137,18 @@ await repo.grantSubscriptionCycle({
 });
 ```
 
+For a paid period, add `order: { sequence, period }` to the cycle input.
+This overload returns `"granted"` for a new grant or a replay, `"blocked"`
+when the `unlessExists` document exists, and `"superseded"` for an equal or
+older order under a different key. Only a new grant writes the balance,
+journal, lots or `alsoUpdate`. Calls without an order retain the outcomes above.
+
 #### Refusing a grant: `unlessExists`
 
 Pass `unlessExists: DocumentReference` to refuse a grant while a document of yours exists,
 for example a record that the account's deletion has begun. The grant's transaction reads
 it before it writes, so a document created at the same moment either commits after the
-grant or refuses it. A refusal throws `GrantBlockedError` (`guardPath` is the document's
+grant or refuses it. Except for ordered cycles, a refusal throws `GrantBlockedError` (`guardPath` is the document's
 path) and writes nothing.
 
 ```typescript

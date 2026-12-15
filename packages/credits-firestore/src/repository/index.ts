@@ -1,5 +1,6 @@
 import type { Firestore } from "firebase-admin/firestore";
 import type {
+  GrantResult,
   AddCreditsOutcome,
   DeductJournalInput,
   ICreditRepository,
@@ -286,9 +287,13 @@ export class FirestoreCreditRepository
   }
 
   /** Apply a subscription allotment once per `grantKey`. See {@link SubscriptionOps.grantSubscriptionCycle}. */
-  async grantSubscriptionCycle(
+  grantSubscriptionCycle(input: SubscriptionOps.OrderedCycleInput): Promise<GrantResult>;
+  grantSubscriptionCycle(
     input: SubscriptionOps.SubscriptionCycleGrantInput
-  ): Promise<SubscriptionOps.SubscriptionCycleGrantOutcome> {
+  ): Promise<SubscriptionOps.SubscriptionCycleGrantOutcome>;
+  async grantSubscriptionCycle(
+    input: SubscriptionOps.SubscriptionCycleGrantInput | SubscriptionOps.OrderedCycleInput
+  ): Promise<SubscriptionOps.SubscriptionCycleGrantOutcome | GrantResult> {
     return SubscriptionOps.grantSubscriptionCycle(this.db, input, this.options);
   }
 

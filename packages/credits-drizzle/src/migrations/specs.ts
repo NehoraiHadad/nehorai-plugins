@@ -87,6 +87,7 @@ export interface V2ColumnSpec {
 
 export const V2_COLUMNS: readonly V2ColumnSpec[] = [
   { table: 'credit_balances', column: 'expired_backing', type: 'jsonb', nullable: true },
+  { table: 'credit_balances', column: 'last_grant_order', type: 'jsonb', nullable: true },
   { table: 'credit_reservations', column: 'idempotency_key', type: 'text', nullable: true },
   {
     table: 'credit_reservations',

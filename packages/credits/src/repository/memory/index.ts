@@ -58,6 +58,7 @@ import {
 } from "../../core/payment-ref.js";
 import {
   createInsufficientCreditsError,
+  createUserNotFoundError,
   createReservationAlreadyProcessedError,
   createReservationNotFoundError,
 } from "../../core/errors.js";
@@ -95,6 +96,13 @@ import {
 } from "../../core/reservation-integrity.js";
 import { CreditError, CreditErrorCode } from "../../core/errors.js";
 import { MemoryStore, scopedKey } from "./store.js";
+import {
+  nextGrantOrder,
+  planSubscriptionGrant,
+  subscriptionGrantKey,
+  type GrantResult,
+  type OrderedSubscriptionGrant,
+} from "../../core/subscription-grant.js";
 import {
   EMPTY_LEDGER,
   applyMemoryLots,
@@ -411,6 +419,53 @@ export class InMemoryCreditRepository implements ICreditRepository {
     next.updatedAt = new Date().toISOString();
     this.store.users.set(userId, next);
     applyMemoryLots(this.store, userId, "updateUserCredits", lots);
+  }
+
+  async grantSubscriptionCycle(
+    input: OrderedSubscriptionGrant<() => boolean>
+  ): Promise<GrantResult> {
+    const { userId, grantKey, order, tier } = input;
+    const idempotencyKey = subscriptionGrantKey(grantKey);
+    const key = scopedKey(userId, idempotencyKey);
+    return this.store.locks.run<GrantResult>(userId, async () => {
+      if (this.store.journalKeys.has(key)) return "granted";
+      // No await between the synchronous guard and the write.
+      if (input.unlessExists?.()) return "blocked";
+      const current = this.store.users.get(userId);
+      if (!current) throw createUserNotFoundError(userId);
+      const lastGrantOrder = nextGrantOrder(order, current.lastGrantOrder);
+      if (!lastGrantOrder) return "superseded";
+
+      const { balance, expiredHoldBacking, monthlyLimit, journal } =
+        planSubscriptionGrant(input, current.reserved, current.bonusCredits);
+      const next = {
+        ...current,
+        tier,
+        balance,
+        monthlyLimit,
+        monthlyUsed: 0,
+        monthlyResetAt: isoOf(input.monthlyResetAt),
+        subscriptionExpiresAt: isoOf(input.subscriptionExpiresAt),
+        lastGrantOrder,
+        updatedAt: new Date().toISOString(),
+      };
+      const { entry } = this.prepareJournalEntry(journal);
+      const after = bucketsAfter(balance, expiredHoldBacking, current.bonusCredits);
+      const lots = this.planLots(current, after, (plan) =>
+        planLotReplace(plan, {
+          spendable: after.spendable,
+          backing: after.backing,
+          grant: { spec: { funding: "unknown" }, sourceType: "subscription_cycle", sourceRef: grantKey },
+          reason: "cycle_replaced",
+          ref: grantKey,
+        })
+      );
+      writeExpiredHoldBacking(this.store, next, expiredHoldBacking);
+      this.store.users.set(userId, next);
+      this.storeJournalEntry({ entry: { ...entry, idempotencyKey }, key });
+      applyMemoryLots(this.store, userId, "grantSubscriptionCycle", lots);
+      return "granted";
+    });
   }
 
   async updateUserTier(userId: string, input: TierUpdateInput): Promise<void> {
