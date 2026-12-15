@@ -19,6 +19,12 @@ function namesOrder({ lookup, recurringItemIds }: RenewalEvidence, sub: Subscrip
   );
 }
 
+/** A charge made before the stop was paid for, even if we learn of it after the end. A newer purchase replaces it. */
+function tooLate(s: Subscriber, sub: Subscription, at: number | null) {
+  if (s.erasedAtMs !== null || (sub.stop && at !== null && at >= sub.stop.atMs)) return true;
+  return sub.status === 'ended' && (at === null || !sub.stop || sub !== s.subscriptions.at(-1));
+}
+
 function judge(s: Subscriber, sub: Subscription, evidence: RenewalEvidence, period: number | null, override?: Override): HoldReason | null {
   const { listed, lookup, recurringItemIds } = evidence;
   const p = lookup.payment;
@@ -26,7 +32,7 @@ function judge(s: Subscriber, sub: Subscription, evidence: RenewalEvidence, peri
   const terms = order.terms!;
   const at = instant(p.date);
   if (lookup.shown !== 'succeeded') return 'unclear';
-  if (s.erasedAtMs !== null || sub.status === 'ended' || (sub.stop && at !== null && at >= sub.stop.atMs)) return 'late';
+  if (tooLate(s, sub, at)) return 'late';
   if (sub.stop && (at === null || instant(listed.payment.date) !== at)) return 'unclear';
   if (!order.recurringItemId || !recurringItemIds.includes(order.recurringItemId)) return 'unclear';
   if (override !== 'evidence' && (listed.shown === 'declined' || !namesOrder(evidence, sub))) return 'unclear';
@@ -42,6 +48,9 @@ function admit(change: Change, sub: Subscription, fact: PaymentFact, period: num
   const paymentMethodId = fact.payment.paymentMethodId ?? fact.evidence!.listed.payment.paymentMethodId;
   const { paymentId } = fact.payment;
   if (paymentMethodId && paymentMethodId !== sub.paymentMethodId) alert(change, 'method_changed', fact.id, now, paymentId);
+  // publish() ends it again once the paid time is over.
+  sub.status = 'live';
+  sub.endedReason = null;
   grant(change, sub, fact.id, period, now);
   publish(change, sub, now, policy);
 }
@@ -100,7 +109,7 @@ export function decidePayment(
   if (proven(lookup)) pending.nextCheckAtMs = null;
   const declined = lookup.shown === 'declined' && !seen.everSucceeded && namesOrder(evidence, sub);
   if (!declined) {
-    const reason = judge(s, sub, evidence, period);
+    const reason = judge(change.subscriber, sub, evidence, period);
     if (reason || previous) {
       const hold = reason ?? 'unclear';
       fact.disposition = { status: 'held', hold: { reason: hold, heldAtMs: now, resolution: null } };
@@ -134,7 +143,7 @@ export function admitHeld(
     return null;
   const change = edit(before);
   const sub = change.subscriber.subscriptions[link.sequence - 1];
-  if (judge(before, sub, evidence, period, override)) return null;
+  if (judge(change.subscriber, sub, evidence, period, override)) return null;
   admit(change, sub, fact, period, resolution.atMs, policy);
   change.writes.push({
     ...fact,

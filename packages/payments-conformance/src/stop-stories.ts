@@ -28,11 +28,7 @@ export function stopStories(story: DefineStory) {
     },
     scans,
     async (w) => {
-      // The earlier charge can lose the race to a terminal read. See the expected failure in subscriptions.test.ts.
-      if (w.endedBeforeDecision) {
-        await w.held(2, 'late');
-        assert((await w.buyer()).owed.some((o) => o.paymentKey === key(2) && o.kind === 'refund'));
-      } else await renewed(w);
+      await renewed(w);
       await w.held(3, 'late');
       assert((await w.buyer()).owed.some((o) => o.paymentKey === key(3) && o.kind === 'refund'));
     }

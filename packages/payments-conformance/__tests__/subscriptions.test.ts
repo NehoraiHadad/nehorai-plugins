@@ -1,8 +1,10 @@
 import { it, expect, describe, beforeAll } from 'vitest';
 import { InMemoryPaymentsStorage, type EffectTask } from '@nehorai/payments/core';
 import { subscriptions } from '../src/subscription-stories.js';
-import { SubscriptionWorld } from '../src/subscription-world.js';
-import { february } from '../src/sumit-world.js';
+import { DAY } from '../src/storage-world.js';
+import { checkLedger } from '../src/subscription-check.js';
+import { SubscriptionWorld, key, purchase } from '../src/subscription-world.js';
+import { february, march } from '../src/sumit-world.js';
 
 // @ts-expect-error An unhandled task cannot enter the outbox.
 const unknown: EffectTask = { kind: 'unknown' };
@@ -84,24 +86,37 @@ it('catches billing that continues after a lost cancellation answer', async () =
   ).rejects.toThrow(/exists|unwatched/);
 });
 
-// A confirmed stop can end the subscription before an earlier payment is judged.
-// Should the earlier payment extend an already ended subscription?
-describe('confirmation wins the race', () => {
-  const w = new SubscriptionWorld(new InMemoryPaymentsStorage());
-  beforeAll(async () => {
+describe('a charge before the stop, judged after the subscription ended', () => {
+  async function ended() {
+    const w = new SubscriptionWorld(new InMemoryPaymentsStorage());
     await w.start();
+    w.visibleAfter = DAY;
     w.advance(february);
     await w.runtime().requestCancel('buyer', 1, 'user', 'stop');
-    const sweep = w.run(w.runDueJob, ['getPayment']);
-    expect((await sweep.next()).done).toBe(false);
     await w.drain();
-    expect((await sweep.next()).done).toBe(true);
-  });
-  it('accounts for the earlier charge as a refund', async () => {
-    await w.held(2, 'late');
-    expect((await w.buyer()).owed).toContainEqual(expect.objectContaining({ kind: 'refund', paymentKey: 'sim:test:2' }));
-  });
-  it.fails('admits the pre-stop charge', async () => {
+    expect((await w.first()).status).toBe('ended');
+    return w;
+  }
+  it('gives the customer the month they paid for, then ends', async () => {
+    const w = await ended();
+    w.advance(february + 2 * DAY);
+    await w.drain();
+    expect(await w.first()).toMatchObject({ status: 'live', endedReason: null });
     expect((await w.first()).periods).toHaveLength(2);
+    expect(w.entitlement).toBeGreaterThan(february);
+    await checkLedger(w);
+    w.advance(march);
+    await w.drain();
+    expect(await w.first()).toMatchObject({ status: 'ended', endedReason: 'stopped' });
+    expect(w.items[0].status).toBe('canceled');
+    await checkLedger(w);
+  });
+  it('refunds it once a newer subscription was bought', async () => {
+    const w = await ended();
+    expect((await w.runtime().subscribe({ ...purchase, orderId: 'second' })).status).toBe('redirect');
+    w.advance(february + 2 * DAY);
+    await w.drain();
+    await w.held(2, 'late');
+    expect((await w.buyer()).owed).toContainEqual(expect.objectContaining({ kind: 'refund', paymentKey: key(2) }));
   });
 });

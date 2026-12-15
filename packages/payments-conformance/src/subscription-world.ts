@@ -30,7 +30,6 @@ export class SubscriptionWorld extends Sumit {
   observations = 0;
   loseWrite = false;
   lost = false;
-  endedBeforeDecision = false;
   deferPeriod: number | null = null;
   entitlement = 0;
   private latest = [0, 0];
@@ -44,14 +43,6 @@ export class SubscriptionWorld extends Sumit {
           if (typeof member !== 'function') return member;
           return async (...args: unknown[]) => {
             let value = await member.apply(target, args);
-            if (name === 'commit' && value) {
-              const records = args[0] as PaymentsRecord[];
-              if (
-                records.some((r) => r.type === 'subscriber' && r.subscriptions[0]?.status === 'ended') &&
-                !(await this.storage.get('payment', key(2)))
-              )
-                this.endedBeforeDecision = true;
-            }
             if (name === 'dueEffects' && this.deferPeriod !== null)
               value = value.filter(
                 (e: import('@nehorai/payments/core').Effect) => e.task.kind !== 'period_paid' || e.task.period !== this.deferPeriod

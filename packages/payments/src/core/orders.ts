@@ -90,13 +90,15 @@ function observe(change: Change, sub: Subscription, read: OrderRead, attempts: P
     alert(change, 'terms_mismatch', reference, now);
   }
   order.state = recurringMayBill(item.status) ? 'exists' : 'ended';
+  // An order found after the end may bill nothing: the subscription stopped when its paid time did.
+  const stoppedAtMs = sub.status === 'ended' ? sub.paidEndMs! : now;
   resolveAttempts(change, order, attempts, now);
   if (order.state === 'ended') {
     order.retryAtMs = null;
     order.nextReadAtMs = null;
-    if (!sub.stop) stop(sub, { by: item.providerStatus === 13 ? 'customer_at_sumit' : 'system', reason: 'order ended', atMs: now });
+    if (!sub.stop) stop(sub, { by: item.providerStatus === 13 ? 'customer_at_sumit' : 'system', reason: 'order ended', atMs: stoppedAtMs });
   } else if (binding && (sub.stop || sub.status === 'ended')) {
-    stop(sub, { by: 'system', reason: 'late order', atMs: now });
+    stop(sub, { by: 'system', reason: 'late order', atMs: stoppedAtMs });
   }
 }
 
