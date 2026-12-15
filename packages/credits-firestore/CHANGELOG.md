@@ -1,5 +1,19 @@
 # @nehorai/credits-firestore
 
+## 3.5.0
+
+### Minor Changes
+
+- e92aa22: Add ordered subscription cycle grants in memory, Drizzle and Firestore. Pass an order
+  to receive `granted`, `blocked` or `superseded`. Firestore calls without an
+  order keep their existing outcomes.
+  Memory and Drizzle reserve the `subscription-grant:` journal key prefix for these grants.
+
+### Patch Changes
+
+- Updated dependencies [e92aa22]
+  - @nehorai/credits@3.4.0
+
 ## 3.4.0
 
 ### Minor Changes

@@ -1,5 +1,13 @@
 # @nehorai/payments-nextjs
 
+## 0.3.2
+
+### Patch Changes
+
+- b322977: Update the payments peer range for the new core contracts.
+- Updated dependencies [b322977]
+  - @nehorai/payments@0.6.0
+
 ## 0.3.1
 
 ### Patch Changes

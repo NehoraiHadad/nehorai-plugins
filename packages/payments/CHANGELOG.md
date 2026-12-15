@@ -1,5 +1,11 @@
 # @nehorai/payments
 
+## 0.6.0
+
+### Minor Changes
+
+- b322977: Add subscription decisions, renewal reconciliation, durable grant results and in-memory subscription storage.
+
 ## 0.5.0
 
 ### Minor Changes
