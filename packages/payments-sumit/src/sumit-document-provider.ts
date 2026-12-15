@@ -87,6 +87,36 @@ function toSumitDate(date: Date): string {
   }).format(date);
 }
 
+/** How far Israel's clock is ahead of UTC at an instant, in ms. */
+function israelOffset(ms: number): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Jerusalem',
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(ms);
+  const n = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  return Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'), n('second')) - Math.floor(ms / 1000) * 1000;
+}
+
+/**
+ * The instant a SUMIT document date names. The recorded rows carry Israel's offset
+ * (`2026-09-16T00:00:00+03:00`); the swagger also shows a bare day (`2023-11-30`). A date with no
+ * offset is Israel's calendar and clock, never the server's. Null when it is not a date.
+ */
+function sumitDateInstant(text: string): Date | null {
+  const hasOffset = /T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+  const wall = Date.parse(hasOffset ? text : text.includes('T') ? `${text}Z` : `${text}T00:00:00Z`);
+  if (Number.isNaN(wall)) return null;
+  if (hasOffset) return new Date(wall);
+  // The offset at the instant itself, which near a clock change is not the offset at `wall`.
+  return new Date(wall - israelOffset(wall - israelOffset(wall)));
+}
+
 function minorToMajor(amountMinor: number): number {
   return Math.round(amountMinor) / 100;
 }
@@ -340,12 +370,11 @@ export class SumitDocumentProvider implements IDocumentProvider {
   }
 
   private rowToIssuedDocument(row: SumitListDocumentsRow, fallbackType: DocumentType): IssuedDocument {
-    const issuedAt = row.Date ? new Date(row.Date) : new Date();
     return {
       documentId: String(row.DocumentID),
       documentNumber: row.DocumentNumber != null ? String(row.DocumentNumber) : String(row.DocumentID),
       downloadUrl: row.DocumentDownloadURL ?? undefined,
-      issuedAt: Number.isNaN(issuedAt.getTime()) ? new Date() : issuedAt,
+      issuedAt: (row.Date ? sumitDateInstant(row.Date) : null) ?? new Date(),
       type: documentTypeFromSumit(row.Type) ?? fallbackType,
     };
   }
