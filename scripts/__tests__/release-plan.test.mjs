@@ -1,11 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkPacked, planRelease } from '../lib/release-plan.mjs';
+import { REQUIRED_CHECKS, checkPacked, planRelease } from '../lib/release-plan.mjs';
 import { readTarballManifest } from '../lib/tarball.mjs';
 import zlib from 'node:zlib';
+import fs from 'node:fs';
 
 const pkg = (name, version, extra = {}) => ({ name, version, dir: `packages/${name}`, ...extra });
 const HEAD = 'a'.repeat(40);
+
+const green = () => REQUIRED_CHECKS.map((name) => ({ name, status: 'completed', conclusion: 'success', head_sha: HEAD, app: 'github-actions' }));
 
 const base = () => ({
   packages: [
@@ -22,6 +25,7 @@ const base = () => ({
   head: HEAD,
   originMain: HEAD,
   pendingChangesets: [],
+  checkRuns: green(),
 });
 
 const errorsOf = (f) => planRelease(f).errors.join('\n');
@@ -42,6 +46,37 @@ test('a branch other than main is refused', () => {
   const f = base();
   f.branch = 'fix/paypal-get-subscription-status';
   assert.match(errorsOf(f), /only from main/);
+});
+
+test('a commit whose CI did not pass is refused, whichever job it is', () => {
+  for (const i of REQUIRED_CHECKS.keys()) {
+    for (const [change, words] of [
+      [{ conclusion: 'failure' }, /is failure, not success/],
+      [{ conclusion: 'cancelled' }, /is cancelled/],
+      [{ conclusion: 'skipped' }, /is skipped/],
+      [{ status: 'in_progress', conclusion: null }, /is in_progress/],
+      [{ head_sha: 'b'.repeat(40) }, /has not run on aaaaaaa/],
+      [{ app: 'another-app' }, /has not run/],
+      [{ name: 'other' }, /has not run/],
+    ]) {
+      const f = base();
+      Object.assign(f.checkRuns[i], change);
+      assert.match(errorsOf(f), words);
+      assert.ok(errorsOf(f).includes(`"${REQUIRED_CHECKS[i]}"`));
+    }
+  }
+});
+
+test('one failed run refuses even next to a passed run of the same job', () => {
+  const f = base();
+  f.checkRuns.push({ ...f.checkRuns[0], conclusion: 'failure' });
+  assert.match(errorsOf(f), /"check" on aaaaaaa is failure/);
+});
+
+test('the required jobs are the jobs of the CI workflow', () => {
+  const yml = fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const jobs = [...yml.slice(yml.indexOf('\njobs:')).matchAll(/^  ([\w-]+):\s*$/gm)].map((m) => m[1]);
+  assert.deepEqual(jobs, REQUIRED_CHECKS);
 });
 
 test('HEAD that is not origin/main is refused', () => {

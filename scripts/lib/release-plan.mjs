@@ -8,6 +8,7 @@ import semver from 'semver';
  * @typedef {{ versions: string[], latestPeers: Record<string, string> | null }} RegistryEntry
  *   versions: every published version ([] when the package was never published);
  *   latestPeers: peerDependencies of the highest published version (null when none).
+ * @typedef {{ name: string, status: string, conclusion: string | null, head_sha: string, app: string }} CheckRun
  * @typedef {{
  *   packages: WorkspacePackage[],
  *   registry: Record<string, RegistryEntry>,
@@ -17,8 +18,12 @@ import semver from 'semver';
  *   head: string,
  *   originMain: string,
  *   pendingChangesets: string[],
+ *   checkRuns: CheckRun[],                // the latest GitHub check runs of `head`
  * }} ReleaseFacts
  */
+
+/** The jobs of .github/workflows/ci.yml. Each must have passed on the commit being released. */
+export const REQUIRED_CHECKS = ['check', 'postgres', 'firestore-emulator'];
 
 export const tagFor = (pkg) => `${pkg.name}@${pkg.version}`;
 
@@ -51,6 +56,8 @@ export function planRelease(facts) {
     );
   }
 
+  errors.push(...checkCi(facts.head, facts.checkRuns));
+
   const isPublished = (p) => (facts.registry[p.name]?.versions ?? []).includes(p.version);
   const toPublish = facts.packages.filter((p) => !p.private && !isPublished(p));
 
@@ -66,6 +73,25 @@ export function planRelease(facts) {
 
   errors.push(...checkMatchedSet(facts.packages, toPublish, facts.registry));
   return { errors, toPublish, tagsToPush };
+}
+
+/**
+ * CI must have passed on the very commit being released: the owner's machine alone does not prove
+ * it (another time zone and a slower clock hid two failures from it on 2026-12-15).
+ *
+ * @param {string} head
+ * @param {CheckRun[]} checkRuns
+ * @returns {string[]}
+ */
+export function checkCi(head, checkRuns) {
+  const errors = [];
+  for (const name of REQUIRED_CHECKS) {
+    const runs = checkRuns.filter((r) => r.name === name && r.app === 'github-actions' && r.head_sha === head);
+    const bad = runs.find((r) => r.status !== 'completed' || r.conclusion !== 'success');
+    if (runs.length === 0) errors.push(`CI job "${name}" has not run on ${head.slice(0, 7)}. Wait for it to pass.`);
+    else if (bad) errors.push(`CI job "${name}" on ${head.slice(0, 7)} is ${bad.status === 'completed' ? bad.conclusion : bad.status}, not success.`);
+  }
+  return errors;
 }
 
 /**
