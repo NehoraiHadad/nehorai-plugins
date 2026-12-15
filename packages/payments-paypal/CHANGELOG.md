@@ -1,5 +1,22 @@
 # @nehorai/payments-paypal
 
+## 0.3.0
+
+### Minor Changes
+
+- 4ff6914: `@nehorai/payments` is now a **peer** dependency instead of a dependency, with the range `^` the core version released alongside this one (see the release notes of `@nehorai/payments`), so an app installs one copy of the core. Breaking: add `@nehorai/payments` to the app's own `dependencies`, and upgrade every `@nehorai/payments*` package together.
+
+### Patch Changes
+
+- c4654bd: Typed provider results, additive: `ProviderResult`, `ReadResult` / `MutationResult` (a read is never `not_sent` or `unknown_outcome`; a mutation is never merely `unavailable`), `ProviderError` with `kind`, `retryable`, `providerCode`, `httpStatus` and the `evidence` ids an uncertain outcome is reconciled from, `Listing` with `complete`, a three-valued `Lookup` (`found` / `proven_absent` / `unknown`) and `proven_absent` stamped with `listedFrom` (when its listing was read), `lookupPermitsCreate(lookup, capability, attemptEndedAt)`, which permits a create only from a well-formed `proven_absent` read at least the provider's documented visibility bound (`visibilityBoundSeconds`, null when none) after the attempt ended (rule N2), `ProviderPaymentStatus` and `RecurringStatus` with an explicit `unknown`, `recurringMayBill`, and per-operation capabilities. Existing APIs are unchanged. The adapters are released with it so their peer range accepts this core.
+- 69118e4: `getSubscription` failures report `errorCode` as PayPal's error `name` only when it is a non-empty string; otherwise the HTTP status. A body like `{"name":123}` used to return a number typed as a string, and `{"name":""}` an empty code.
+  
+  Error messages likewise use only non-empty string fields of the PayPal error body (`message`, the first detail, `name`), and fall back to `PayPal request failed (HTTP <status>)`.
+- Updated dependencies [c4654bd]
+- Updated dependencies [4ff6914]
+- Updated dependencies [a5414e6]
+  - @nehorai/payments@0.4.0
+
 ## 0.2.2
 
 - `getSubscription` failures now carry `errorCode` and `httpStatus`, so a caller
