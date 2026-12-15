@@ -186,7 +186,7 @@ export function subscriptions(
         async (w) => {
           w.advance(w.nowMs + 2 * DAY);
           await w.drain();
-          assert.deepEqual(w.cancels, ['r1']);
+          assert.deepEqual(w.cancels, ['1']);
           await w.held(2, 'late');
           assert((await w.buyer()).owed.some((o) => o.kind === 'refund' && o.paymentKey === key(2)));
           assert(await w.runtime().resolveHold({ ...review, paymentKey: key(2), action: 'refunded' }));
@@ -244,3 +244,5 @@ export function subscriptions(
     stopStories(story);
   });
 }
+
+export { SubscriptionWorld };

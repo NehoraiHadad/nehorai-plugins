@@ -46,14 +46,14 @@ export class Sumit extends World {
   }
 
   pay(over: Parameters<World['makePayment']>[2] = {}, page = 'first.1') {
-    this.makePayment(String(this.made.length + 1), page, { date: new Date(this.nowMs).toISOString(), paymentMethodId: 'card', ...over });
+    this.makePayment(String(this.made.length + 1), page, { date: new Date(this.nowMs).toISOString(), customerId: '11', paymentMethodId: '22', ...over });
   }
 
   apply(terms: OrderTerms, ours = true): Item {
     const item: Item = {
       ours,
       terms,
-      id: 'r' + (this.items.length + 1),
+      id: String(this.items.length + 1),
       description: terms.reference,
       status: 'active',
       providerStatus: 0,
@@ -73,7 +73,7 @@ export class Sumit extends World {
     const id = String(this.made.length + 1);
     this.makePayment(id, [], {
       date: new Date(at).toISOString(),
-      paymentMethodId: this.otherCard ? 'replacement' : item.terms.paymentMethodId,
+      paymentMethodId: this.otherCard ? '33' : item.terms.paymentMethodId,
       customerId: item.terms.customerId,
       amountMinor: item.amountMinor!,
       currency: item.currency ?? item.terms.currency,
@@ -102,7 +102,7 @@ export class Sumit extends World {
     this.nowMs = to;
   }
 
-  private row(id: string): RenewalRow {
+  row(id: string): RenewalRow {
     const { payment, succeeded, references } = this.made.find((m) => m.payment.paymentId === id)!;
     const order = this.orderIds.get(id);
     return {
