@@ -77,8 +77,8 @@ it('catches billing that continues after a lost cancellation answer', async () =
   await expect(
     broken('cancel answer lost', (w) => {
       const cancel = w.sumit.cancelOrder;
-      w.sumit.cancelOrder = async (id) => {
-        const answer = await cancel(id);
+      w.sumit.cancelOrder = async (id, customerId) => {
+        const answer = await cancel(id, customerId);
         w.items[0].status = 'active';
         w.items[0].providerStatus = 0;
         return answer;

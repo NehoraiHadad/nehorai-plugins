@@ -30,7 +30,8 @@ function setup() {
       items.push({ ...item, description: terms.reference });
       return providerOk({ recurringItemId: 'r' });
     },
-    async cancelOrder(id) {
+    async cancelOrder(id, customerId) {
+      expect(customerId).toBe('c');
       calls.push('cancel:' + id);
       Object.assign(
         items.find((i) => i.id === id)!,

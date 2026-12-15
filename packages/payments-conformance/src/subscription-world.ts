@@ -20,6 +20,7 @@ export type Job = (runtime: Runtime) => Promise<unknown>;
 type Pause = (name: string, writes?: PaymentsRecord[]) => Promise<void>;
 
 export class SubscriptionWorld extends Sumit {
+  provider = this.sumit;
   grants: (Grant & { erased: boolean })[] = [];
   results = new Map<string, GrantResult>();
   quiet = new Set<string>();
@@ -99,7 +100,7 @@ export class SubscriptionWorld extends Sumit {
           return this.list(c.id, 'complete');
         },
       }),
-      subscriptions: { account: ACCOUNT, policy: this.policy, salesEnabled: true, provider: wrap(this.sumit) },
+      subscriptions: { account: ACCOUNT, policy: this.policy, salesEnabled: true, provider: wrap(this.provider) },
       handlers: {
         fulfil: async (t) => {
           this.fulfilled.set(t.key, { orderId: t.order.id, paymentId: t.payment.paymentId });

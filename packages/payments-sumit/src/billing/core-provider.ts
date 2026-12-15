@@ -21,7 +21,7 @@ export interface SumitCheckoutProviderOptions {
   now?: () => number;
 }
 
-function toProviderPayment(p: SumitBillingPayment): ProviderPayment {
+export function toProviderPayment(p: SumitBillingPayment): ProviderPayment {
   return {
     paymentId: p.paymentId,
     amountMinor: p.amount.amountMinor,

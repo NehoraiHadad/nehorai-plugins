@@ -1,3 +1,4 @@
+export { createSumitSubscriptionProvider } from './subscription-provider.js';
 export { SumitBilling, SUMIT_BILLING_ENDPOINTS } from './billing.js';
 export { checkoutOutcome, isWellFormedReference } from './checkout.js';
 export {

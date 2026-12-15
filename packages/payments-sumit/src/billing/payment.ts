@@ -69,6 +69,22 @@ const METHOD_SAYS_NOTHING: ReadonlyArray<readonly [string, (v: JsonTree | undefi
 export type PaymentRead = { ok: true; payment: SumitBillingPayment } | { ok: false; why: string };
 
 
+// Only for tracking an unreadable payment until a later listing. Never evidence for approval.
+export function partialRenewal(raw: JsonObject): import('@nehorai/payments/core').RenewalRow | null {
+  const p = (key: string) => field(raw, key);
+  const paymentId = valueOrNull(readId(p('ID')));
+  const customerId = valueOrNull(readId(p('CustomerID')));
+  const amountMinor = valueOrNull(readAmount(p('Amount'), 'value'));
+  const currency = valueOrNull(readEnum(p('Currency'), DOCUMENT_CURRENCY));
+  if (!paymentId || !customerId || amountMinor === null || !currency) return null;
+  return {
+    payment: { paymentId, customerId, amountMinor, currency, date: valueOrNull(readDate(p('Date'))), paymentMethodId: null, documentId: null },
+    recurringItemIds: valueOrNull(readIdList(p('RecurringCustomerItemIDs'))) ?? [],
+    reference: valueOrNull(readString(p('ExternalIdentifier'))),
+    shown: 'unsure',
+  };
+}
+
 /** Reads one `Typed.Payment`. */
 export function readPayment(raw: JsonTree | undefined): PaymentRead {
   const fail = (why: string): PaymentRead => ({ ok: false, why });

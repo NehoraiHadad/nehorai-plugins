@@ -52,7 +52,7 @@ export function subscriptionWorker(
       ? canSendCreate(current, attempt, now())
         ? await provider.createOrder(sub.order!.terms!, sub.plan.item)
         : providerError('invalid_request', 'Create no longer permitted')
-      : await provider.cancelOrder(String(attempt.terms.recurringItemId));
+      : await provider.cancelOrder(String(attempt.terms.recurringItemId), sub.order!.terms!.customerId);
     for (let i = 0; i < 5; i++) {
       const latest = (await storage.get('subscriber', subjectId))!;
       const active = latest.subscriptions.find((s) => s.order?.attemptKeys.at(-1) === attempt.id);

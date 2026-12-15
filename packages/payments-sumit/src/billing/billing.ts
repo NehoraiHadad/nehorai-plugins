@@ -19,10 +19,10 @@ import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
 import { withoutSecret } from './secret.js';
-import { readPayment } from './payment.js';
+import { partialRenewal, readPayment } from './payment.js';
 import { CURRENCY_CODE, datedWithin, readId } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
-import { RawId, callSumit, type SumitTransportConfig } from './transport.js';
+import { RawAmount, RawId, callSumit, type SumitTransportConfig } from './transport.js';
 import {
   SUMIT_MAX_AMOUNT_MINOR,
   type AccountPayments,
@@ -78,9 +78,6 @@ const invalid = (message: string) => providerError('invalid_request', message);
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 1000;
 const isPositiveSafeInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 const isId = (v: unknown): v is string => typeof v === 'string' && /^[1-9]\d{0,18}$/.test(v) && BigInt(v) <= 9_223_372_036_854_775_807n;
-/** Minor units as SUMIT's decimal major units (two decimals for these currencies), exact. */
-const toMajor = (amountMinor: number): number => amountMinor / 100;
-
 /** Our return URL: https, or http on this machine (development). */
 function returnUrl(v: unknown): string | null {
   const u = parseUrl(v);
@@ -214,7 +211,7 @@ export class SumitBilling {
       Items: lines.map((l) => ({
         Item: { Name: l.name, ...(l.id !== undefined ? { ID: l.id } : {}) },
         Quantity: l.quantity,
-        UnitPrice: toMajor(l.unit),
+        UnitPrice: new RawAmount(l.unit),
         Currency: CURRENCY_CODE.get(currency),
         Description: reference,
       })),
@@ -277,6 +274,7 @@ export class SumitBilling {
     const seen = new Set<string>();
     let unreadable = 0;
     const unreadableIds: string[] = [];
+    const partial: NonNullable<AccountPayments['partial']> = [];
     let complete = false;
     let offset = 0;
     for (let request = 0; request < maxPages; request++) {
@@ -295,6 +293,10 @@ export class SumitBilling {
         const p = readPayment(raw);
         if (!p.ok) {
           unreadable++;
+          if (reference === undefined && raw instanceof JsonObject) {
+            const row = partialRenewal(raw);
+            if (row) partial.push(row);
+          }
           // The row's own id, when that much can be read: it may be another version of a payment
           // read elsewhere, and checkoutOutcome must see that.
           const id = raw instanceof JsonObject ? readId(field(raw, 'ID')) : undefined;
@@ -335,7 +337,11 @@ export class SumitBilling {
       if (page.rows.length !== PAGE_ROWS) break;
       offset += PAGE_ROWS;
     }
-    return providerOk({ listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) }, complete, unreadable, unreadableIds, payments });
+    return providerOk({
+      listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) },
+      complete, unreadable, unreadableIds, payments,
+      ...(partial.length ? { partial } : {}),
+    });
   }
 
   private async findPaymentsByReferenceUnsafe(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
@@ -387,7 +393,7 @@ export class SumitBilling {
           {
             Item: { Name: name, ...(id !== undefined ? { ID: id } : {}) },
             Quantity: 1,
-            UnitPrice: toMajor(money.amountMinor),
+            UnitPrice: new RawAmount(money.amountMinor),
             Currency: CURRENCY_CODE.get(money.currency as SumitCurrency),
             Duration_Months: 1,
             Recurrence: 0,

@@ -15,7 +15,7 @@ export function stopStories(story: DefineStory) {
       w.advance(w.nowMs + 2 * DAY);
       await w.drain();
       assert.equal((await w.first()).order?.state, 'ended');
-      assert.deepEqual(w.cancels, ['r1']);
+      assert.deepEqual(w.cancels, ['1']);
       for (const id of (await w.first()).order!.attemptKeys) assert(['succeeded', 'failed'].includes((await w.storage.get('attempt', id))!.state));
     }
   );
