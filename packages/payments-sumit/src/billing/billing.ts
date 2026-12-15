@@ -19,6 +19,7 @@ import { classifyCheckoutPayments, isWellFormedReference } from './checkout.js';
 import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
+import { withoutSecret } from './secret.js';
 import { readPayment } from './payment.js';
 import { CURRENCY_CODE } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
@@ -173,13 +174,7 @@ export class SumitBilling {
     this.transport = { companyId: config.companyId, apiKey: config.apiKey, baseUrl: (config.baseUrl ?? SUMIT_API_BASE).replace(/\/+$/, ''), timeoutMs, fetch: f };
   }
 
-  /**
-   * Open SUMIT's hosted billing page (`/billing/payments/beginredirect/`) for the lines, in one
-   * payment (`MaximumPayments: 1`), with our reference. Moves no money: a failure is `unavailable`
-   * and may be retried with the same reference (a page whose answer was lost has a link nobody
-   * holds).
-   */
-  async beginCheckout(params: BeginCheckoutParams): Promise<ReadResult<BeginCheckoutValue>> {
+  private async beginCheckoutUnsafe(params: BeginCheckoutParams): Promise<ReadResult<BeginCheckoutValue>> {
     if (!params || typeof params !== 'object') return invalid('the checkout is required');
     const { reference, customer, items, currency, redirectUrl, cancelUrl, expirationHours, saveCard, documentDescription } = params;
     if (!isWellFormedReference(reference)) return invalid('reference must be 1 to 1000 characters, with no surrounding spaces or control characters');
@@ -255,8 +250,7 @@ export class SumitBilling {
     return { paymentId: isId(paymentId) ? paymentId : null, customerId: isId(customerId) ? customerId : null, reference: one('OG-ExternalIdentifier') };
   }
 
-  /** One payment (`/billing/payments/get/`), read whole; `unavailable` when it cannot be. */
-  async getPayment(paymentId: string): Promise<ReadResult<SumitBillingPayment>> {
+  private async getPaymentUnsafe(paymentId: string): Promise<ReadResult<SumitBillingPayment>> {
     if (!isId(paymentId)) return invalid('paymentId must be a positive integer id, as a string');
     const r = await callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.GET_PAYMENT, { PaymentID: new RawId(paymentId) });
     if (!r.ok) return r;
@@ -268,11 +262,7 @@ export class SumitBilling {
     return providerOk(p.payment);
   }
 
-  /**
-   * Every payment in the window that bears on the checkout `reference`
-   * (`/billing/payments/list/`, at most `maxPages` requests). Judge it with checkoutOutcome.
-   */
-  async findPaymentsByReference(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
+  private async findPaymentsByReferenceUnsafe(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
     if (!isWellFormedReference(reference)) return invalid('reference must be a well-formed reference');
     if (!window || typeof window !== 'object') return invalid('the window is required');
     const { from, to, maxPages = 20 } = window;
@@ -325,14 +315,7 @@ export class SumitBilling {
     return providerOk({ listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) }, complete, unreadable, ...classifyCheckoutPayments(reference, payments) });
   }
 
-  /**
-   * A monthly standing order on the first payment's card (`/billing/recurring/charge/`, with
-   * `PaymentMethod.ID` pinned: never the customer's current method). See judgeRecurringCharge.
-   * - `ok`: exactly one standing order; with `dateStart`, nothing charged today.
-   * - `rejected`: a charge today, cleanly declined, that created nothing.
-   * - `unknown_outcome` (with `evidence`): anything else. Resolve with findRecurringByReference.
-   */
-  async subscribeOnSavedMethod(params: SubscribeOnSavedMethodParams): Promise<MutationResult<SubscribeOnSavedMethodValue>> {
+  private async subscribeOnSavedMethodUnsafe(params: SubscribeOnSavedMethodParams): Promise<MutationResult<SubscribeOnSavedMethodValue>> {
     if (!params || typeof params !== 'object') return invalid('the subscription is required');
     const { reference, customerId, paymentMethodId, amount, item, dateStart } = params;
     if (!isWellFormedReference(reference)) return invalid('reference must be 1 to 1000 characters, with no surrounding spaces or control characters');
@@ -388,12 +371,7 @@ export class SumitBilling {
     return providerOk({ recurringItemId: j.recurringItemId, customerId: j.customerId, payment: j.payment, documentId: j.documentId });
   }
 
-  /**
-   * Cancel a standing order (`/billing/recurring/cancel/`). `ok` only from a clean Success with no
-   * data (the schema has none). Anything else is `unknown_outcome`: read the item's status with
-   * findRecurringByReference; repeating the cancel is harmless.
-   */
-  async cancelRecurring(params: { customerId: string; recurringItemId: string }): Promise<MutationResult<void>> {
+  private async cancelRecurringUnsafe(params: { customerId: string; recurringItemId: string }): Promise<MutationResult<void>> {
     if (!params || typeof params !== 'object') return invalid('the standing order is required');
     const { customerId, recurringItemId } = params;
     if (!isId(customerId) || !isId(recurringItemId)) return invalid('customerId and recurringItemId must be positive integer ids, as strings');
@@ -407,16 +385,7 @@ export class SumitBilling {
     return lostAnswer('recurring/cancel', 'Success with data the swagger does not have', 'findRecurringByReference', answerEvidence(data, 'Data').ids);
   }
 
-  /**
-   * The standing order our reference created, among the customer's items
-   * (`/billing/recurring/listforcustomer/` with `IncludeInactive`; one response, no paging).
-   * `found` when exactly one item carries our reference as its `Description` and every item could
-   * be read; `proven_absent` only from a readable listing in which no item may be ours; otherwise
-   * `unknown` with candidates. An item with another description is not ours: references are
-   * operation keys, and SUMIT keeps the description we send (unverified; until then such items are
-   * candidates).
-   */
-  async findRecurringByReference(reference: string, customer: SumitCustomerRef): Promise<ReadResult<Lookup<SumitStandingOrder>>> {
+  private async findRecurringByReferenceUnsafe(reference: string, customer: SumitCustomerRef): Promise<ReadResult<Lookup<SumitStandingOrder>>> {
     if (!isText(reference)) return invalid('reference is required');
     const ref = customerRefBody(customer);
     if (!ref) return invalid('customer needs a positive integer id (as a string) or an externalIdentifier');
@@ -442,4 +411,66 @@ export class SumitBilling {
     if (proven.length === 1) return providerOk({ status: 'found', value: proven[0]! });
     return providerOk({ status: 'proven_absent', listedFrom });
   }
+
+  /** Every error message leaves without the key: SUMIT's text, or any value echoed from its body, may carry it. */
+  private hide<R extends { ok: true } | { ok: false; error: { message: string } }>(r: R): R {
+    return r.ok ? r : { ...r, error: { ...r.error, message: withoutSecret(r.error.message, this.transport.apiKey) } };
+  }
+
+  /**
+   * Open SUMIT's hosted billing page (`/billing/payments/beginredirect/`) for the lines, in one
+   * payment (`MaximumPayments: 1`), with our reference. Moves no money: a failure is `unavailable`
+   * and may be retried with the same reference (a page whose answer was lost has a link nobody
+   * holds).
+   */
+  async beginCheckout(params: BeginCheckoutParams): Promise<ReadResult<BeginCheckoutValue>> {
+    return this.hide(await this.beginCheckoutUnsafe(params));
+  }
+
+  /** One payment (`/billing/payments/get/`), read whole; `unavailable` when it cannot be. */
+  async getPayment(paymentId: string): Promise<ReadResult<SumitBillingPayment>> {
+    return this.hide(await this.getPaymentUnsafe(paymentId));
+  }
+
+  /**
+   * Every payment in the window that bears on the checkout `reference`
+   * (`/billing/payments/list/`, at most `maxPages` requests). Judge it with checkoutOutcome.
+   */
+  async findPaymentsByReference(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
+    return this.hide(await this.findPaymentsByReferenceUnsafe(reference, window));
+  }
+
+  /**
+   * A monthly standing order on the first payment's card (`/billing/recurring/charge/`, with
+   * `PaymentMethod.ID` pinned: never the customer's current method). See judgeRecurringCharge.
+   * - `ok`: exactly one standing order; with `dateStart`, nothing charged today.
+   * - `rejected`: a charge today, cleanly declined, that created nothing.
+   * - `unknown_outcome` (with `evidence`): anything else. Resolve with findRecurringByReference.
+   */
+  async subscribeOnSavedMethod(params: SubscribeOnSavedMethodParams): Promise<MutationResult<SubscribeOnSavedMethodValue>> {
+    return this.hide(await this.subscribeOnSavedMethodUnsafe(params));
+  }
+
+  /**
+   * Cancel a standing order (`/billing/recurring/cancel/`). `ok` only from a clean Success with no
+   * data (the schema has none). Anything else is `unknown_outcome`: read the item's status with
+   * findRecurringByReference; repeating the cancel is harmless.
+   */
+  async cancelRecurring(params: { customerId: string; recurringItemId: string }): Promise<MutationResult<void>> {
+    return this.hide(await this.cancelRecurringUnsafe(params));
+  }
+
+  /**
+   * The standing order our reference created, among the customer's items
+   * (`/billing/recurring/listforcustomer/` with `IncludeInactive`; one response, no paging).
+   * `found` when exactly one item carries our reference as its `Description` and every item could
+   * be read; `proven_absent` only from a readable listing in which no item may be ours; otherwise
+   * `unknown` with candidates. An item with another description is not ours: references are
+   * operation keys, and SUMIT keeps the description we send (unverified; until then such items are
+   * candidates).
+   */
+  async findRecurringByReference(reference: string, customer: SumitCustomerRef): Promise<ReadResult<Lookup<SumitStandingOrder>>> {
+    return this.hide(await this.findRecurringByReferenceUnsafe(reference, customer));
+  }
+
 }

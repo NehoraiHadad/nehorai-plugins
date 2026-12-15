@@ -34,6 +34,7 @@ import { providerError, providerOk, type MutationErrorKind, type ProviderResult,
 import { answerEvidence, type AnswerEvidence } from './evidence.js';
 import { JsonNumber, JsonObject, field, parseStrict, unknownKeys, type JsonTree, type StrictJson } from './json.js';
 import { arrayElements, hasOwn, own, provenNotProxy } from './plain.js';
+import { withoutSecret } from './secret.js';
 
 export type CallKind = 'read' | 'mutation';
 
@@ -93,42 +94,39 @@ const NOT_SENT: Readonly<Record<string, readonly string[]>> = Object.freeze({
 const NOT_SENT_CODES: ReadonlySet<string> = new Set(Object.values(NOT_SENT).flat());
 
 /**
- * An object the Error constructor made (it has the internal error slot), not one that only
- * inherits from Error.prototype: `Object.prototype.toString` reads the slot when no
- * `Symbol.toStringTag` is present to override it.
+ * Node's internal error subclasses (checked live on Node 22.19): a prototype directly over `base`,
+ * not a Proxy, whose own keys are an accessor `constructor` (never called) and, for aggregates,
+ * Node's `kIsNodeError` symbol. Only its keys and descriptors are read.
  */
-function isRealError(e: unknown): e is object {
-  if (!e || typeof e !== 'object' || Symbol.toStringTag in e) return false;
-  return Object.prototype.toString.call(e) === '[object Error]';
+function isNodeSubclassProto(proto: unknown, base: object, withNodeSymbol: boolean): boolean {
+  if (!proto || typeof proto !== 'object' || !provenNotProxy(proto) || Object.getPrototypeOf(proto) !== base) return false;
+  const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor');
+  if (!ctor || typeof ctor.get !== 'function') return false;
+  const keys = Reflect.ownKeys(proto);
+  return withNodeSymbol ? keys.length === 2 && keys.some((k) => typeof k === 'symbol' && k.description === 'kIsNodeError') : keys.length === 1;
 }
 
 /**
- * An AggregateError as Node makes it. Node's sockets throw an internal subclass (checked live on
- * Node 22.19: fetch to a refused localhost port, one attempt per address) whose prototype sits
- * directly over AggregateError.prototype and has exactly two own keys: `constructor`, an
- * accessor (never called here: reading it would run its code), and Node's `kIsNodeError`
- * symbol. A plain AggregateError is accepted too; any other subclass is not.
+ * An error shown plain before anything else of it is read: not a Proxy, with an accepted
+ * prototype (an intrinsic, or Node's subclass of one) and no own `Symbol.toStringTag`, so the
+ * brand check reads nobody's code; then made by an Error constructor (`[object Error]`).
  */
-function isAggregate(e: object): boolean {
-  const proto: unknown = Object.getPrototypeOf(e);
-  if (proto === AggregateError.prototype) return true;
-  if (!proto || typeof proto !== 'object' || Object.getPrototypeOf(proto) !== AggregateError.prototype) return false;
-  const keys = Reflect.ownKeys(proto);
-  const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor');
-  return (
-    keys.length === 2 &&
-    ctor !== undefined &&
-    typeof ctor.get === 'function' &&
-    keys.some((k) => typeof k === 'symbol' && k.description === 'kIsNodeError')
-  );
+function isPlainError(e: unknown, accept: (proto: unknown) => boolean): e is object {
+  if (!e || typeof e !== 'object' || !provenNotProxy(e)) return false;
+  if (!accept(Object.getPrototypeOf(e)) || hasOwn(e, Symbol.toStringTag)) return false;
+  return Object.prototype.toString.call(e) === '[object Error]';
 }
+
+const isFetchError = (p: unknown) => p === TypeError.prototype;
+const isSocketError = (p: unknown) => p === Error.prototype || isNodeSubclassProto(p, Error.prototype, false);
+const isAggregateError = (p: unknown) => p === AggregateError.prototype || isNodeSubclassProto(p, AggregateError.prototype, true);
 
 /** The message undici's fetch gives the TypeError it wraps a network failure in (Node 22.19). */
 const FETCH_FAILED = 'fetch failed';
 
 /** One socket error that names a not-sent code and system call, and nothing behind it. */
 function isNotSentAttempt(e: unknown): boolean {
-  if (!isRealError(e) || !provenNotProxy(e) || hasOwn(e, 'errors') || hasOwn(e, 'cause')) return false;
+  if (!isPlainError(e, isSocketError) || hasOwn(e, 'errors') || hasOwn(e, 'cause')) return false;
   const code = own(e, 'code');
   const syscall = own(e, 'syscall');
   return typeof code === 'string' && typeof syscall === 'string' && Object.hasOwn(NOT_SENT, syscall) && NOT_SENT[syscall]!.includes(code);
@@ -136,21 +134,20 @@ function isNotSentAttempt(e: unknown): boolean {
 
 /**
  * Whether the error proves the request never left. Only one shape does: fetch's own TypeError
- * (a real TypeError, exactly, with undici's message "fetch failed", naming no code of its own) whose cause is either one not-sent socket error,
- * or a real AggregateError (see isAggregate; not a look-alike with an `errors` field) naming at most a
+ * (exactly, with undici's message "fetch failed", naming no code of its own) whose cause is either
+ * one not-sent socket error, or an AggregateError (plain, or Node's subclass) naming at most a
  * not-sent code and no system call, whose every attempt, at every index, is a not-sent socket
- * error. Fields are read as own data properties only; a field that is a getter is never read and
- * disproves the shape (a getter can say anything). Anything else may have followed a sent
- * request: a timeout, an abort, a custom wrapper, a reset on any attempt.
+ * error. Every object is shown plain (isPlainError: not a Proxy, a known prototype) before any
+ * field of it is read, and fields are own data properties only: a getter, a trap or a prototype of
+ * anyone's making disproves the shape. Where the runtime cannot tell a Proxy, nothing is proven.
+ * Anything else may have followed a sent request: a timeout, an abort, a wrapper, a reset.
  */
 export function provablyNotSent(e: unknown): boolean {
-  // Every object in the chain must be shown not to be a Proxy: a trap can show any field, prototype
-  // or attempt list. Where the runtime cannot tell (no util.types.isProxy), nothing is proven.
-  if (!isRealError(e) || !provenNotProxy(e) || Object.getPrototypeOf(e) !== TypeError.prototype || own(e, 'message') !== FETCH_FAILED) return false;
+  if (!isPlainError(e, isFetchError) || own(e, 'message') !== FETCH_FAILED) return false;
   if (hasOwn(e, 'code') || hasOwn(e, 'syscall') || hasOwn(e, 'errors')) return false;
   const cause = own(e, 'cause');
   if (isNotSentAttempt(cause)) return true;
-  if (!isRealError(cause) || !provenNotProxy(cause) || !isAggregate(cause)) return false;
+  if (!isPlainError(cause, isAggregateError)) return false;
   if (hasOwn(cause, 'syscall') || hasOwn(cause, 'cause')) return false;
   const code = own(cause, 'code');
   if (code !== undefined && !(typeof code === 'string' && NOT_SENT_CODES.has(code))) return false;
@@ -221,12 +218,6 @@ export async function callSumit<C extends CallKind>(
   return { ok: false, error: { ...r.error, message: withoutSecret(r.error.message, config.apiKey) } };
 }
 
-/** `text` with every form of the key we send (as written, and as JSON writes it) removed. */
-function withoutSecret(text: string, apiKey: string): string {
-  let out = text;
-  for (const form of new Set([apiKey, JSON.stringify(apiKey).slice(1, -1)])) if (form !== '') out = out.split(form).join('<API key>');
-  return out;
-}
 
 async function call<C extends CallKind>(
   config: SumitTransportConfig,
@@ -261,12 +252,17 @@ async function call<C extends CallKind>(
     // Reading a thrown value runs its code (a getter, a Proxy trap): if that throws, it proves nothing.
     let code: string | undefined;
     let notSent = false;
+    // Decided first, on one reading: describing the error afterwards may run its code (a trap,
+    // a getter), and that must not change what was decided.
     try {
-      code = errorCode(e);
       notSent = provablyNotSent(e);
     } catch {
-      code = undefined;
       notSent = false;
+    }
+    try {
+      code = errorCode(e);
+    } catch {
+      code = undefined;
     }
     const message = `SUMIT ${path}: ${describe(e)}${code ? ` (${code})` : ''}`;
     if (notSent) return providerError((isRead ? 'unavailable' : 'not_sent') as Kind<C>, message, { providerCode: code });

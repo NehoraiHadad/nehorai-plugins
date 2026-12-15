@@ -174,6 +174,50 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
  */
 const DECLINE_DESCRIPTION = /^ ?\(קוד (\d{3})\)$/;
 
+const isId = (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,18}$/.test(v);
+const isNullable = (v: unknown, check: (x: unknown) => boolean) => v === null || check(v);
+const isText = (v: unknown) => typeof v === 'string';
+const isWhole = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v);
+
+/**
+ * Why a value is not a payment fact as readPayment makes it, or undefined. Facts reach the pure
+ * judges from the app (a stored listing, a copy): each field must have its type, so a missing or
+ * undefined field is never read as "none".
+ */
+export function factProblem(p: unknown): string | undefined {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return 'it is not an object';
+  const f = p as Record<string, unknown>;
+  const amount = f.amount as Record<string, unknown> | null;
+  const method = f.paymentMethod as Record<string, unknown> | null;
+  const checks: Array<[string, boolean]> = [
+    ['paymentId', isId(f.paymentId)],
+    ['customerId', isNullable(f.customerId, isId)],
+    ['validPayment', typeof f.validPayment === 'boolean'],
+    ['status', f.status === 'succeeded' || f.status === 'failed' || f.status === 'unknown'],
+    ['amount', !!amount && typeof amount === 'object' && isWhole(amount.amountMinor) && (amount.amountMinor as number) >= 0 && isText(amount.currency)],
+    ['reference', isNullable(f.reference, isText)],
+    ['documentId', isNullable(f.documentId, isId)],
+    ['authNumber', isNullable(f.authNumber, isText)],
+    ['date', isNullable(f.date, isText)],
+    [
+      'paymentMethod',
+      method === null ||
+        (!!method &&
+          typeof method === 'object' &&
+          isNullable(method.id, isId) &&
+          isNullable(method.type, isText) &&
+          isNullable(method.lastDigits, isText) &&
+          isNullable(method.expirationMonth, isWhole) &&
+          isNullable(method.expirationYear, isWhole)),
+    ],
+    ['recurringItemIds', Array.isArray(f.recurringItemIds) && f.recurringItemIds.every(isId)],
+    ['providerStatus', isNullable(f.providerStatus, isText)],
+    ['providerStatusDescription', isNullable(f.providerStatusDescription, isText)],
+  ];
+  const bad = checks.filter(([, ok]) => !ok).map(([k]) => k);
+  return bad.length > 0 ? `its ${bad.join(', ')} is not in form` : undefined;
+}
+
 /** The status SUMIT's own fields prove (see SumitBillingPayment.status). */
 function derivedStatus(p: SumitBillingPayment): SumitBillingPayment['status'] {
   return paymentContradiction(p) !== undefined ? 'unknown' : p.validPayment ? 'succeeded' : 'failed';
@@ -205,9 +249,9 @@ const AUTH_NUMBER = /^[\x21-\x7e]+$/;
 export function paymentContradiction(p: SumitBillingPayment): string | undefined {
   if (!p.validPayment) return declineContradiction(p);
   if (p.providerStatus !== '000') return `it is valid, but its status is ${p.providerStatus ?? 'absent'}, not 000 (approved)`;
-  if (p.authNumber === null || !AUTH_NUMBER.test(p.authNumber)) return 'it is valid, but has no authorization number';
+  if (typeof p.authNumber !== 'string' || !AUTH_NUMBER.test(p.authNumber)) return 'it is valid, but has no authorization number';
   const d = p.providerStatusDescription;
-  if (d !== null && DECLINE_DESCRIPTION.exec(d)?.[1] !== '000') return `it is valid, but its description "${d}" is not the approval form`;
+  if (d !== null && (typeof d !== 'string' || DECLINE_DESCRIPTION.exec(d)?.[1] !== '000')) return `it is valid, but its description "${d}" is not the approval form`;
   return undefined;
 }
 

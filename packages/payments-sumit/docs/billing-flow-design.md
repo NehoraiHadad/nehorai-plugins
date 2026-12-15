@@ -86,8 +86,8 @@ Transport and reading (all calls):
   envelope, all four fields present and in form, stating an error with `Data` null. Anything
   else (Success, cut short, unreadable, data, execution) is `unknown_outcome`, as is a response
   whose status or body cannot be read (its body's evidence is still kept).
-- Error messages are for logs: every form of the API key is removed from them, and a body that
-  does not parse is described by its length, never quoted.
+- Error messages are for logs: every form of the API key is removed from the error of every
+  public method (whatever echoed it), and a body that does not parse is described by its length.
 - `not_sent` only for fetch's own error: a real `TypeError` (made by the constructor, not
   inheriting from it) with undici's message "fetch failed", wrapping one not-sent socket error, or
   a real `AggregateError` (plain, or Node's internal subclass, checked live) whose every index,
@@ -125,10 +125,15 @@ Judgement:
 - A date with no offset names no instant: it is never inside a window (SUMIT writes `+02:00`).
 - Judges re-derive a payment's status from SUMIT's fields; a fact whose stated `status`
   disagrees is `unknown`. Two versions of one payment id that differ keep the outcome open.
-- Caller values (checkout items, the listing `checkoutOutcome` judges) are judged on a plain copy
-  (`structuredClone`): a Proxy, a function or a class instance cannot be copied and is refused.
-- `not_sent` needs every object in the error chain shown not to be a Proxy
-  (`util.types.isProxy`); where the runtime cannot tell, it proves nothing.
+- Caller values (checkout items, the listing and options `checkoutOutcome` judges) are read once,
+  as a plain copy (`structuredClone`): a Proxy, a function or a class instance cannot be copied
+  and is refused. Every listed entry must be a payment fact in form (`factProblem`): a hole, a
+  missing or undefined field is never read as "none". An id listed in versions that differ keeps
+  every version in view.
+- `not_sent` is decided first, on one reading, before the error is described. Every object in
+  the chain is shown plain before any field of it is read: not a Proxy (`util.types.isProxy`),
+  with an intrinsic prototype or Node's own subclass of one (checked live). Where the runtime
+  cannot tell a Proxy, nothing is proven.
 - `subscribeOnSavedMethod`'s `dateStart` must be after today in both UTC and Israel; the answer
   must name the customer sent (`CustomerID` is a non-nullable int64).
 

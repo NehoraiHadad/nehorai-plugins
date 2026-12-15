@@ -592,3 +592,60 @@ describe('round 4: facts, values and messages', () => {
     expect(res).toMatchObject({ ok: false, error: { evidence: { 'Data.RecurringCustomerItemIDs': '7,7,8' } } });
   });
 });
+
+describe('round 5: one reading, plain facts, no key', () => {
+  const reset = () => Object.assign(new Error('read'), { code: 'ECONNRESET', syscall: 'read' });
+
+  it('an error that changes while it is described is decided on what it was', async () => {
+    const e = new TypeError('fetch failed');
+    (e as { cause?: unknown }).cause = new Proxy(reset(), {
+      getOwnPropertyDescriptor(t, k) {
+        (e as { cause?: unknown }).cause = refused();
+        return Reflect.getOwnPropertyDescriptor(t, k);
+      },
+    });
+    const billing = new SumitBilling({ companyId: 7, apiKey: 'key', fetch: (async (_u: string, init: RequestInit) => { await new Response(init.body).text(); throw e; }) as unknown as typeof fetch });
+    expect(await billing.subscribeOnSavedMethod(subscription())).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('a socket error whose prototype is a Proxy proves nothing', () => {
+    const sock = reset();
+    Object.setPrototypeOf(sock, new Proxy(Error.prototype, { has(t, k) { Object.assign(sock, { code: 'ECONNREFUSED', syscall: 'connect' }); return Reflect.has(t, k); } }));
+    expect(provablyNotSent(new TypeError('fetch failed', { cause: sock }))).toBe(false);
+  });
+
+  it('a fact whose authorization number is missing, undefined or hidden is not approved', async () => {
+    const { listing } = await outcome(page([validPagePayment()]));
+    const a = listing.attempts[0]!;
+    const hidden = { ...a };
+    Object.defineProperty(hidden, 'authNumber', { value: null, enumerable: false });
+    for (const p of [{ ...a, authNumber: undefined }, hidden, (({ authNumber: _, ...rest }) => rest)(a)]) {
+      expect(checkoutOutcome({ ...listing, attempts: [p as typeof a] }, AMOUNT).status).toBe('unknown');
+    }
+  });
+
+  it('a listing with a hole is not judged, and the expected customer is read once', async () => {
+    const { listing } = await outcome(page([validPagePayment()]));
+    expect(checkoutOutcome({ ...listing, attempts: new Array(1) }, AMOUNT).status).toBe('unknown');
+    let i = 0;
+    const options = { get customerId() { return ++i === 1 ? listing.attempts[0]!.customerId! : '9'; } };
+    // Read once: the outcome follows that one reading.
+    expect(checkoutOutcome(listing, AMOUNT, options).status).toBe('paid');
+    expect(i).toBe(1);
+  });
+
+  it('one payment listed with two references keeps the outcome open', async () => {
+    const ours = validPagePayment({ ID: 1 });
+    const { outcome: o } = await outcome(page([ours, ...filler(10, 999)], true), page([validPagePayment({ ID: 1, ExternalIdentifier: 'sc:other' })]));
+    expect(o.status).toBe('unknown');
+  });
+
+  it('the key never reaches a message, whatever echoes it', async () => {
+    const key = 'demo-secret';
+    const billing = (data: unknown) => new SumitBilling({ companyId: 7, apiKey: key, fetch: (async (_u: string, init: RequestInit) => { await new Response(init.body).text(); return new Response(JSON.stringify(envelope(data))); }) as unknown as typeof fetch });
+    const echoed = todayData(2756991001, { ExternalIdentifier: key });
+    const res = await billing(echoed).subscribeOnSavedMethod(subscription());
+    expect(res.ok).toBe(false);
+    expect(JSON.stringify(res)).not.toContain(key);
+  });
+});
