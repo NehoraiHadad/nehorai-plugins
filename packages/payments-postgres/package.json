@@ -12,7 +12,8 @@
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
     },
-    "./sql/0001_payments_core.sql": "./sql/0001_payments_core.sql"
+    "./sql/0001_payments_core.sql": "./sql/0001_payments_core.sql",
+    "./sql/0002_payments_subscriptions.sql": "./sql/0002_payments_subscriptions.sql"
   },
   "files": ["dist", "sql"],
   "scripts": {

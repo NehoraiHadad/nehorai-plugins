@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { deleteApp, initializeApp, type App } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Checkout, Effect, PaymentFact, PaymentsRecord } from '@nehorai/payments/core';
+import type { Checkout, Effect, PaymentFact, PaymentsRecord, PendingPayment, Scan, Subscriber } from '@nehorai/payments/core';
 import { runPaymentsStorageSuite } from '@nehorai/payments-conformance/storage';
 import { createFirestorePaymentsStorage } from '../src/index.js';
 import { encodeDocId } from '../src/doc-id.js';
@@ -158,8 +158,61 @@ describe.skipIf(!emulator)('Firestore PaymentsStorage (emulator)', () => {
         sentAtMs: T,
         answeredAtMs: null,
       };
+      const subscriber: Subscriber = {
+        type: 'subscriber',
+        id: `sub_${runId}`,
+        version: 1,
+        account: ACCOUNT,
+        app: 'app',
+        erasedAtMs: null,
+        subscriptions: [
+          {
+            sequence: 1,
+            status: 'live',
+            endedReason: null,
+            plan: { planId: 'pro', item: { name: 'Pro' }, amountMinor: 4900, currency: 'ILS', details: {} },
+            firstCheckoutId: id,
+            customerId: 'c1',
+            paymentMethodId: 'pm1',
+            schedule: null,
+            periods: [],
+            paidEndMs: null,
+            entitledUntilMs: null,
+            order: null,
+            stop: null,
+          },
+        ],
+        owed: [],
+        orderAlerts: [],
+        nextCheckAtMs: null,
+      };
+      const emptySubscriber: Subscriber = { ...subscriber, id: `sub_empty_${runId}`, subscriptions: [] };
+      const scan: Scan = {
+        type: 'scan',
+        id: `sim:test:${runId}`,
+        version: 1,
+        account: ACCOUNT,
+        startedAtMs: T,
+        completeThroughMs: T,
+        historyCursorMs: T,
+        nextHistoryAtMs: T + 1000,
+        incompleteSinceMs: null,
+        nextCheckAtMs: T + 1000,
+      };
+      const pending: PendingPayment = {
+        type: 'pending',
+        id: `sim:test:pend_${runId}`,
+        version: 1,
+        account: ACCOUNT,
+        customerId: 'c1',
+        seen: { payment: PAYMENT, shown: 'unsure', shownAtMs: T, everSucceeded: false, decision: null },
+        unattributedAlerted: false,
+        recurringItemIds: [],
+        firstSeenAtMs: T,
+        nextCheckAtMs: null,
+      };
 
-      expect(await storage.commit([checkout, hold, doneEffect, attempt])).toBe(true);
+      expect(await storage.commit([checkout, hold, doneEffect, attempt, subscriber, emptySubscriber, scan, pending])).toBe(true);
 
       const checkoutSnap = await db.collection('payments_core_checkouts').doc(encodeDocId(id)).get();
       expect(checkoutSnap.exists).toBe(true);
@@ -176,6 +229,22 @@ describe.skipIf(!emulator)('Firestore PaymentsStorage (emulator)', () => {
       const effectSnap = await db.collection('payments_core_effects').doc(encodeDocId(doneEffect.id)).get();
       expect(effectSnap.exists).toBe(true);
       expect(Object.keys(effectSnap.data()!)).toEqual(['record']);
+
+      const subSnap = await db.collection('payments_core_subscribers').doc(encodeDocId(subscriber.id)).get();
+      expect(subSnap.exists).toBe(true);
+      expect(Object.keys(subSnap.data()!).sort()).toEqual(['customerIds', 'merchantAccount', 'provider', 'record']);
+
+      const emptySubSnap = await db.collection('payments_core_subscribers').doc(encodeDocId(emptySubscriber.id)).get();
+      expect(emptySubSnap.exists).toBe(true);
+      expect(Object.keys(emptySubSnap.data()!).sort()).toEqual(['merchantAccount', 'provider', 'record']);
+
+      const scanSnap = await db.collection('payments_core_scans').doc(encodeDocId(scan.id)).get();
+      expect(scanSnap.exists).toBe(true);
+      expect(Object.keys(scanSnap.data()!)).toEqual(['record']);
+
+      const pendingSnap = await db.collection('payments_core_pending').doc(encodeDocId(pending.id)).get();
+      expect(pendingSnap.exists).toBe(true);
+      expect(Object.keys(pendingSnap.data()!)).toEqual(['record']);
     });
 
     it('round-trips nested arrays inside order.details and large JSON payloads', async () => {

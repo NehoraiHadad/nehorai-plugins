@@ -140,8 +140,12 @@ describe('createFirestorePaymentsStorage validation', () => {
     expect(await storage.dueCheckouts(T, 0)).toEqual([]);
     expect(await storage.dueEffects(T, 0)).toEqual([]);
     expect(await storage.openHolds(0)).toEqual([]);
+    expect(await storage.dueSubscribers(T, 0)).toEqual([]);
+    expect(await storage.duePending(T, 0)).toEqual([]);
     await expect(storage.dueCheckouts(T, -1)).rejects.toThrow(TypeError);
     await expect(storage.dueEffects(T, 1.5)).rejects.toThrow(TypeError);
     await expect(storage.openHolds(Number.NaN)).rejects.toThrow(TypeError);
+    await expect(storage.dueSubscribers(T, -1)).rejects.toThrow(TypeError);
+    await expect(storage.duePending(T, 1.5)).rejects.toThrow(TypeError);
   });
 });

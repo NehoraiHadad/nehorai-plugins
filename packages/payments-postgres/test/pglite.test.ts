@@ -1,13 +1,13 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe } from 'vitest';
-import { exerciseStorage, migration, storageFor } from './storage.js';
+import { exerciseStorage, migrations, storageFor } from './storage.js';
 
 describe.skipIf(process.env.PAYMENTS_TEST_DATABASE_URL)('PGlite without Supabase roles', () => {
   let db: PGlite;
 
   beforeAll(async () => {
     db = new PGlite();
-    await db.exec(migration);
+    for (const sql of migrations) await db.exec(sql);
   }, 30_000);
 
   afterAll(async () => {
