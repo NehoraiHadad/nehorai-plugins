@@ -2,6 +2,7 @@
  * The outbox: creating, leasing and finishing effects. Pure; the caller commits what they return.
  */
 import type { Alert, ClosedReason, Effect, EffectTask, Order, ProviderAccount, ProviderPayment } from './records.js';
+import type { GrantResult } from './subscriptions.js';
 
 /**
  * What an app supplies: what its orders mean. Each handler may run more than once for one `key`,
@@ -50,14 +51,16 @@ export function claimEffect(effect: Effect, nowMs: number, leaseMs: number): { e
   if (claimed.tries === EFFECT_ALERT_TRIES && task.kind !== 'alert') {
     const paymentId = task.kind === 'fulfil' ? task.payment.paymentId : null;
     const detail = `${effect.id} was started ${claimed.tries} times: ${effect.lastError ?? 'no error recorded'}`;
-    writes.push(alertEffect(effect.id, { reason: 'effect_failing', checkoutId: task.checkoutId, paymentId, detail }, nowMs));
+    writes.push(
+      alertEffect(effect.id, { reason: 'effect_failing', checkoutId: 'checkoutId' in task ? task.checkoutId : null, paymentId, detail }, nowMs)
+    );
   }
   return { effect: claimed, writes };
 }
 
 /** The handler succeeded. A conflict on this commit means another worker took the effect over: fine. */
-export function completeEffect(claimed: Effect, nowMs: number): Effect {
-  return { ...claimed, version: claimed.version + 1, dueAtMs: null, lastError: null, doneAtMs: nowMs };
+export function completeEffect(claimed: Effect, nowMs: number, result: GrantResult | null = null): Effect {
+  return { ...claimed, version: claimed.version + 1, dueAtMs: null, lastError: null, doneAtMs: nowMs, result };
 }
 
 /** The handler threw: run it again later, for as long as it takes. */

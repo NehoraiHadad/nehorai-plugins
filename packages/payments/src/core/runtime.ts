@@ -1,3 +1,8 @@
+import { due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOwed } from './lifecycle.js';
+import { admitHeld, type Override } from './renewal.js';
+import { startScan } from './scan.js';
+import { readProvider, subscriptionWorker, type SubscriptionOptions } from './worker.js';
+import type { GrantResult, Plan, SubscriptionHandlers, SubscriptionStorage } from './subscriptions.js';
 import { cancelCheckout, openCheckout, recordPage, type OpenCheckoutDecision, type OpenCheckoutInput } from './checkout.js';
 import { claimCheckout, decideCheckout, hasUndecidedPayment, type CheckoutPolicy } from './decide.js';
 import { claimEffect, completeEffect, failEffect, newEffect, type EffectHandlers } from './effects.js';
@@ -5,19 +10,23 @@ import type { CheckoutProvider } from './provider.js';
 import { parseCheckoutReference, paymentKey, type Checkout, type Effect, type Hold, type PaymentsRecord } from './records.js';
 import { paymentsRecordedElsewhere, type PaymentsStorage } from './storage.js';
 
-export interface PaymentsOptions<Page> {
+interface CommonOptions<Page> {
   app: string;
-  storage: PaymentsStorage;
   provider: CheckoutProvider<Page>;
   handlers: EffectHandlers;
   policy?: CheckoutPolicy;
   now?: () => number;
 }
 
+export type PaymentsOptions<Page> = CommonOptions<Page> &
+  (
+    | { storage: PaymentsStorage; subscriptions?: never; subscriptionHandlers?: never }
+    | { storage: SubscriptionStorage; subscriptions: SubscriptionOptions; subscriptionHandlers: SubscriptionHandlers }
+  );
+
 export type StartCheckoutInput<Page> = Pick<OpenCheckoutInput, 'account' | 'order' | 'validForMs'> & { page: Page };
 export type StartCheckoutResult =
-  | { status: 'redirect'; url: string }
-  | { status: 'already_paid' | 'checking' | 'closed' | 'order_changed' | 'could_not_open' };
+  { status: 'redirect'; url: string } | { status: 'already_paid' | 'checking' | 'closed' | 'order_changed' | 'could_not_open' };
 
 export interface Settlement {
   checkout: Checkout;
@@ -32,37 +41,76 @@ export interface DueRun {
   errors: Array<{ id: string; message: string }>;
 }
 
-export type ResolveHoldInput = Omit<NonNullable<Hold['resolution']>, 'atMs'> & { paymentKey: string };
+export type ResolveHoldInput = Omit<NonNullable<Hold['resolution']>, 'atMs'> & { paymentKey: string; period?: number; override?: Override };
 
 const MAX_ATTEMPTS = 5;
 const LEASE_MS = 5 * 60_000;
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function createPayments<Page>({ app, storage, provider, handlers, policy, now = Date.now }: PaymentsOptions<Page>) {
+function assertNever(task: never): never {
+  throw new TypeError('Unknown payment effect');
+}
+
+export function createPayments<Page>(options: PaymentsOptions<Page>) {
+  const { app, storage, provider, handlers, policy, subscriptions, subscriptionHandlers, now = Date.now } = options;
+
   async function runEffect(effect: Effect) {
     const claim = claimEffect(effect, now(), LEASE_MS);
     if (!claim || !(await storage.commit(claim.writes))) return 'skipped';
 
     const { id: key, task } = claim.effect;
+    let result: GrantResult | null = null;
     try {
-      if (task.kind === 'alert') await handlers.alert({ ...task.alert, key });
-      else if (task.kind === 'fulfil') {
-        const { checkoutId, order, account, payment } = task;
-        await handlers.fulfil({ key, checkoutId, order, account, payment });
-      } else {
-        const { checkoutId, order, reason } = task;
-        await handlers.close?.({ key, checkoutId, order, reason });
+      switch (task.kind) {
+        case 'alert':
+          await handlers.alert({ ...task.alert, key });
+          break;
+        case 'fulfil': {
+          const { checkoutId, order, account, payment } = task;
+          if (order.kind !== 'subscription_first') await handlers.fulfil({ key, checkoutId, order, account, payment });
+          break;
+        }
+        case 'close': {
+          const { checkoutId, order, reason } = task;
+          await handlers.close?.({ key, checkoutId, order, reason });
+          break;
+        }
+        case 'period_paid':
+          result = await subscriptionHandlers!.periodPaid({ ...task, key });
+          break;
+        case 'entitlement':
+          await subscriptionHandlers!.entitlement({ ...task, key });
+          break;
+        case 'provider_quiet':
+          await subscriptionHandlers!.providerQuiet({ ...task, key });
+          break;
+        default:
+          assertNever(task);
       }
     } catch (error) {
       await storage.commit([failEffect(claim.effect, messageOf(error), now())]);
       return { failed: messageOf(error) };
     }
     // A lost commit answer must never turn a successful handler into a failed one.
-    return (await storage.commit([completeEffect(claim.effect, now())])) ? 'done' : 'skipped';
+    const writes: PaymentsRecord[] = [completeEffect(claim.effect, now(), result)];
+    if (task.kind === 'fulfil' && task.order.kind === 'subscription_first') {
+      const { subscriber } = edit((await storage.get('subscriber', task.order.subjectId))!);
+      due(subscriber, now());
+      writes.push(subscriber);
+    }
+    if (task.kind === 'period_paid' && (result === 'blocked' || result === 'superseded')) {
+      const { subscriber } = edit((await storage.get('subscriber', task.subjectId))!);
+      owe(subscriber, task.paymentKey, result === 'blocked' ? 'refund' : result, result, now());
+      writes.push(subscriber);
+    }
+    return (await storage.commit(writes)) ? 'done' : 'skipped';
   }
 
   async function reconcile(checkout: Checkout) {
-    const observation = await provider.observe(checkout);
+    const observation =
+      options.subscriptions && checkout.order.kind === 'subscription_first'
+        ? await readProvider(options.storage, checkout.account, now, 'observe', { checkoutId: checkout.id }, () => provider.observe(checkout))
+        : await provider.observe(checkout);
     const recordedElsewhere: string[] = [];
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
       const decision = decideCheckout(checkout, observation, now(), { policy, recordedElsewhere });
@@ -90,6 +138,10 @@ export function createPayments<Page>({ app, storage, provider, handlers, policy,
     if (!before) return null;
     const checkout = await settleCheckout(before);
     const id = checkout.winningPaymentId;
+    if (checkout.order.kind === 'subscription_first') {
+      const effect = id === null ? null : await storage.get('effect', `period_paid:${paymentKey(checkout.account, id)}`);
+      return { checkout, fulfilled: effect?.result === 'granted' };
+    }
     const effect = id === null ? null : await storage.get('effect', `fulfil:${paymentKey(checkout.account, id)}`);
     return { checkout, fulfilled: effect !== null && effect.doneAtMs !== null };
   }
@@ -163,6 +215,10 @@ export function createPayments<Page>({ app, storage, provider, handlers, policy,
       }
     }
     if (now() >= deadlineMs) return run;
+    if (options.subscriptions) {
+      const worker = subscriptionWorker(options.storage, options.subscriptions, now, reconcile);
+      await worker.run(deadlineMs, limit, run.errors);
+    }
     for (const effect of await storage.dueEffects(now(), limit)) {
       if (now() >= deadlineMs) break;
       try {
@@ -180,18 +236,32 @@ export function createPayments<Page>({ app, storage, provider, handlers, policy,
    * Record a person's decision once. 'refunded' means they already refunded at the provider.
    * Returns false if there is no open hold or the order cannot be fulfilled from this checkout.
    */
-  async function resolveHold({ paymentKey: id, action, by, note }: ResolveHoldInput): Promise<boolean> {
+  async function resolveHold({ paymentKey: id, action, by, note, period, override }: ResolveHoldInput): Promise<boolean> {
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
       const fact = await storage.get('payment', id);
       if (fact?.disposition.status !== 'held' || fact.disposition.hold.resolution !== null) return false;
       const atMs = now();
       const hold = { ...fact.disposition.hold, resolution: { action, by, note, atMs } };
       const writes: PaymentsRecord[] = [{ ...fact, version: fact.version + 1, disposition: { status: 'held', hold } }];
+      if (action === 'refunded' && fact.subscription) {
+        const subscriber = await storage.get('subscriber', fact.subscription.subjectId);
+        const change = subscriber && resolveOwed(subscriber, id, 'refund', { by, note, atMs });
+        if (change) writes.push(...change.writes);
+      }
       if (action === 'fulfilled') {
         const { checkoutId, payment, account } = fact;
-        if (checkoutId === null) return false;
+        if (checkoutId === null) {
+          if (!subscriptions || !fact.subscription || period === undefined || !override) return false;
+          const subscriber = await storage.get('subscriber', fact.subscription.subjectId);
+          if (!subscriber) return false;
+          const admission = admitHeld(subscriber, fact, period, override, hold.resolution, subscriptions.policy);
+          if (!admission) return false;
+          if (await storage.commit(admission)) return true;
+          continue;
+        }
         const checkout = await storage.get('checkout', checkoutId);
-        if (!checkout || checkout.state === 'paid' || checkout.closedReason === 'superseded') return false;
+        if (!checkout || checkout.order.kind === 'subscription_first' || checkout.state === 'paid' || checkout.closedReason === 'superseded')
+          return false;
         // Compete on the checkout too: two different holds cannot both win the order.
         writes.push(
           { ...checkout, version: checkout.version + 1, state: 'paid', closedReason: null, winningPaymentId: payment.paymentId, updatedAtMs: atMs },
@@ -203,5 +273,43 @@ export function createPayments<Page>({ app, storage, provider, handlers, policy,
     throw new Error(`Could not resolve hold ${id}`);
   }
 
-  return { startCheckout, settle, settleReference, cancel, runDue, resolveHold };
+  async function subscribe(input: { subjectId: string; orderId: string; plan: Plan; validForMs: number; page: Page }) {
+    if (!subscriptions) throw new Error('Subscriptions disabled');
+    const { account, salesEnabled } = subscriptions;
+    for (let i = 0; i < MAX_ATTEMPTS; i++) {
+      const subscriber = await storage.get('subscriber', input.subjectId);
+      const decision = openSubscription({ ...input, subscriber, app, policy, nowMs: now(), account, salesEnabled });
+      if (!decision) return null;
+      const scan = startScan(account, now());
+      if (!(await storage.get('scan', scan.id))) decision.writes.push(scan);
+      if (await storage.commit(decision.writes)) return openPage(decision, { ...input.page, saveCard: true });
+      if (await storage.get('checkout', decision.checkout.id)) return null;
+    }
+    throw new Error(`Could not subscribe ${input.subjectId}`);
+  }
+
+  async function stop(subjectId: string, cancel?: { sequence: number; by: 'user' | 'admin'; reason: string }) {
+    if (!subscriptions) throw new Error('Subscriptions disabled');
+    for (let i = 0; i < MAX_ATTEMPTS; i++) {
+      const subscriber = await storage.get('subscriber', subjectId);
+      const change = cancel
+        ? subscriber && requestCancel(subscriber, cancel.sequence, cancel.by, cancel.reason, now(), subscriptions.policy)
+        : requestErasure({ subjectId, app, account: subscriptions.account, subscriber, nowMs: now() }, subscriptions.policy);
+      if (!change) return false;
+      if (await storage.commit(change.writes)) return true;
+    }
+    throw new Error(`Could not stop subscriptions for ${subjectId}`);
+  }
+
+  return {
+    startCheckout,
+    settle,
+    settleReference,
+    cancel,
+    runDue,
+    resolveHold,
+    subscribe,
+    requestCancel: (subjectId: string, sequence: number, by: 'user' | 'admin', reason: string) => stop(subjectId, { sequence, by, reason }),
+    requestErasure: (subjectId: string) => stop(subjectId),
+  };
 }
