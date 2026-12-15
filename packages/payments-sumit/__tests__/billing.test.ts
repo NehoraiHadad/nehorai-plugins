@@ -26,6 +26,7 @@ import {
   livePaidPaymentsList,
   livePaymentsGet,
   livePaymentsList,
+  liveRecurringEmpty,
 } from './fixtures/sumit-live.js';
 
 /** A fetch that answers each call with the next body, recording the requests' text. */
@@ -235,6 +236,12 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
     const row = { ...liveBillingApproval, AuthNumber: null, DocumentID: 5 };
     const res = await recorder(envelope(listData([row])), envelope({ Payment: liveBillingApproval })).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
     expect(res.ok && checkoutOutcome(res.value, AMOUNT).status).toBe('unknown');
+  });
+
+  it('a customer with no standing order, found by our own reference, proves the order absent (recorded)', async () => {
+    const r = recorder(liveRecurringEmpty);
+    expect(await r.client.findRecurringByReference('sc:sub-1', { externalIdentifier: 'probe-user-1797283200614' })).toMatchObject({ ok: true, value: { status: 'proven_absent' } });
+    expect(JSON.parse(r.sent[0]!.body).Customer).toEqual({ ExternalIdentifier: 'probe-user-1797283200614', SearchMode: 2 });
   });
 
   it('the page left unpaid until it expired shows no payment at all', async () => {

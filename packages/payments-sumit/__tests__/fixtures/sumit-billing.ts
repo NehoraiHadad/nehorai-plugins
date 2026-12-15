@@ -27,7 +27,7 @@ export function validPagePayment(changes: Payment = {}): Payment {
   return pagePayment({ ...structuredClone(liveBillingApproval), ExternalIdentifier: REFERENCE, ID: 2756990001, DocumentID: 2756990002, ...changes });
 }
 
-/** A valid payment billed by a standing order: no reference. */
+/** SYNTHETIC: a valid payment billed by a standing order, with no reference. None is recorded yet. */
 export function standingOrderPayment(changes: Payment = {}): Payment {
   return validPagePayment({ ID: 2756990101, ExternalIdentifier: null, RecurringCustomerItemIDs: [2756990102], ...changes });
 }
@@ -41,7 +41,7 @@ export const listedForm = (p: unknown): unknown => {
 
 export const listData = (payments: unknown[], hasNextPage = false) => ({ Payments: payments, HasNextPage: hasNextPage });
 
-/** A recurring/charge answer that created one standing order and charged nothing today (a later Date_Start). */
+/** SYNTHETIC (recurring/charge is not recorded yet): an answer that created one standing order and charged nothing today (a later Date_Start). */
 export const laterStartData = (itemId = 2756991001) => ({
   Payment: null,
   DocumentID: null,
@@ -53,7 +53,7 @@ export const laterStartData = (itemId = 2756991001) => ({
 /** Now, as SUMIT writes a payment date: a charge made by the call under test is dated around it. */
 const now = () => new Date().toISOString();
 
-/** A recurring/charge answer that charged today, on the pinned method. */
+/** SYNTHETIC (recurring/charge is not recorded yet): an answer that charged today, on the pinned method. */
 export const todayData = (itemId = 2756991001, payment: Payment = {}) => ({
   Payment: validPagePayment({ ID: 2756991002, Date: now(), PaymentMethod: structuredClone(liveBillingDecline.PaymentMethod), ExternalIdentifier: null, RecurringCustomerItemIDs: [itemId], DocumentID: 2756991003, ...payment }),
   DocumentID: 2756991003,
@@ -62,7 +62,7 @@ export const todayData = (itemId = 2756991001, payment: Payment = {}) => ({
   RecurringCustomerItemIDs: [itemId],
 });
 
-/** A recurring/charge answer whose charge today was cleanly declined. */
+/** SYNTHETIC (recurring/charge is not recorded yet): an answer whose charge today was cleanly declined. */
 export const declinedTodayData = () => ({
   Payment: pagePayment({ ID: 2756991004, Date: now(), ExternalIdentifier: null }),
   DocumentID: null,
@@ -71,6 +71,7 @@ export const declinedTodayData = () => ({
   RecurringCustomerItemIDs: [],
 });
 
+/** SYNTHETIC: only an empty recurring/listforcustomer is recorded (liveRecurringEmpty). */
 export const recurringItem = (id: number, description: string | null, status = 0) => ({
   ID: id,
   Item: { ID: 5, Name: 'Monthly plan', Description: null, Price: 1, Currency: 0, Properties: { x: 1 } },

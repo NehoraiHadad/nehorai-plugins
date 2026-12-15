@@ -50,7 +50,8 @@ Rules for the run:
       `OG-PaymentID`, `OG-CustomerID`, `OG-ExternalIdentifier`, `OG-PaymentType` and
       `OG-DocumentNumber` (`liveBillingApproval`, `liveCheckoutReturn`).
 - [x] `payments/list` leaves out the `AuthNumber` (null) and `DocumentID` (0) of an approved
-      payment that `payments/get` states (2026-12-15, two minutes after the payment;
+      payment that `payments/get` states (2026-12-15, 2 and 13 minutes after the payment, so not a
+      lag of minutes; the adapter is right either way;
       `livePaidPaymentsList`). 0.10.0 judged the row alone, so it never reached `paid`.
 - [ ] Does `payments/list` also leave out `RecurringCustomerItemIDs` of a standing-order payment?
       If so, that payment reads as one that may be ours, and keeps every checkout in its window
@@ -59,16 +60,18 @@ Rules for the run:
       an `AuthNumber`, in `payments/get` (2026-12-15). The adapter grants only on that form.
 - [x] The `Date` of a payment carries its offset (`+02:00`, Israel), to the second; the approved one
       is 2 seconds before its return reached us (2026-12-15).
-- [ ] Does the page stay payable after a successful payment? (If so, a second valid payment on
-      one reference is `paid_more_than_once`, which the app holds for a refund.)
+- [x] The page closes after a successful payment: opened again 13 minutes later, with days left to
+      its expiry, it shows "הדף לא פעיל" (2026-12-15). Two submissions at the same moment, from two
+      tabs, are not tested; two valid payments on one reference are `paid_more_than_once`.
 - [ ] Which test cards the test terminal approves: entries 2 (Mastercard ****0772, code 004),
       7 (Visa ****1341, invalid on the page), 8 (Visa ****4982, code 003), 5 (****9154, hung)
       and 11 (****8378, hung, entered with an expired date) of SUMIT's published list all
       failed (2026-12-14). A payment on ****9154 was approved on 2026-12-15. SUMIT documents no
       approving card.
 - [ ] Is there a length limit on `RedirectURL` or `ExternalIdentifier`? (None is documented.)
-- [ ] Does `payments/list` filter `Date_From`/`Date_To` on `Payment.Date`? The adapter takes a row
-      dated outside the window as a listing that contradicts the query (incomplete).
+- [x] `payments/list` filters `Date_From`/`Date_To` on `Payment.Date` as instants: the payment dated
+      08:56:59+02:00 is listed for 06:50-07:00Z, and not for 06:00-06:30Z or 08:50-09:00Z
+      (2026-12-15). A row dated outside the window makes the listing incomplete.
 - [ ] Does the return carry anything that proves it came from SUMIT (a signature)? Today it is
       a hint only: nothing is granted from it, only from a judged read.
 
@@ -84,6 +87,9 @@ Assumed today: `beginCheckout` moves no money and is safe to repeat (`idempotenc
       nothing charged today (`Payment` null, no document), and is exactly one id in
       `RecurringCustomerItemIDs`? (Today that is the only `ok` with a later start.) Harness:
       `subscribe <customerId> <paymentMethodId>`.
+- [x] A new card replaces the active one: after the approval on ****9154, `getforcustomer` shows it
+      alone, with `InactivePaymentMethods` null; the declined ****4982, active the day before, is
+      not shown at all (2026-12-15).
 - [ ] It charges the pinned method, not the customer's active one, and still does after a later
       declined attempt makes another card the active one.
 - [ ] Without `Date_Start` (charged today): a valid payment of the amount on the pinned method,
@@ -92,6 +98,8 @@ Assumed today: `beginCheckout` moves no money and is safe to repeat (`idempotenc
       item created? (Today only an explicit `[]` with no document is `rejected`.)
 - [ ] `recurring/cancel` answers with empty `Data`, and the item is listed as canceled with
       `IncludeInactive: true`. Harness: `cancel <customerId> <recurringItemId>`.
+- [x] `recurring/listforcustomer` and `paymentmethods/getforcustomer` find the customer by our own
+      `ExternalIdentifier` with `SearchMode` 2, as by ID (2026-12-15; `liveRecurringEmpty`).
 - [ ] `recurring/listforcustomer` returns our reference (`Description`) unchanged, for every
       item. (Today another item's description never rules it out: `found` needs our item alone.)
 
@@ -118,8 +126,7 @@ reading the response, for example with a proxy), then reconcile.
 
 - [ ] `recurring/charge` lost: does `findRecurringByReference` find the item by `Description`,
       and how long after the call does it appear? (No bound is documented, rule N2.)
-- [ ] `payments/list` window: which time zone do `Date_From` / `Date_To` use? (Today the window is
-      sent as UTC ISO text.)
+- [x] `payments/list` window: UTC ISO text is read as the instant it names (2026-12-15, section 1).
 - [ ] `payments/list` paging: is a page always 1000 rows, and can a page be short before the
       last? (Swagger: "Add 1000 to StartIndex". Today a short page that promises more makes the
       listing incomplete.)

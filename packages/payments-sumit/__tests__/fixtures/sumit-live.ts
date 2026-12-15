@@ -94,7 +94,10 @@ export const liveBillingApproval = {
   DocumentID: 2757603222,
 };
 
-/** The same payment as /billing/payments/list/ shows it: no authorization number, no document. */
+/**
+ * The same payment as /billing/payments/list/ shows it: no authorization number, no document. The
+ * same at 2 and at 13 minutes after the payment.
+ */
 export const liveBillingApprovalListed = { ...liveBillingApproval, AuthNumber: null, DocumentID: 0 };
 
 /** /billing/payments/list/ for that page after the approval (2026-12-15, 06:58:48Z). */
@@ -104,6 +107,9 @@ export const livePaidPaymentsList = {
   UserErrorMessage: null,
   TechnicalErrorDetails: null,
 };
+
+/** /billing/recurring/listforcustomer/ for that customer, by ID and by our ExternalIdentifier alike (2026-12-15). */
+export const liveRecurringEmpty = { Data: { RecurringItems: [] }, Status: 0, UserErrorMessage: null, TechnicalErrorDetails: null };
 
 /** The query SUMIT returned the payer with, on RedirectURL. */
 export const liveCheckoutReturn =

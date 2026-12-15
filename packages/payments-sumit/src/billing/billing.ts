@@ -10,7 +10,7 @@
  *
  * UNVERIFIED until the SUMIT test organization shows it (docs/sandbox-checklist.md): what
  * `recurring/charge` answers for a later `Date_Start`; that a pinned `PaymentMethod.ID` is the
- * card charged; the paging and time zone of `/billing/payments/list/`.
+ * card charged; the paging of `/billing/payments/list/`.
  */
 import { providerError, providerOk, type Lookup, type MutationResult, type ReadResult } from '@nehorai/payments';
 import { SUMIT_API_BASE } from '../sumit-types.js';
