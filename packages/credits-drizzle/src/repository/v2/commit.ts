@@ -1,9 +1,16 @@
+import { draws } from '../lot-storage.js'
+import { withLots } from '../lots.js'
 import { remainingBacking } from '../backing.js'
 import { and, eq, sql } from 'drizzle-orm'
 import {
+  type LotLedgerOptions,
   CreditError,
   CreditErrorCode,
   getOperationLabel,
+  heldExpiredBacking,
+  lotTotalsOf,
+  planLotDraws,
+  sumAmounts,
   holdExpiredBacking,
   planHoldCommit,
   reservationJournalKey,
@@ -11,7 +18,7 @@ import {
   type ReservationTransitionOptions,
 } from '@nehorai/credits'
 import { creditBalances, creditReservations } from '../../schema/index.js'
-import { withTx, type DrizzleLikeDB } from '../db.js'
+import type { DrizzleLikeDB } from '../db.js'
 import {
   assertTrustworthyReservation,
   balanceAfter,
@@ -38,6 +45,7 @@ import {
  */
 export async function commitReservationV2(
   db: DrizzleLikeDB,
+  ledger: LotLedgerOptions,
   userId: string,
   reservationId: string,
   options?: ReservationTransitionOptions
@@ -48,19 +56,20 @@ export async function commitReservationV2(
   // arrives as SQLSTATE 22003, while the in-memory adapter refuses the identical
   // commit with INVALID_AMOUNT — this makes the two agree, field included.
   return rejectOverflowAsAmountError(userId, 'commitReservation', ['monthlyUsed'], () =>
-    commitInTransaction(db, userId, reservationId, options)
+    commitInTransaction(db, ledger, userId, reservationId, options)
   )
 }
 
 /** The transaction itself; see {@link commitReservationV2} for the boundary. */
 async function commitInTransaction(
   db: DrizzleLikeDB,
+  ledger: LotLedgerOptions,
   userId: string,
   reservationId: string,
   options?: ReservationTransitionOptions
 ): Promise<CommitOutcome> {
-  return withTx(db, async (tx) => {
-    const { current, locked } = await lockTransition(tx, userId, reservationId)
+  return withLots(db, ledger, async (tx, lots) => {
+    const { current, locked } = await lockTransition(tx, userId, reservationId, !!lots)
     if (!locked) return { outcome: 'not_found', reservationId }
 
     // Before the CAS, before any balance write, and before the terminal-status
@@ -153,6 +162,15 @@ async function commitInTransaction(
     }
 
     const after = balanceAfter(moved[0])
+    const result = await lots?.change(current, 'commitReservation', (start, end) => {
+      const backing = sumAmounts(heldExpiredBacking(current.balance, current.expiredHoldBacking), -end.backing)
+      return planLotDraws(start, {
+        backing, spendable: sumAmounts(current.balance, -after.balance, -backing),
+        bonus: sumAmounts(current.bonusCredits, -after.bonusCredits),
+      })
+    })
+    const details = result && { lotDraws: result.draws, lotTotals: lotTotalsOf(result.draws) }
+    if (details) await tx.insert(draws).values({ reservationId, details })
     const journalEntryId = await writeTransitionJournal(tx, {
       userId,
       operation: 'commitReservation',
@@ -169,11 +187,11 @@ async function commitInTransaction(
       // Caller metadata first: the deterministic fields are what the journal
       // collision check compares on, so they must not be overwritable by a
       // caller who happens to send an `operationType` of their own.
-      metadata: { ...options?.metadata, operationType: locked.operationType, amount },
+      metadata: { ...options?.metadata, operationType: locked.operationType, amount, ...details },
       idempotencyKey: reservationJournalKey(reservationId, 'commit'),
     })
 
-    return { outcome: 'committed', reservation, amount, balanceAfter: after.total, journalEntryId }
+    return { outcome: 'committed', reservation: { ...reservation, ...details }, amount, balanceAfter: after.total, journalEntryId }
   })
 }
 

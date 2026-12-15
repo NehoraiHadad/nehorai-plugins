@@ -5,6 +5,8 @@
  * The Firestore adapter runs the same scenarios against the emulator
  * (`credits-firestore/__tests__/lots.emulator.test.ts`).
  */
+import { checkLotValue } from "../helpers/lot-value.js";
+import { lotContract } from "../helpers/lot-contract.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   CreditError,
@@ -79,30 +81,20 @@ async function expectLotsMatch(repo: InMemoryCreditRepository, userId = USER) {
 function expectValueConserved(repo: InMemoryCreditRepository, userId = USER) {
   const store = storeOf(repo);
   const headers = [...(store.lotHeaders.get(userId)?.values() ?? [])];
-  const left = new Map<string, number>();
-  for (const draw of [...(store.reservations.get(userId)?.values() ?? [])].flatMap(
-    (reservation) => reservation.lotDraws ?? []
-  )) {
-    left.set(draw.lotId, (left.get(draw.lotId) ?? 0) + (draw.valueMicros ?? 0));
-  }
-  for (const event of store.lotEvents.get(userId)?.values() ?? []) {
-    if (event.kind === "reconcile" && event.reason === "unknown_lot") continue;
-    left.set(event.lotId, (left.get(event.lotId) ?? 0) + (event.valueMicros ?? 0));
-  }
-  const open = new Map(store.lotStates.get(userId)?.open.map((lot) => [lot.id, lot]) ?? []);
-  for (const header of headers) {
-    if (header.valueMicros === null) continue;
-    const lot = open.get(header.id);
-    const drawn = left.get(header.id) ?? 0;
-    if (lot) {
-      expect(drawn).toBe(lot.drawnValueMicros);
-    } else {
-      expect(header.closedAt).toBeDefined();
-      expect(drawn).toBe(header.valueMicros);
-      expect(header.drawnValueMicros).toBe(header.valueMicros);
-    }
-  }
+  checkLotValue(
+    store.lotStates.get(userId)!,
+    headers,
+    [...(store.reservations.get(userId)?.values() ?? [])].flatMap((hold) => hold.lotDraws ?? []),
+    [...(store.lotEvents.get(userId)?.values() ?? [])]
+  );
 }
+
+lotContract({
+  create: lotRepo,
+  purchase: (repo, input) => repo.addCreditsV2(input),
+  events: (repo, userId) => [...storeOf(repo).lotEvents.get(userId)!.values()],
+  checkValue: expectValueConserved,
+});
 
 describe("lotLedger off (the default)", () => {
   it("records nothing and refuses reversals", async () => {
@@ -136,180 +128,6 @@ describe("lotLedger on", () => {
     const repo = lotRepo();
     expect(repo.lotLedger).toBe("on");
     expect(supportsLots(repo)).toBe(true);
-  });
-
-  it("opens free lots for the signup allotment and the signup gift", async () => {
-    const repo = lotRepo();
-    await repo.initializeUserCredits(USER, "free", 25, { signupBonus: 10 });
-
-    const { state } = (await repo.getLotLedger(USER))!;
-    expect(state!.open.map((lot) => [lot.bucket, lot.funding, lot.spendable])).toEqual(
-      expect.arrayContaining([
-        ["balance", "free", 25],
-        ["bonus", "free", 10],
-      ])
-    );
-    for (const lot of state!.open) {
-      expect(await repo.getLotHeader(USER, lot.id)).toMatchObject({
-        sourceType: "signup",
-        valuationBasis: "free",
-        valueMicros: 0,
-      });
-    }
-    await expectLotsMatch(repo);
-  });
-
-  it("a purchase opens a paid bonus lot carrying its payment reference", async () => {
-    const repo = lotRepo();
-    await repo.initializeUserCredits(USER, "free", 0);
-    await repo.addCreditsV2({
-      userId: USER,
-      amount: 50,
-      description: "pack",
-      paymentRef: "pay-1",
-      options: { lot: PAID(9_990_000, 400_000) },
-    });
-    await repo.addCreditsV2({ userId: USER, amount: 5, description: "gift" });
-
-    const { state } = (await repo.getLotLedger(USER))!;
-    const headers = await Promise.all(state!.open.map((lot) => repo.getLotHeader(USER, lot.id)));
-    expect(headers).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ funding: "paid", sourceType: "purchase", sourceRef: "pay-1", valueMicros: 9_990_000 }),
-        expect.objectContaining({ funding: "unknown", sourceType: "admin", sourceRef: null, valueMicros: null }),
-      ])
-    );
-    await expectLotsMatch(repo);
-  });
-
-  it("a replayed purchase opens no second lot", async () => {
-    const repo = lotRepo();
-    await repo.initializeUserCredits(USER, "free", 0);
-    const input = {
-      userId: USER,
-      amount: 50,
-      description: "pack",
-      paymentRef: "pay-1",
-      options: { lot: PAID(9_990_000) },
-    };
-    await repo.addCreditsV2(input);
-    expect((await repo.addCreditsV2(input)).outcome).toBe("replayed");
-    expect((await repo.getLotLedger(USER))!.state!.open.filter((lot) => lot.funding === "paid"))
-      .toHaveLength(1);
-  });
-
-  it("a commit spanning lots records each draw, paid first within a bucket", async () => {
-    const repo = lotRepo();
-    await repo.initializeUserCredits(USER, "free", 5, { signupBonus: 2 });
-    await repo.addCreditsV2({
-      userId: USER,
-      amount: 10,
-      description: "pack",
-      paymentRef: "pay-1",
-      options: { lot: PAID(10_000_000, 500_000) },
-    });
-
-    const reservation = await commit(repo, await hold(repo, 8));
-
-    // Balance before bonus; within the bonus, paid before the free signup gift.
-    expect(reservation.lotDraws!.map((draw) => [draw.bucket, draw.funding, draw.credits]))
-      .toEqual([
-        ["balance", "free", 5],
-        ["bonus", "paid", 3],
-      ]);
-    expect(reservation.lotTotals).toEqual({
-      revenueMicros: 3_000_000,
-      feeMicros: 150_000,
-      paidCredits: 3,
-      freeCredits: 5,
-      unknownCredits: 0,
-      unknownFeeCredits: 0,
-    });
-    const [line] = await repo.getJournalEntries({ userId: USER, source: "operation_commit" });
-    expect(line?.metadata).toMatchObject({ lotTotals: reservation.lotTotals });
-    await expectLotsMatch(repo);
-    expectValueConserved(repo);
-  });
-
-  it("a hold kept across a balance replacement is paid from the credits that backed it", async () => {
-    const repo = lotRepo();
-    await repo.initializeUserCredits(USER, "premium", 10);
-    const id = await hold(repo, 8);
-
-    // Only the new plan's credits: the old allotment expires except what backs the open
-    // hold. The floor keeps 8 (the hold) and the target is 2, so 6 old credits are marked
-    // as backing and the other 4 expire.
-    await repo.updateUserTier(USER, { tier: "pro", monthlyLimit: 500, balance: 2 });
-    await expectLotsMatch(repo);
-    const expired = [...storeOf(repo).lotEvents.get(USER)!.values()].filter(
-      (event) => event.kind === "expire"
-    );
-    expect(expired.map((event) => [event.reason, event.credits])).toEqual([["tier_balance", 4]]);
-
-    const reservation = await commit(repo, id);
-    expect(reservation.lotDraws!.map((draw) => [draw.portion, draw.credits])).toEqual([
-      ["backing", 6],
-      ["spendable", 2],
-    ]);
-    expect(new Set(reservation.lotDraws!.map((draw) => draw.lotId)).size).toBe(2);
-    await expectLotsMatch(repo);
-  });
-
-  it("a mixed hold across a replacement draws backing, then the new allotment", async () => {
-    const repo = lotRepo();
-    await repo.initializeUserCredits(USER, "premium", 6);
-    await repo.addCreditsV2({
-      userId: USER,
-      amount: 4,
-      description: "pack",
-      paymentRef: "pay-1",
-      options: { lot: PAID(4_000_000) },
-    });
-    const id = await hold(repo, 9);
-    // The hold needs 9 and the bonus covers 4, so 5 of the balance stay: 3 new and 2 old
-    // marked as backing. The other 4 old credits expire.
-    await repo.updateUserTier(USER, { tier: "pro", monthlyLimit: 500, balance: 3 });
-    await expectLotsMatch(repo);
-
-    const reservation = await commit(repo, id);
-    expect(reservation.lotDraws!.map((draw) => [draw.bucket, draw.portion, draw.funding, draw.credits]))
-      .toEqual([
-        ["balance", "backing", "free", 2],
-        ["balance", "spendable", "free", 3],
-        ["bonus", "spendable", "paid", 4],
-      ]);
-    expect(reservation.lotTotals).toMatchObject({ paidCredits: 4, freeCredits: 5, revenueMicros: 4_000_000 });
-    await expectLotsMatch(repo);
-    expectValueConserved(repo);
-  });
-
-  it("a release after a replacement expires the backing it no longer needs", async () => {
-    const repo = lotRepo();
-    await repo.initializeUserCredits(USER, "premium", 10);
-    const id = await hold(repo, 8);
-    await repo.updateUserTier(USER, { tier: "pro", monthlyLimit: 500, balance: 2 });
-
-    await repo.releaseReservationV2(USER, id);
-
-    const events = [...storeOf(repo).lotEvents.get(USER)!.values()];
-    expect(events.filter((event) => event.reason === "release").map((event) => event.credits))
-      .toEqual([6]);
-    expect((await repo.getUserCredits(USER))!.balance).toBe(2);
-    await expectLotsMatch(repo);
-  });
-
-  it("an expired hold's backing leaves as breakage", async () => {
-    const repo = lotRepo();
-    await repo.initializeUserCredits(USER, "premium", 10);
-    const id = await hold(repo, 8);
-    await repo.updateUserTier(USER, { tier: "pro", monthlyLimit: 500, balance: 2 });
-
-    await repo.expireReservationV2(USER, id, { asOf: new Date(Date.now() + 120_000) });
-
-    const events = [...storeOf(repo).lotEvents.get(USER)!.values()];
-    expect(events.filter((event) => event.reason === "expire").map((event) => event.kind))
-      .toEqual(["expire"]);
-    await expectLotsMatch(repo);
   });
 
   it("deduct records adjustments, not revenue", async () => {
@@ -437,144 +255,6 @@ describe("lotLedger on", () => {
     ).rejects.toMatchObject({ code: CreditErrorCode.LOT_LIMIT_EXCEEDED });
     expect(await repo.getUserCredits(USER)).toEqual(before);
     await expectLotsMatch(repo);
-  });
-});
-
-describe("reverseLot", () => {
-  async function purchased() {
-    const repo = lotRepo();
-    await repo.initializeUserCredits(USER, "free", 0);
-    await repo.addCreditsV2({
-      userId: USER,
-      amount: 10,
-      description: "pack",
-      paymentRef: "pay-1",
-      options: { lot: PAID(10_000_000, 500_000) },
-    });
-    await commit(repo, await hold(repo, 4));
-    const lot = (await repo.getLotLedger(USER))!.state!.open.find((open) => open.funding === "paid")!;
-    return { repo, lotId: lot.id };
-  }
-
-  it("a refund takes back what the lot holds and journals it", async () => {
-    const { repo, lotId } = await purchased();
-    const outcome = await repo.reverseLot({
-      userId: USER,
-      lotId,
-      kind: "refund",
-      reversalKey: "refund-1",
-      refundMicros: 10_000_000,
-    });
-    expect(outcome).toMatchObject({
-      outcome: "reversed",
-      creditsRemoved: 6,
-      event: {
-        kind: "refund",
-        credits: 6,
-        valueMicros: 6_000_000,
-        reversal: { contraRevenueMicros: 4_000_000, uncollectedCredits: 4 },
-      },
-    });
-    expect((await repo.getUserCredits(USER))!.bonusCredits).toBe(0);
-    const [line] = await repo.getJournalEntries({ userId: USER, source: "refund" });
-    expect(line).toMatchObject({ entryType: "debit", amount: 6, referenceId: "refund-1" });
-    expect(await repo.getLotHeader(USER, lotId)).toMatchObject({
-      drawnValueMicros: 10_000_000,
-      drawnFeeMicros: 500_000,
-    });
-    await expectLotsMatch(repo);
-    expectValueConserved(repo);
-  });
-
-  it("a repeat is replayed and a reused key is a conflict; neither writes", async () => {
-    const { repo, lotId } = await purchased();
-    const input = {
-      userId: USER,
-      lotId,
-      kind: "refund" as const,
-      reversalKey: "refund-1",
-      refundMicros: 1_000_000,
-      credits: 1,
-    };
-    await repo.reverseLot(input);
-    const before = await repo.getUserCredits(USER);
-
-    expect((await repo.reverseLot(input)).outcome).toBe("replayed");
-    expect(await repo.reverseLot({ ...input, kind: "chargeback" })).toMatchObject({
-      outcome: "conflict",
-      mismatch: "kind",
-    });
-    expect(await repo.reverseLot({ ...input, lotId: "other" })).toMatchObject({
-      outcome: "conflict",
-      mismatch: "lotId",
-    });
-    expect(await repo.getUserCredits(USER)).toEqual(before);
-  });
-
-  it("an unknown lot is not_found", async () => {
-    const { repo } = await purchased();
-    expect(
-      await repo.reverseLot({ userId: USER, lotId: "nope", kind: "refund", reversalKey: "k", refundMicros: 0 })
-    ).toEqual({ outcome: "not_found", lotId: "nope" });
-  });
-
-  it("a chargeback never uncovers an open hold", async () => {
-    const { repo, lotId } = await purchased();
-    await hold(repo, 5);
-    const outcome = await repo.reverseLot({
-      userId: USER,
-      lotId,
-      kind: "chargeback",
-      reversalKey: "cb-1",
-      refundMicros: 10_000_000,
-      chargebackFeeMicros: 15_000_000,
-    });
-    expect(outcome).toMatchObject({
-      outcome: "reversed",
-      creditsRemoved: 1,
-      event: { reversal: { keptCredits: 5, chargebackFeeMicros: 15_000_000 } },
-    });
-    const credits = (await repo.getUserCredits(USER))!;
-    expect(credits.bonusCredits).toBe(credits.reserved);
-    await expectLotsMatch(repo);
-  });
-
-  it("a closed lot reverses for 0 credits, still journaled", async () => {
-    const repo = lotRepo();
-    await repo.initializeUserCredits(USER, "free", 0);
-    await repo.addCreditsV2({
-      userId: USER,
-      amount: 2,
-      description: "pack",
-      paymentRef: "pay-1",
-      options: { lot: PAID(2_000_000) },
-    });
-    const lotId = (await repo.getLotLedger(USER))!.state!.open[0]!.id;
-    await commit(repo, await hold(repo, 2));
-    expect((await repo.getLotHeader(USER, lotId))!.closedAt).toBeDefined();
-
-    const outcome = await repo.reverseLot({
-      userId: USER,
-      lotId,
-      kind: "refund",
-      reversalKey: "late",
-      refundMicros: 2_000_000,
-    });
-    expect(outcome).toMatchObject({
-      outcome: "reversed",
-      creditsRemoved: 0,
-      event: { reversal: { contraRevenueMicros: 2_000_000, uncollectedCredits: 2 } },
-    });
-    expect(await repo.getJournalEntries({ userId: USER, source: "refund" })).toHaveLength(1);
-  });
-
-  it("refuses a malformed amount before writing", async () => {
-    const { repo, lotId } = await purchased();
-    const before = await repo.getUserCredits(USER);
-    await expect(
-      repo.reverseLot({ userId: USER, lotId, kind: "refund", reversalKey: "k", refundMicros: 0.5 })
-    ).rejects.toBeInstanceOf(CreditError);
-    expect(await repo.getUserCredits(USER)).toEqual(before);
   });
 });
 

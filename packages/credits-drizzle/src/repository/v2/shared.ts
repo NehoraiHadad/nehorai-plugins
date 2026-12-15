@@ -1,3 +1,4 @@
+import { reservationColumns } from '../lot-storage.js'
 import { lockUserCreditsIfPresent } from '../ensure-user.js'
 import { remainingBacking } from '../backing.js'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
@@ -109,11 +110,12 @@ export function assertLockedAmount(
 export async function lockTransition(
   tx: DrizzleLikeDB,
   userId: string,
-  reservationId: string
+  reservationId: string,
+  enabled: boolean
 ): Promise<{ current: PortableUserCredits | null; locked: LockedReservation | null }> {
   const current = await lockUserCreditsIfPresent(tx, userId)
   const rows = await tx
-    .select()
+    .select(reservationColumns(enabled))
     .from(creditReservations)
     .where(and(eq(creditReservations.userId, userId), eq(creditReservations.id, reservationId)))
     .limit(1)

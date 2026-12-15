@@ -1,5 +1,8 @@
+import { reservationColumns } from '../lot-storage.js'
+import { withLots } from '../lots.js'
 import { and, eq, sql } from 'drizzle-orm'
 import {
+  type LotLedgerOptions,
   CreditError,
   CreditErrorCode,
   type PortableReservation,
@@ -7,7 +10,7 @@ import {
   type ReserveOutcome,
 } from '@nehorai/credits'
 import { creditBalances, creditReservations } from '../../schema/index.js'
-import { withTx, type DrizzleLikeDB } from '../db.js'
+import type { DrizzleLikeDB } from '../db.js'
 import { lockUserCredits } from '../ensure-user.js'
 import { toReservation } from '../mappers.js'
 import { assertPositiveAmount, num, overflowAsAmountError } from './shared.js'
@@ -41,6 +44,7 @@ class ReserveAbort {
  */
 export async function reserveCreditsV2(
   db: DrizzleLikeDB,
+  ledger: LotLedgerOptions,
   input: ReserveCreditsV2Input
 ): Promise<ReserveOutcome> {
   assertPositiveAmount(input.amount, { userId: input.userId })
@@ -51,13 +55,13 @@ export async function reserveCreditsV2(
   assertValidIdempotencyKey(input.idempotencyKey, { userId: input.userId })
 
   try {
-    return await withTx(db, async (tx) => {
+    return await withLots(db, ledger, async (tx, lots) => {
       // Balance row first: `FOR UPDATE` cannot lock a row that does not exist,
       // and the guarded hold below needs something to lock.
-      const current = await lockUserCredits(tx, input.userId)
+      const current = await lockUserCredits(tx, input.userId, lots)
 
       const placedAt = holdPlacedAtAfter(new Date().toISOString(), current.expiredBackingFrontier)
-      const insertResult = await insertReservation(tx, input, new Date(placedAt))
+      const insertResult = await insertReservation(tx, input, new Date(placedAt), !!lots)
       if (insertResult.outcome) return insertResult.outcome
 
       const reservation = insertResult.reservation
@@ -79,6 +83,7 @@ export async function reserveCreditsV2(
         .returning()
 
       if (held[0]) {
+        await lots?.change(current, 'reserveCredits')
         return { outcome: 'created', reservation } as const
       }
 
@@ -114,7 +119,8 @@ export async function reserveCreditsV2(
 async function insertReservation(
   tx: DrizzleLikeDB,
   input: ReserveCreditsV2Input,
-  holdPlacedAt: Date
+  holdPlacedAt: Date,
+  enabled: boolean
 ): Promise<
   | { reservation: PortableReservation; outcome?: undefined }
   | { outcome: ReserveOutcome; reservation?: undefined }
@@ -153,7 +159,7 @@ async function insertReservation(
   }
 
   const existingRows = await tx
-    .select()
+    .select(reservationColumns(enabled))
     .from(creditReservations)
     .where(
       and(

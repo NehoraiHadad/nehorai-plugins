@@ -1,6 +1,10 @@
+import { withLots, type LotWriter } from '../lots.js'
 import { and, eq, lte } from 'drizzle-orm'
 import {
+  type LotLedgerOptions,
   getOperationLabel,
+  planLotRemoval,
+  sumAmounts,
   reservationJournalKey,
   type ExpireOutcome,
   type ExpireReservationV2Options,
@@ -10,7 +14,7 @@ import {
   type ReservationTransitionOptions,
 } from '@nehorai/credits'
 import { creditBalances, creditReservations } from '../../schema/index.js'
-import { withTx, type DrizzleLikeDB } from '../db.js'
+import type { DrizzleLikeDB } from '../db.js'
 import {
   assertTrustworthyReservation,
   balanceAfter,
@@ -32,12 +36,13 @@ import {
  */
 export async function releaseReservationV2(
   db: DrizzleLikeDB,
+  ledger: LotLedgerOptions,
   userId: string,
   reservationId: string,
   options?: ReservationTransitionOptions
 ): Promise<ReleaseOutcome> {
-  return withTx(db, async (tx) => {
-    const { current, locked } = await lockTransition(tx, userId, reservationId)
+  return withLots(db, ledger, async (tx, lots) => {
+    const { current, locked } = await lockTransition(tx, userId, reservationId, !!lots)
     if (!locked) return { outcome: 'not_found', reservationId }
 
     // A corrupt stored amount cannot be handed back any more safely than it can
@@ -71,6 +76,7 @@ export async function releaseReservationV2(
     if (!casRows[0]) return terminalFallback(tx, userId, reservationId)
 
     const journalEntryId = await finishUnspentTransition(tx, {
+      lots,
       userId,
       reservationId,
       amount: locked.amount,
@@ -105,13 +111,14 @@ export async function releaseReservationV2(
  */
 export async function expireReservationV2(
   db: DrizzleLikeDB,
+  ledger: LotLedgerOptions,
   userId: string,
   reservationId: string,
   options?: ExpireReservationV2Options
 ): Promise<ExpireOutcome> {
   const asOf = options?.asOf ?? new Date()
-  return withTx(db, async (tx) => {
-    const { current, locked } = await lockTransition(tx, userId, reservationId)
+  return withLots(db, ledger, async (tx, lots) => {
+    const { current, locked } = await lockTransition(tx, userId, reservationId, !!lots)
     if (!locked) return { outcome: 'not_found', reservationId }
 
     // Ahead of both early exits: `not_due` is also a success outcome, and a
@@ -155,6 +162,7 @@ export async function expireReservationV2(
     }
 
     const journalEntryId = await finishUnspentTransition(tx, {
+      lots,
       userId,
       reservationId,
       amount: locked.amount,
@@ -195,6 +203,7 @@ async function terminalFallback(
 }
 
 interface UnspentTransition {
+  lots?: LotWriter
   hold: PortableReservation
   current: PortableUserCredits | null
   userId: string
@@ -223,6 +232,13 @@ async function finishUnspentTransition(
     // handing this one back cannot manufacture availability other holds never
     // paid for. Distinguish that from a missing user before reporting.
     throw await explainFailedRelease(tx, input.userId, input.reservationId, input.amount)
+  }
+  if (input.current) {
+    const used = sumAmounts(input.current.balance, -after.balance)
+    await input.lots?.change(input.current, `${input.transition}Reservation`, plan => planLotRemoval(plan, {
+      bucket: 'balance', portion: 'backing', credits: used, kind: 'expire',
+      reason: input.transition, ref: input.reservationId,
+    }))
   }
   return writeTransitionJournal(tx, {
     userId: input.userId,

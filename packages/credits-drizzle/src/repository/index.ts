@@ -1,7 +1,15 @@
+import { requireLots, withLots } from './lots.js'
+import { header, ledger, reservationColumns } from './lot-storage.js'
+import { reverseLot } from './reverse-lot.js'
 import { backingForTarget } from './backing.js'
 import { and, count, desc, eq, gte, lte, lt, notInArray, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type {
+  DeductJournalInput,
+  ICreditRepositoryLots,
+  LotLedgerOptions,
+  LotSpec,
+  ReverseLotInput,
   AddCreditsAtomicOptions,
   AddCreditsOutcome,
   AddCreditsV2Input,
@@ -68,6 +76,10 @@ import {
   assertUnreferencedDirectTransaction,
   classifyDatabaseError,
   assertPublicJournalKey,
+  assertValidLotSpec,
+  planLotCap,
+  planLotReplace,
+  planLotRemoval,
   planBalanceTarget,
   planBalanceCap,
   spendableBalance,
@@ -81,10 +93,8 @@ import {
   creditReservations,
   creditUsageLogs,
 } from '../schema/index.js'
-import { withTx, type DrizzleLikeDB } from './db.js'
+import type { DrizzleLikeDB } from './db.js'
 import {
-  ensureUserCredits,
-  lockUserCredits,
   lockUserCreditsIfPresent,
 } from './ensure-user.js'
 import {
@@ -158,11 +168,48 @@ async function classified<T>(
   }
 }
 
-export class DrizzleCreditRepository implements ICreditRepository, ICreditRepositoryCreditsV2 {
+export class DrizzleCreditRepository implements ICreditRepository, ICreditRepositoryCreditsV2, ICreditRepositoryLots {
   constructor(
     private readonly db: DrizzleLikeDB,
-    private readonly options: CreditPolicyOptions = {}
+    private readonly options: CreditPolicyOptions & LotLedgerOptions = {}
   ) {}
+
+  get lotLedger() {
+    return this.options.lotLedger ?? 'off'
+  }
+
+  async getLotLedger(userId: string) {
+    if (this.lotLedger === 'off') return (await this.getUserCredits(userId)) ? { state: null } : null
+    return ledger(this.db, userId)
+  }
+
+  async getLotHeader(userId: string, lotId: string) {
+    return this.lotLedger === 'on' ? header(this.db, userId, lotId) : null
+  }
+
+  async getPurchaseLot(userId: string, paymentRef: string) {
+    const ref = normalizePaymentRef(paymentRef)
+    return this.lotLedger === 'on' && ref ? header(this.db, userId, ref, 'paymentRef') : null
+  }
+
+  async getSubscriptionLot(userId: string, grantKey: string) {
+    return this.lotLedger === 'on' ? header(this.db, userId, grantKey, 'grantKey') : null
+  }
+
+  async backfillLots(userId: string) {
+    requireLots(this.options)
+    return withLots(this.db, this.options, async (tx, lots) => {
+      const current = await lockUserCreditsIfPresent(tx, userId)
+      if (!current) return null
+      const plan = await lots!.start(current)
+      if (!plan.initialized && !plan.drift.length) return plan.state
+      return (await lots!.finish(userId, 'backfillLots', plan)).state
+    })
+  }
+
+  reverseLot(input: ReverseLotInput) {
+    return classified(() => reverseLot(this.db, this.options, input), { userId: input.userId, operation: 'reverseLot' })
+  }
 
   async getUserCredits(userId: string): Promise<PortableUserCredits | null> {
     const rows = await this.db.select().from(creditBalances).where(eq(creditBalances.userId, userId)).limit(1)
@@ -195,7 +242,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     // silently gave an unlimited tier a zero limit.
     const monthlyLimit = getConfigMonthlyLimit(tier)
     assertRepresentableTierAmount(monthlyLimit, 'monthlyLimit', { userId, tier })
-    const rows = await this.db
+    const insert = (db: DrizzleLikeDB) => db
       .insert(creditBalances)
       .values({
         userId,
@@ -205,6 +252,22 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
         monthlyLimit: String(storedMonthlyLimit(monthlyLimit)),
         monthlyResetAt: getNextMonthlyReset(),
       })
+
+    if (this.lotLedger === 'on') {
+      return withLots(this.db, this.options, async (tx, lots) => {
+        const [row] = await insert(tx).onConflictDoNothing().returning()
+        if (!row) {
+          const current = await lockUserCreditsIfPresent(tx, userId)
+          if (!current) throw createUserNotFoundError(userId)
+          await lots!.change(current, 'initializeUserCredits')
+          return current
+        }
+        const current = toUserCredits(row)
+        await lots!.seed(current, 'signup')
+        return current
+      })
+    }
+    const rows = await insert(this.db)
       .onConflictDoUpdate({
         target: creditBalances.userId,
         set: { updatedAt: new Date() },
@@ -270,23 +333,25 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
       .where(eq(creditBalances.userId, userId))
 
     await rejectOverflowAsAmountError(userId, 'updateUserCredits', incrementedColumns(updates), () => {
-      if (updates.balance === undefined && updates.balanceIncrement === undefined) return write(this.db)
-      if (!this.db.transaction || !this.db.execute) return write(this.db)
-      return withTx(this.db, async (tx) => {
+      if (this.lotLedger === 'off' && updates.balance === undefined && updates.balanceIncrement === undefined) return write(this.db)
+      if (this.lotLedger === 'off' && (!this.db.transaction || !this.db.execute)) return write(this.db)
+      return withLots(this.db, this.options, async (tx, lots) => {
         const current = await lockUserCreditsIfPresent(tx, userId)
+        if (!current && lots) return
         if (current?.expiredHoldBacking) {
           assertValidBalanceUpdate(current, updates)
           if (updates.balance !== undefined) set.expiredBacking = null
         }
         await write(tx)
+        if (current) await lots?.change(current, 'updateUserCredits')
       })
     })
   }
 
-  async grantSubscriptionCycle(input: OrderedSubscriptionGrant<GrantGuardRow>): Promise<GrantResult> {
+  async grantSubscriptionCycle(input: OrderedSubscriptionGrant<GrantGuardRow> & { lot?: LotSpec }): Promise<GrantResult> {
     const { userId, grantKey, tier, order, unlessExists } = input
     const idempotencyKey = subscriptionGrantKey(grantKey)
-    return withTx(this.db, async tx => {
+    return withLots(this.db, this.options, async (tx, lots) => {
       if (unlessExists) await lockGuard(tx, unlessExists)
       const current = await lockUserCreditsIfPresent(tx, userId)
       const [entry] = await tx.select({ id: creditJournalEntries.id })
@@ -300,6 +365,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
       if (!current) throw createUserNotFoundError(userId)
       const lastGrantOrder = nextGrantOrder(order, current.lastGrantOrder)
       if (!lastGrantOrder) return 'superseded'
+      if (input.lot !== undefined) assertValidLotSpec(input.lot)
 
       const { balance, expiredHoldBacking, monthlyLimit, journal } =
         planSubscriptionGrant(input, current.reserved, current.bonusCredits)
@@ -320,6 +386,11 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
         balanceAfter: String(journal.balanceAfter),
         idempotencyKey,
       })
+      await lots?.change(current, 'grantSubscriptionCycle', (plan, after) => planLotReplace(plan, {
+        spendable: after.spendable, backing: after.backing,
+        grant: { spec: input.lot ?? { funding: 'unknown' }, sourceType: 'subscription_cycle', sourceRef: grantKey },
+        reason: 'cycle_replaced', ref: grantKey,
+      }), { grantKey })
       return 'granted'
     })
   }
@@ -332,11 +403,11 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     assertValidTierBalanceInput(input, { userId, operation: 'updateUserTier' })
 
     const { balance, balanceCap } = input
-    if (balanceCap !== undefined || (balance !== undefined && this.db.transaction && this.db.execute)) {
+    if (this.lotLedger === 'on' || balanceCap !== undefined || (balance !== undefined && this.db.transaction && this.db.execute)) {
       // The cap depends on the tier in configuration, which SQL cannot read, so
       // the decision is made in code from a row locked against every balance
       // writer: a concurrent charge is either visible here or waits for this write.
-      await withTx(this.db, async (tx) => {
+      await withLots(this.db, this.options, async (tx, lots) => {
         const current = await lockUserCreditsIfPresent(tx, userId)
         if (!current) {
           if (balanceCap !== undefined) throw new Error(`User ${userId} not found`)
@@ -361,6 +432,13 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
             updatedAt: new Date(),
           })
           .where(eq(creditBalances.userId, userId))
+        await lots?.change(current, 'updateUserTier', (start, { spendable, backing }) => {
+          if (balance !== undefined) return planLotReplace(start, {
+            spendable, backing, grant: { spec: { funding: 'free' }, sourceType: 'admin_tier' },
+            reason: 'tier_balance', ref: input.tier,
+          })
+          return plan ? planLotCap(start, { spendable, backing, reason: 'tier_cap', ref: input.tier }) : start
+        })
       })
       return
     }
@@ -416,7 +494,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
 
   async getReservation(userId: string, reservationId: string): Promise<PortableReservation | null> {
     const rows = await this.db
-      .select()
+      .select(reservationColumns(this.lotLedger === 'on'))
       .from(creditReservations)
       .where(and(eq(creditReservations.userId, userId), eq(creditReservations.id, reservationId)))
       .limit(1)
@@ -464,7 +542,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
   // to tell a winner from a duplicate delivery.
 
   async reserveCreditsV2(input: ReserveCreditsV2Input): Promise<ReserveOutcome> {
-    return classified(() => reserveCreditsV2(this.db, input), {
+    return classified(() => reserveCreditsV2(this.db, this.options, input), {
       operation: 'reserveCreditsV2',
       userId: input.userId,
     })
@@ -475,7 +553,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     reservationId: string,
     options?: ReservationTransitionOptions
   ): Promise<CommitOutcome> {
-    return classified(() => commitReservationV2(this.db, userId, reservationId, options), {
+    return classified(() => commitReservationV2(this.db, this.options, userId, reservationId, options), {
       operation: 'commitReservationV2',
       userId,
       reservationId,
@@ -487,7 +565,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     reservationId: string,
     options?: ReservationTransitionOptions
   ): Promise<ReleaseOutcome> {
-    return classified(() => releaseReservationV2(this.db, userId, reservationId, options), {
+    return classified(() => releaseReservationV2(this.db, this.options, userId, reservationId, options), {
       operation: 'releaseReservationV2',
       userId,
       reservationId,
@@ -499,7 +577,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     reservationId: string,
     options?: ExpireReservationV2Options
   ): Promise<ExpireOutcome> {
-    return classified(() => expireReservationV2(this.db, userId, reservationId, options), {
+    return classified(() => expireReservationV2(this.db, this.options, userId, reservationId, options), {
       operation: 'expireReservationV2',
       userId,
       reservationId,
@@ -545,7 +623,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
    * The work lives in `add-credits.ts`; this is the interface surface.
    */
   async addCreditsV2(input: AddCreditsV2Input): Promise<AddCreditsOutcome> {
-    return addCreditsV2(this.db, input)
+    return addCreditsV2(this.db, this.options, input)
   }
 
   /**
@@ -573,7 +651,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     }
   }
 
-  async deductCreditsAtomic(userId: string, amount: number): Promise<{ previousBalance: number; newBalance: number }> {
+  async deductCreditsAtomic(userId: string, amount: number, journal?: DeductJournalInput): Promise<{ previousBalance: number; newBalance: number }> {
     // Validated here rather than only in the service, so a caller holding the
     // repository directly cannot push `Infinity` or a third decimal into the
     // `numeric(12, 2)` arithmetic below.
@@ -584,7 +662,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
       'deductCredits',
       ['balance', 'bonusCredits', 'previousBalance', 'newBalance'],
       () =>
-      withTx(this.db, async (tx) => {
+      withLots(this.db, this.options, async (tx, lots) => {
       // Locked read, then check, then literal write. This used to be a single
       // guarded UPDATE with the sufficiency predicate in the WHERE clause; the
       // derived totals it produced were computed by PostgreSQL, so an
@@ -631,6 +709,11 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
         })
         .where(eq(creditBalances.userId, userId))
 
+      await lots?.change(credits, 'deductCredits', plan => {
+        const common = { portion: 'spendable', kind: 'adjustment', reason: 'deduct', ref: journal?.referenceId ?? plan.ctx.opRef } as const
+        const base = planLotRemoval(plan, { ...common, bucket: 'balance', credits: balanceDeduction })
+        return planLotRemoval(base, { ...common, bucket: 'bonus', credits: sumAmounts(amount, -balanceDeduction) })
+      })
       return { previousBalance, newBalance }
       })
     )
@@ -808,7 +891,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     // FOR UPDATE, which serializes this against every balance writer — so
     // deriving the new balance in code from the locked row cannot race a
     // concurrent reserve or commit.
-    return await withTx(this.db, async (tx) => {
+    return await withLots(this.db, this.options, async (tx, lots) => {
       const current = await lockUserCreditsIfPresent(tx, userId)
       if (!current) throw new Error(`User ${userId} not found`)
       const tier = current.tier
@@ -886,6 +969,11 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
       }
       const credits = toUserCredits(rows[0])
 
+      const referenceId = `reset-${Date.now()}`
+      await lots?.change(current, 'atomicMonthlyReset', (plan, { spendable, backing }) => planLotCap(plan, {
+        spendable, backing, reason: 'monthly_reset', ref: referenceId,
+        topUp: { spec: { funding: 'free' }, sourceType: 'monthly_reset', ...(isFreeTier(tier) ? {} : { anomaly: 'paid_tier_reset' }) },
+      }))
       const change = sumAmounts(newBalance, -current.balance)
       if (change !== 0) {
         await tx.insert(creditJournalEntries).values({
@@ -894,7 +982,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
           amount: String(Math.abs(change)),
           balanceAfter: String(sumAmounts(credits.balance, credits.bonusCredits)),
           source: 'monthly_reset',
-          referenceId: `reset-${Date.now()}`,
+          referenceId,
           referenceType: 'reset',
           description: `Monthly credit reset for ${tier} tier.`,
           metadata: { tier, previousBalance: current.balance, newBalance: credits.balance },
@@ -915,7 +1003,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     // the lock, a renewal that committed first is visible here, one that
     // arrives later queues behind us, and a second worker re-reads the
     // already-downgraded row and returns without acting.
-    return await withTx(this.db, async (tx) => {
+    return await withLots(this.db, this.options, async (tx, lots) => {
       const credits = await lockUserCreditsIfPresent(tx, userId)
       if (!credits) throw new Error(`User ${userId} not found`)
 
@@ -969,6 +1057,10 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
         .returning()
       const updatedCredits = rows[0] ? toUserCredits(rows[0]) : credits
 
+      const referenceId = `downgrade-${Date.now()}`
+      await lots?.change(credits, 'checkAndHandleSubscriptionExpiry', (plan, { spendable, backing }) =>
+        planLotCap(plan, { spendable, backing, reason: 'subscription_downgrade', ref: referenceId })
+      )
       // The journal line commits with the downgrade or not at all. Written
       // separately by the service, a failure landed after the tier write had
       // committed — and no retry ever fired again, because the row was no
@@ -979,7 +1071,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
         amount: '0', // 0, however far the cap lowered the balance: the totals record the move
         balanceAfter: String(sumAmounts(updatedCredits.balance, updatedCredits.bonusCredits)),
         source: 'subscription_downgrade',
-        referenceId: `downgrade-${Date.now()}`,
+        referenceId,
         referenceType: 'subscription',
         description: `Subscription expired. Downgraded from ${credits.tier} to ${defaultTier} tier.`,
         metadata: {
@@ -1068,7 +1160,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
 
 export function createDrizzleCreditRepository(
   db: DrizzleLikeDB,
-  options?: CreditPolicyOptions
+  options?: CreditPolicyOptions & LotLedgerOptions
 ): DrizzleCreditRepository {
   return new DrizzleCreditRepository(db, options)
 }

@@ -106,11 +106,14 @@ describe.skipIf(!CAN_PACK)('the packed manifest', () => {
     expect(manifest.dependencies['drizzle-orm']).toBeUndefined()
   })
 
-  it('ships the built output and nothing else', () => {
-    const { entries } = packAndRead()
+  it('ships the built output and the lot migration', () => {
+    const { entries, manifest } = packAndRead()
+    const migration = './sql/0001_credit_lots.sql'
+    expect(manifest.exports[migration]).toBe(migration)
+    expect(entries).toContain('package/sql/0001_credit_lots.sql')
 
     const unexpected = entries.filter(
-      (entry) => !/^package\/(dist\/|package\.json$|README\.md$|LICENSE$|CHANGELOG)/.test(entry)
+      (entry) => !/^package\/(dist\/|sql\/0001_credit_lots\.sql$|package\.json$|README\.md$|LICENSE$|CHANGELOG)/.test(entry)
     )
     expect(unexpected, 'source or test files leaked into the tarball').toEqual([])
     // Every documented entry point resolves to a file that is actually in here.

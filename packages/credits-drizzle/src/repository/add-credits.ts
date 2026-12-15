@@ -1,5 +1,9 @@
+import { withLots } from './lots.js'
 import { eq, sql } from 'drizzle-orm'
 import {
+  type LotLedgerOptions,
+  assertValidLotSpec,
+  planLotGrant,
   CreditError,
   CreditErrorCode,
   assertRepresentableFields,
@@ -17,7 +21,7 @@ import {
   creditPluginTransactions,
   type CreditPluginTransactionRow,
 } from '../schema/index.js'
-import { withTx, type DrizzleLikeDB } from './db.js'
+import type { DrizzleLikeDB } from './db.js'
 import { lockUserCredits } from './ensure-user.js'
 import { toTransaction } from './mappers.js'
 import { rejectOverflowAsAmountError } from './v2/shared.js'
@@ -55,10 +59,12 @@ class PaymentAlreadyResolved extends Error {
 
 export async function addCreditsV2(
   db: DrizzleLikeDB,
+  ledger: LotLedgerOptions,
   input: AddCreditsV2Input
 ): Promise<AddCreditsOutcome> {
   const { userId, amount, description, options } = input
   assertValidCreditAmount(amount, { userId, operation: 'addCredits' })
+  if (options?.lot !== undefined) assertValidLotSpec(options.lot)
 
   // Empty and whitespace-only strings are not references. Normalised in one
   // place so this adapter and the in-memory one agree on which calls carry one:
@@ -79,14 +85,14 @@ export async function addCreditsV2(
     'addCredits',
     ['bonusCredits', 'previousBalance', 'newBalance'],
     () =>
-      withTx(db, async (tx) => {
+      withLots(db, ledger, async (tx, lots) => {
         // Locked, then derived, then validated, then written. The update used
         // to be an expression (`bonus_credits + amount`) evaluated by
         // PostgreSQL, which meant the only thing that could catch an unstorable
         // result was SQLSTATE 22003 - and 22003 does not say which expression
         // produced it, so a failure in the derived transaction total was
         // reported as a `bonusCredits` overflow.
-        const credits = await lockUserCredits(tx, userId)
+        const credits = await lockUserCredits(tx, userId, lots)
         const previousBalance = sumAmounts(credits.balance, credits.bonusCredits)
         const nextBonusCredits = sumAmounts(credits.bonusCredits, amount)
         const newBalance = sumAmounts(credits.balance, nextBonusCredits)
@@ -128,6 +134,10 @@ export async function addCreditsV2(
           .set({ bonusCredits: String(nextBonusCredits), updatedAt: new Date() })
           .where(eq(creditBalances.userId, userId))
 
+        await lots?.change(credits, 'addCredits', plan => planLotGrant(plan, {
+          bucket: 'bonus', credits: amount, spec: options?.lot ?? { funding: 'unknown' },
+          sourceType: paymentRef ? 'purchase' : 'admin', sourceRef: paymentRef ?? null,
+        }), paymentRef ? { paymentRef } : undefined)
         const journalMetadata = {
           ...(paymentRef ? { paymentRef } : {}),
           ...(options?.metadata ?? {}),

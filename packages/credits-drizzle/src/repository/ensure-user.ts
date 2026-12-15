@@ -1,3 +1,4 @@
+import type { LotWriter } from './lots.js'
 import { eq } from 'drizzle-orm'
 import {
   getConfigMonthlyLimit,
@@ -25,7 +26,8 @@ export async function ensureUserCredits(
   // configure a different default tier, and hard-coding here would auto-create
   // users onto a tier the in-memory adapter (and the downgrade path) never
   // uses.
-  tier: SubscriptionTier = getDefaultTier()
+  tier: SubscriptionTier = getDefaultTier(),
+  lots?: LotWriter
 ): Promise<PortableUserCredits> {
   const existing = await db
     .select()
@@ -51,7 +53,11 @@ export async function ensureUserCredits(
     .onConflictDoNothing()
     .returning()
 
-  if (inserted[0]) return toUserCredits(inserted[0])
+  if (inserted[0]) {
+    const current = toUserCredits(inserted[0])
+    await lots?.seed(current, 'seed')
+    return current
+  }
 
   const afterConflict = await db
     .select()
@@ -78,9 +84,10 @@ export async function ensureUserCredits(
  */
 export async function lockUserCredits(
   tx: DrizzleLikeDB,
-  userId: string
+  userId: string,
+  lots?: LotWriter
 ): Promise<PortableUserCredits> {
-  await ensureUserCredits(tx, userId)
+  await ensureUserCredits(tx, userId, undefined, lots)
   const credits = await lockUserCreditsIfPresent(tx, userId)
   if (!credits) throw new Error(`User credits not found for user ${userId}`)
   return credits
