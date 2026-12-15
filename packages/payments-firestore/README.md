@@ -35,6 +35,8 @@ One top-level collection per record type under `<collection>` (default `payments
 | `effect` | `<prefix>_effects` | `dueAtMs` (omitted when `null`) |
 | `subscriber` | `<prefix>_subscribers` | `provider`, `merchantAccount`, `customerIds` (derived from `subscriptions`, omitted when empty), `nextCheckAtMs` (omitted when `null`) |
 | `scan` | `<prefix>_scans` | _(none — point lookups only)_ |
+| `reversal` | `<prefix>_reversals` | `paymentKey`, `nextCheckAtMs` (omitted when `null`) |
+| `reversalClaim` | `<prefix>_reversal_claims` | none |
 | `pending` | `<prefix>_pending` | `nextCheckAtMs` (omitted when `null`) |
 
 Every document stores the full record as a JSON string in the `record` field (the sole source of truth, so nested arrays inside `order.details` round-trip intact) alongside only the top-level fields needed for queries.

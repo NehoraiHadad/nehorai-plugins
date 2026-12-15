@@ -9,11 +9,11 @@ import {
   type PaymentsRecord,
 } from '../src/core/index.js';
 import { providerOk, providerError } from '../src/types/provider-result.js';
-import { account, fixture, minute } from './runtime-fixture.js';
+import { accepted, account, fixture, minute, proof } from './runtime-fixture.js';
 import { now, feb, policy, input, item, row } from './subscriptions-fixture.js';
 import { DAY, HOUR } from '../src/core/periods.js';
 
-function setup() {
+function setup(recovery=true) {
   const f = fixture();
   const { clock, storage, payments, handlers } = f;
   clock.ms = now;
@@ -59,6 +59,7 @@ function setup() {
   const subscriptions = { policy, provider, account, salesEnabled: true };
   const runtime = createPayments({
     app: 'app',
+    ...(recovery ? {refunds: { async reversed() {} }} : {}),
     storage,
     handlers,
     now: () => clock.ms,
@@ -178,7 +179,7 @@ it('ends a held first checkout, refuses fulfilment and allows another purchase',
   expect(s.nextCheckAtMs).toBe(now + DAY);
   const hold = { paymentKey: 'sim:test:1', by: 'operator', note: 'verified' };
   expect(await f.runtime.resolveHold({ ...hold, action: 'fulfilled' })).toBe(false);
-  expect(await f.runtime.resolveHold({ ...hold, action: 'refunded' })).toBe(true);
+  expect(await f.runtime.refunds.recordExternalRefund(hold.paymentKey, proof(501))).toMatchObject({ok:true});
   expect(await f.runtime.subscribe({ ...input, orderId: 'second', page: {} })).toMatchObject({ status: 'redirect' });
 });
 it('closes an expired checkout and holds a later payment', async () => {
@@ -404,8 +405,9 @@ it('closes the refund obligation with its held renewal', async () => {
   f.rows.push(row());
   f.clock.ms = feb + HOUR;
   await f.sweep();
-  expect(await f.runtime.resolveHold({ paymentKey: 'sim:test:2', action: 'refunded', by: 'operator', note: 'returned' })).toBe(true);
-  expect((await f.subscriber()).owed[0].resolution?.note).toBe('returned');
+  const refund = accepted(await f.runtime.refunds.recordExternalRefund('sim:test:2', proof()));
+  expect(refund.state).toBe('proven');
+  expect((await f.subscriber()).owed[0].resolution?.note).toBe(refund.id);
 });
 
 it('grants on return, leaving order creation for the sweep', async () => {
@@ -464,8 +466,11 @@ it('retries operator decisions after a conflict', async () => {
   let attempts = 0;
   f.storage.commit = async (writes) => ++attempts % 2 === 0 && commit(writes);
   expect(await f.runtime.retryOrder('buyer', item.description + '#create1')).toBe(true);
-  expect(await f.runtime.resolveOwed('buyer', 'sim:test:1', 'refund', { by: 'admin', note: 'returned' })).toBe(true);
-  expect((await f.subscriber()).owed[0].resolution?.note).toBe('returned');
+  // @ts-expect-error Only proof may settle money owed.
+  expect(await f.runtime.resolveOwed('buyer', 'sim:test:1', 'refund', { by: 'admin', note: 'returned' })).toBe(false);
+  const refund = accepted(await f.runtime.refunds.recordExternalRefund('sim:test:1', proof()));
+  expect(refund.state).toBe('proven');
+  expect((await f.subscriber()).owed[0].resolution?.note).toBe(refund.id);
 });
 
 it('never replaces a disabled or expired first page during resume', async () => {
@@ -504,4 +509,45 @@ it('resumes daily checks when a sweep finds money after an unpaid checkout ended
   f.clock.ms += DAY;
   await f.sweep();
   expect((await f.subscriber()).nextCheckAtMs).toBe(f.clock.ms + DAY);
+});
+
+it('stops the latest period on a refund effective before expiry but recorded during grace', async () => {
+  const f = setup();
+  await f.start();
+  f.clock.ms = feb + HOUR;
+  const effectiveAtMs = feb - 1;
+  await f.runtime.refunds.recordExternalRefund('sim:test:1', { ...proof(), effectiveAtMs });
+  const sub = (await f.subscriber()).subscriptions[0];
+  expect(sub.stop?.atMs).toBe(f.clock.ms);
+  expect(sub.entitledUntilMs).toBe(effectiveAtMs);
+  await f.sweep();
+  expect(f.calls).toContain('cancel:r');
+});
+
+it('closes a blocked grant without a recovery handler', async () => {
+  const f = setup(false);
+  f.state.erased = true;
+  await f.start();
+  const r = accepted(await f.runtime.refunds.recordExternalRefund('sim:test:1', proof()));
+  expect(r.state).toBe('proven');
+  expect((await f.subscriber()).owed[0].resolution?.note).toBe(r.id);
+  expect(await f.storage.get('effect', 'reversed:' + r.id)).toBeNull();
+});
+
+it('keeps operator proof on a contradictory renewal through the next provider read', async () => {
+  const f = setup(false);
+  await f.start();
+  f.rows.push(row());
+  f.clock.ms = feb + HOUR;
+  const read = f.provider.getPayment;
+  f.provider.getPayment = async () => providerOk({ ...row(), shown: 'contradictory' });
+  await f.sweep();
+  const key = 'sim:test:2';
+  expect(await f.storage.get('payment', key)).toMatchObject({ succeeded: false });
+  expect(await f.runtime.refunds.recordExternalRefund(key, proof(501))).toEqual({ok:false,reason:'refused'});
+  expect(accepted(await f.runtime.refunds.recordExternalRefund(key, proof())).state).toBe('proven');
+  f.provider.getPayment = read;
+  f.clock.ms += DAY;
+  await f.sweep();
+  expect(await f.storage.get('payment', key)).toMatchObject({ refundedMinor: 500, disposition: { hold: { resolution: { action: 'refunded' } } } });
 });

@@ -21,6 +21,18 @@ type Pause = (name: string, writes?: PaymentsRecord[]) => Promise<void>;
 
 export class SubscriptionWorld extends Sumit {
   provider = this.sumit;
+  reversed: import('@nehorai/payments/core').RefundHandlers['reversed'] = async () => {};
+  async refund(id: number, amountMinor: number) {
+    return this.runtime().refunds.recordExternalRefund(key(id), {
+      by: 'operator',
+      amountMinor,
+      currency: 'ILS',
+      reference: 'return-' + id,
+      evidence: 'receipt-' + id,
+      effectiveAtMs: this.nowMs,
+    });
+  }
+  revoked = new Set<string>();
   grants: (Grant & { erased: boolean })[] = [];
   results = new Map<string, GrantResult>();
   quiet = new Set<string>();
@@ -43,6 +55,8 @@ export class SubscriptionWorld extends Sumit {
           const member = Reflect.get(target, name);
           if (typeof member !== 'function') return member;
           return async (...args: unknown[]) => {
+            if (name === 'commit') await pause?.('beforeCommit');
+            if (name === 'periodPaid') await pause?.('beforePeriodPaid');
             let value = await member.apply(target, args);
             if (name === 'dueEffects' && this.deferPeriod !== null)
               value = value.filter(
@@ -64,7 +78,7 @@ export class SubscriptionWorld extends Sumit {
         if (previous) return previous;
         const last = this.grants.at(-1);
         const older = last && (last.sequence > task.sequence || (last.sequence === task.sequence && last.period > task.period));
-        const result = this.tombstone ? 'blocked' : older && !this.unordered ? 'superseded' : 'granted';
+        const result = this.tombstone || this.revoked.has(task.paymentKey) ? 'blocked' : older && !this.unordered ? 'superseded' : 'granted';
         if (result === 'granted') this.grants.push({ ...task, erased: this.tombstone });
         this.results.set(task.key, result);
         return result;
@@ -109,6 +123,7 @@ export class SubscriptionWorld extends Sumit {
           this.alerts.set(a.key, a);
         },
       },
+      refunds: wrap({ reversed: this.reversed }),
       subscriptionHandlers: wrap(handlers),
     });
   }

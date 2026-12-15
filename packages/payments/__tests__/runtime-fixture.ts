@@ -5,6 +5,7 @@ import {
   type EffectHandlers,
   type Order,
   type ProviderPayment,
+  type RefundResult,
   type Shown,
 } from '../src/core/index.js';
 
@@ -20,6 +21,15 @@ export function listed(paymentId = '1', amountMinor = 500, shown: Shown = 'succe
     paymentId, amountMinor, currency: 'ILS', customerId: null, paymentMethodId: null, date: null, documentId: null,
   };
   return { payment, shown };
+}
+
+export function accepted(result: RefundResult) {
+  if (!result.ok) throw Error(result.reason);
+  return result.reversal;
+}
+
+export function proof(amountMinor = 500, reference = 'return-1') {
+  return { by:'operator',amountMinor,currency:'ILS',reference,evidence:'case-1',effectiveAtMs:123 };
 }
 
 export function fixture() {
@@ -49,7 +59,7 @@ export function fixture() {
     async alert({ reason }) { alerts.push(reason); },
     async close({ checkoutId }) { closed.push(checkoutId); },
   };
-  const runtime = createPayments({ app: 'app', storage, provider, handlers, now });
+  const runtime = createPayments({ refunds: { async reversed() {} }, app: 'app', storage, provider, handlers, now });
   const sweep = (limit = 10) => runtime.runDue({ deadlineMs: now() + minute, limit });
   return { storage, clock, provider, pages, observations, payments, handlers, grants, alerts, closed, runtime, sweep };
 }

@@ -7,6 +7,7 @@ import { createPostgresPaymentsStorage } from '../src/index.js';
 export const migrations = [
   readFileSync(new URL('../sql/0001_payments_core.sql', import.meta.url), 'utf8'),
   readFileSync(new URL('../sql/0002_payments_subscriptions.sql', import.meta.url), 'utf8'),
+  readFileSync(new URL('../sql/0003_payments_reversals.sql', import.meta.url), 'utf8'),
 ];
 
 const SETOF_FUNCTIONS = new Set([
@@ -15,6 +16,8 @@ const SETOF_FUNCTIONS = new Set([
   'payments_core_open_holds',
   'payments_core_due_subscribers',
   'payments_core_due_pending',
+  'payments_core_due_reversals',
+  'payments_core_reversals_for_payment',
   'payments_core_subscribers_by_customer',
 ]);
 

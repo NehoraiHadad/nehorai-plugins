@@ -1,3 +1,4 @@
+import type { Reversal } from './reversals.js';
 import type { Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordType } from './records.js';
 
 /**
@@ -11,6 +12,9 @@ import type { Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordTyp
  * An adapter is done when it passes the storage suite in @nehorai/payments-conformance.
  */
 export interface PaymentsStorage {
+  dueReversals(nowMs: number, limit: number): Promise<Reversal[]>;
+  reversalsForPayment(paymentKey: string): Promise<Reversal[]>;
+
   /**
    * Write every record or none. A record with version 1 must not exist yet; any other must be
    * stored with exactly `version - 1`. True when written. False when one is not as required, and

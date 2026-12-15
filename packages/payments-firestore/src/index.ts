@@ -13,6 +13,7 @@ import type {
   PaymentsRecord,
   PendingPayment,
   ProviderAccount,
+  Reversal,
   RecordOf,
   RecordType,
   Subscriber,
@@ -80,7 +81,8 @@ function toDocument(record: PaymentsRecord): Record<string, unknown> {
     ];
     if (customerIds.length > 0) doc.customerIds = customerIds;
     if (record.nextCheckAtMs !== null) doc.nextCheckAtMs = record.nextCheckAtMs;
-  } else if (record.type === 'pending') {
+  } else if (record.type === 'pending' || record.type === 'reversal') {
+    if (record.type === 'reversal') doc.paymentKey = record.paymentKey;
     if (record.nextCheckAtMs !== null) doc.nextCheckAtMs = record.nextCheckAtMs;
   }
   return doc;
@@ -109,6 +111,8 @@ export function createFirestorePaymentsStorage(
     effect: db.collection(`${prefix}_effects`),
     subscriber: db.collection(`${prefix}_subscribers`),
     scan: db.collection(`${prefix}_scans`),
+    reversal: db.collection(`${prefix}_reversals`),
+    reversalClaim: db.collection(`${prefix}_reversal_claims`),
     pending: db.collection(`${prefix}_pending`),
   };
 
@@ -231,6 +235,19 @@ export function createFirestorePaymentsStorage(
         .limit(limit)
         .get();
       return snap.docs.map((doc) => fromSnapshot<Subscriber>(doc));
+    },
+
+    async dueReversals(nowMs, limit) {
+      checkTime(nowMs);
+      if (!checkLimit(limit)) return [];
+      const snap = await collections.reversal.where('nextCheckAtMs', '<=', nowMs)
+        .orderBy('nextCheckAtMs').orderBy(FieldPath.documentId()).limit(limit).get();
+      return snap.docs.map((doc) => fromSnapshot<Reversal>(doc));
+    },
+
+    async reversalsForPayment(paymentKey) {
+      const snap = await collections.reversal.where('paymentKey', '==', paymentKey).get();
+      return snap.docs.map((doc) => fromSnapshot<Reversal>(doc));
     },
 
     async duePending(nowMs: number, limit: number): Promise<PendingPayment[]> {

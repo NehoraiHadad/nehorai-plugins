@@ -1,3 +1,4 @@
+import { normalizePayment, fullyReversed } from './reversals.js';
 import { cancelCheckout, openCheckout, type OpenCheckoutInput } from './checkout.js';
 import { alertEffect, newEffect } from './effects.js';
 import { DAY, HOUR, instant, periodEnd, scheduleFor } from './periods.js';
@@ -38,7 +39,8 @@ export function owe(s: Subscriber, paymentKey: string, kind: Owed['kind'], reaso
   due(s, openedAtMs + DAY);
 }
 
-export function resolveOwed(before: Subscriber, paymentKey: string, kind: Owed['kind'], resolution: NonNullable<Owed['resolution']>) {
+export function resolveOwed(before: Subscriber, paymentKey: string, kind: Exclude<Owed['kind'], 'refund'>, resolution: NonNullable<Owed['resolution']>) {
+  if (kind !== 'late_grant' && kind !== 'superseded') return null;
   const change = edit(before);
   const entry = change.subscriber.owed.find((o) => o.paymentKey === paymentKey && o.kind === kind && !o.resolution);
   if (!entry) return null;
@@ -95,7 +97,8 @@ export function publish(change: Change, sub: Subscription, now: number, policy: 
   const order = sub.order;
   if (!order || sub.status !== 'live') return;
   const expected = order.state === 'exists' && !order.termsMismatch && !sub.stop;
-  const until = sub.paidEndMs! + (expected ? policy.graceDays * DAY : 0);
+  const reversed = sub.periods.at(-1)?.reversedAtMs;
+  const until = reversed !== undefined && reversed < sub.paidEndMs! ? reversed : sub.paidEndMs! + (expected ? policy.graceDays * DAY : 0);
   if (sub.entitledUntilMs !== until) {
     sub.entitledUntilMs = until;
     writes.push(
@@ -200,7 +203,12 @@ export function firstPayment(change: Change, sub: Subscription, checkout: Checko
   }
   const key = paymentKey(s.account, checkout.winningPaymentId!);
   const fact = facts.find((f) => f.id === key)!;
-  writes.push({ ...fact, version: fact.version + 1, subscription: { subjectId: s.id, sequence: sub.sequence, period: 0 } });
+  writes.push({ ...normalizePayment(fact), version: fact.version + 1, subscription: { subjectId: s.id, sequence: sub.sequence, period: 0 } });
+  if (fullyReversed(fact)) {
+    sub.status = 'ended';
+    sub.endedReason = 'reversed';
+    return;
+  }
   const { customerId, paymentMethodId, date } = fact.payment;
   sub.customerId = customerId;
   sub.paymentMethodId = paymentMethodId;

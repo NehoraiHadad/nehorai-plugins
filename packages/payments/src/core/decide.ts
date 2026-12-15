@@ -14,6 +14,7 @@
  *   read well after the page expired.
  * - A decided payment is never decided again.
  */
+import { initialBalance } from './reversals.js';
 import { alertEffect, newEffect } from './effects.js';
 import {
   paymentKey,
@@ -107,7 +108,7 @@ export function hasUndecidedPayment(checkout: Checkout): boolean {
 }
 
 /** The payment's own fields and nothing else an adapter's object may carry: this is what is stored. */
-const factsOf = (p: ProviderPayment): ProviderPayment => ({
+export const factsOf = (p: ProviderPayment): ProviderPayment => ({
   paymentId: p.paymentId,
   amountMinor: p.amountMinor,
   currency: p.currency,
@@ -189,6 +190,7 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
     seen.decision = disposition === 'fulfilled' ? 'fulfilled' : 'held';
     records.push({
       type: 'payment',
+      ...initialBalance(seen.everSucceeded),
       id,
       version: 1,
       account: before.account,

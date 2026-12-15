@@ -46,13 +46,13 @@ export interface Stop {
 export interface Subscription {
   sequence: number;
   status: 'awaiting_first_payment' | 'live' | 'ended';
-  endedReason: 'not_paid' | 'stopped' | 'unpaid' | 'erased' | null;
+  endedReason: 'reversed' | 'not_paid' | 'stopped' | 'unpaid' | 'erased' | null;
   plan: Plan;
   firstCheckoutId: string;
   customerId: string | null;
   paymentMethodId: string | null;
   schedule: Schedule | null;
-  periods: Array<{ index: number; paymentKey: string; admittedAtMs: number }>;
+  periods: Array<{ index: number; paymentKey: string; admittedAtMs: number; reversedAtMs?: number }>;
   paidEndMs: number | null;
   entitledUntilMs: number | null;
   order: StandingOrder | null;
@@ -170,7 +170,7 @@ export type SubscriptionTask =
 type Delivery<K> = Extract<SubscriptionTask, { kind: K }> & { key: string };
 
 export interface SubscriptionHandlers {
-  /** Replay a prior grant first, then reject erased subjects and older (sequence, period) pairs atomically. */
+  /** Replay a prior grant first. Atomically check erasure, reversal by paymentKey and grant order. */
   periodPaid(task: Delivery<'period_paid'>): Promise<GrantResult>;
   /** Apply only newer (sequence, version) pairs to non-erased subjects. */
   entitlement(task: Delivery<'entitlement'>): Promise<void>;

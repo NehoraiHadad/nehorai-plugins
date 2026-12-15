@@ -11,6 +11,8 @@ import type { GrantResult } from './subscriptions.js';
  */
 export interface EffectHandlers {
   /**
+   * With refunds enabled, serialize with reversed on paymentKey(account, payment.paymentId)
+   * and honour any recovery already recorded. A worker may have paused before this call.
    * Give what was paid for. It applies whatever state the app's order is in, also after `close`:
    * a late payment of a `latePayment: 'grant'` order fulfils an order that was already closed.
    */

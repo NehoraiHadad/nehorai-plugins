@@ -5,9 +5,12 @@ Run the exported SQL files in order, each once, in one transaction, as the migra
 
 - `@nehorai/payments-postgres/sql/0001_payments_core.sql`
 - `@nehorai/payments-postgres/sql/0002_payments_subscriptions.sql`
+- `@nehorai/payments-postgres/sql/0003_payments_reversals.sql`
+
+Migration 0003 is required even without a reversal handler.
 
 Keep `payments_core` outside PostgREST's exposed schemas.
-Only the nine `public.payments_core_*` functions need to be reachable.
+Only the eleven `public.payments_core_*` functions need to be reachable.
 
 The functions use `SECURITY DEFINER` so the server can call them without access
 to the table. They run as its owner with an empty search path. RLS is enabled
@@ -50,6 +53,8 @@ const lists = new Set([
   'payments_core_open_holds',
   'payments_core_due_subscribers',
   'payments_core_due_pending',
+  'payments_core_due_reversals',
+  'payments_core_reversals_for_payment',
   'payments_core_subscribers_by_customer',
 ])
 const bind = (args: Record<string, unknown>) => sql.join(

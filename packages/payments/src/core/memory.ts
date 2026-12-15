@@ -40,6 +40,14 @@ export class InMemoryPaymentsStorage implements SubscriptionStorage {
     return this.oldest('subscriber', (s) => s.nextCheckAtMs, nowMs, limit);
   }
 
+  async dueReversals(nowMs: number, limit: number) {
+    return this.oldest('reversal', (r) => r.nextCheckAtMs, nowMs, limit);
+  }
+
+  async reversalsForPayment(paymentKey: string) {
+    return copy(this.all('reversal').filter((r) => r.paymentKey === paymentKey));
+  }
+
   async duePending(nowMs: number, limit: number) {
     return this.oldest('pending', (p) => p.nextCheckAtMs, nowMs, limit);
   }

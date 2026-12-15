@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { deleteApp, initializeApp, type App } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { initialBalance } from '@nehorai/payments/core';
 import type { Checkout, Effect, PaymentFact, PaymentsRecord, PendingPayment, Scan, Subscriber } from '@nehorai/payments/core';
 import { runPaymentsStorageSuite } from '@nehorai/payments-conformance/storage';
 import { createFirestorePaymentsStorage } from '../src/index.js';
@@ -78,6 +79,7 @@ function makeEffect(id: string, over: Partial<Effect> = {}): Effect {
 
 function makeHold(id: string, heldAtMs: number, over: Partial<PaymentFact> = {}): PaymentFact {
   return {
+    ...initialBalance(true),
     type: 'payment',
     id,
     version: 1,
