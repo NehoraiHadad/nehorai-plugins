@@ -1,6 +1,6 @@
 # @nehorai/payments-firestore
 
-Cloud Firestore implementation of `PaymentsStorage` from [`@nehorai/payments/core`](https://www.npmjs.com/package/@nehorai/payments).
+Cloud Firestore implementation of `SubscriptionStorage` (and `PaymentsStorage`) from [`@nehorai/payments/core`](https://www.npmjs.com/package/@nehorai/payments).
 
 ## Installation
 
@@ -33,6 +33,9 @@ One top-level collection per record type under `<collection>` (default `payments
 | `attempt` | `<prefix>_attempts` | _(none — point lookups only)_ |
 | `payment` | `<prefix>_payments` | `openHoldAtMs` (set only for unresolved holds; omitted otherwise) |
 | `effect` | `<prefix>_effects` | `dueAtMs` (omitted when `null`) |
+| `subscriber` | `<prefix>_subscribers` | `provider`, `merchantAccount`, `customerIds` (derived from `subscriptions`, omitted when empty), `nextCheckAtMs` (omitted when `null`) |
+| `scan` | `<prefix>_scans` | _(none — point lookups only)_ |
+| `pending` | `<prefix>_pending` | `nextCheckAtMs` (omitted when `null`) |
 
 Every document stores the full record as a JSON string in the `record` field (the sole source of truth, so nested arrays inside `order.details` round-trip intact) alongside only the top-level fields needed for queries.
 
@@ -44,7 +47,7 @@ Document IDs are encoded to satisfy every Firestore constraint (`/`, `.`, `..`, 
 
 ### Composite indexes (must be deployed)
 
-Only `latestCheckout` requires a composite index. Add this to your app's `firestore.indexes.json` (replacing `payments_core_checkouts` if you set a custom `collection` prefix):
+`latestCheckout` and `subscribersByCustomer` require composite indexes. Add these to your app's `firestore.indexes.json` (replacing `payments_core_` if you set a custom `collection` prefix):
 
 ```json
 {
@@ -55,6 +58,15 @@ Only `latestCheckout` requires a composite index. Add this to your app's `firest
       "fields": [
         { "fieldPath": "orderId", "order": "ASCENDING" },
         { "fieldPath": "sequence", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "payments_core_subscribers",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "provider", "order": "ASCENDING" },
+        { "fieldPath": "merchantAccount", "order": "ASCENDING" },
+        { "fieldPath": "customerIds", "arrayConfig": "CONTAINS" }
       ]
     }
   ],
@@ -69,6 +81,8 @@ The remaining queries use Firestore's automatic ascending single-field indexes (
 - `dueCheckouts`: `payments_core_checkouts` on `nextCheckAtMs` (`ASC`)
 - `dueEffects`: `payments_core_effects` on `dueAtMs` (`ASC`)
 - `openHolds`: `payments_core_payments` on `openHoldAtMs` (`ASC`)
+- `dueSubscribers`: `payments_core_subscribers` on `nextCheckAtMs` (`ASC`)
+- `duePending`: `payments_core_pending` on `nextCheckAtMs` (`ASC`)
 
 ## Testing
 

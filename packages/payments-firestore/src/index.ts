@@ -1,16 +1,27 @@
 /**
- * @nehorai/payments-firestore: Firestore {@link PaymentsStorage} for `@nehorai/payments/core`.
+ * @nehorai/payments-firestore: Firestore {@link SubscriptionStorage} for `@nehorai/payments/core`.
  *
  * Each record type lives in its own top-level collection under a configurable prefix. Every
  * document stores the full record as a JSON string (the only source of truth) plus the few
  * top-level fields the indexed queries need, omitting fields whose value is null/none.
  */
 import { FieldPath, type CollectionReference, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
-import type { Checkout, Effect, PaymentFact, PaymentsRecord, PaymentsStorage, RecordOf, RecordType } from '@nehorai/payments/core';
+import type {
+  Checkout,
+  Effect,
+  PaymentFact,
+  PaymentsRecord,
+  PendingPayment,
+  ProviderAccount,
+  RecordOf,
+  RecordType,
+  Subscriber,
+  SubscriptionStorage,
+} from '@nehorai/payments/core';
 import { encodeDocId } from './doc-id.js';
 
 export interface FirestorePaymentsStorageOptions {
-  /** Prefix for the four collections (`<prefix>_checkouts`, etc.). Default: `'payments_core'`. */
+  /** Prefix for the collections (`<prefix>_checkouts`, `<prefix>_subscribers`, etc.). Default: `'payments_core'`. */
   collection?: string;
 }
 
@@ -61,6 +72,16 @@ function toDocument(record: PaymentsRecord): Record<string, unknown> {
     if (record.disposition.status === 'held' && record.disposition.hold.resolution === null) {
       doc.openHoldAtMs = record.disposition.hold.heldAtMs;
     }
+  } else if (record.type === 'subscriber') {
+    doc.provider = record.account.provider;
+    doc.merchantAccount = record.account.merchantAccount;
+    const customerIds = [
+      ...new Set(record.subscriptions.flatMap((sub) => (sub.customerId === null ? [] : [sub.customerId]))),
+    ];
+    if (customerIds.length > 0) doc.customerIds = customerIds;
+    if (record.nextCheckAtMs !== null) doc.nextCheckAtMs = record.nextCheckAtMs;
+  } else if (record.type === 'pending') {
+    if (record.nextCheckAtMs !== null) doc.nextCheckAtMs = record.nextCheckAtMs;
   }
   return doc;
 }
@@ -73,27 +94,29 @@ function fromSnapshot<T extends PaymentsRecord>(snap: DocumentSnapshot): T {
   return JSON.parse(raw) as T;
 }
 
-/** Create a {@link PaymentsStorage} backed by Cloud Firestore via `firebase-admin/firestore`. */
+/** Create a {@link SubscriptionStorage} backed by Cloud Firestore via `firebase-admin/firestore`. */
 export function createFirestorePaymentsStorage(
   db: Firestore,
   options: FirestorePaymentsStorageOptions = {}
-): PaymentsStorage {
+): SubscriptionStorage {
   const prefix = options.collection ?? DEFAULT_COLLECTION;
   checkCollectionPrefix(prefix);
 
-  // Subscription records are unsupported until their indexed queries ship.
-  const collections = {
+  const collections: Record<RecordType, CollectionReference> = {
     checkout: db.collection(`${prefix}_checkouts`),
     attempt: db.collection(`${prefix}_attempts`),
     payment: db.collection(`${prefix}_payments`),
     effect: db.collection(`${prefix}_effects`),
+    subscriber: db.collection(`${prefix}_subscribers`),
+    scan: db.collection(`${prefix}_scans`),
+    pending: db.collection(`${prefix}_pending`),
   };
 
   function collectionFor(type: RecordType): CollectionReference {
     if (!Object.prototype.hasOwnProperty.call(collections, type)) {
       throw new TypeError(`Unknown record type: ${String(type)}`);
     }
-    return collections[type as keyof typeof collections];
+    return collections[type];
   }
 
   return {
@@ -196,6 +219,39 @@ export function createFirestorePaymentsStorage(
         .limit(limit)
         .get();
       return snap.docs.map((doc) => fromSnapshot<PaymentFact>(doc));
+    },
+
+    async dueSubscribers(nowMs: number, limit: number): Promise<Subscriber[]> {
+      checkTime(nowMs);
+      if (!checkLimit(limit)) return [];
+      const snap = await collections.subscriber
+        .where('nextCheckAtMs', '<=', nowMs)
+        .orderBy('nextCheckAtMs', 'asc')
+        .orderBy(FieldPath.documentId(), 'asc')
+        .limit(limit)
+        .get();
+      return snap.docs.map((doc) => fromSnapshot<Subscriber>(doc));
+    },
+
+    async duePending(nowMs: number, limit: number): Promise<PendingPayment[]> {
+      checkTime(nowMs);
+      if (!checkLimit(limit)) return [];
+      const snap = await collections.pending
+        .where('nextCheckAtMs', '<=', nowMs)
+        .orderBy('nextCheckAtMs', 'asc')
+        .orderBy(FieldPath.documentId(), 'asc')
+        .limit(limit)
+        .get();
+      return snap.docs.map((doc) => fromSnapshot<PendingPayment>(doc));
+    },
+
+    async subscribersByCustomer(account: ProviderAccount, customerId: string): Promise<Subscriber[]> {
+      const snap = await collections.subscriber
+        .where('provider', '==', account.provider)
+        .where('merchantAccount', '==', account.merchantAccount)
+        .where('customerIds', 'array-contains', customerId)
+        .get();
+      return snap.docs.map((doc) => fromSnapshot<Subscriber>(doc));
     },
   };
 }
