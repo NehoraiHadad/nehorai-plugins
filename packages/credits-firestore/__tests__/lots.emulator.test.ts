@@ -5,6 +5,8 @@
  *
  * Run with `pnpm test:emulator`. Skipped when FIRESTORE_EMULATOR_HOST is unset.
  */
+import { lotContract } from "../../credits/__tests__/helpers/lot-contract.js";
+import { checkLotValue } from "../../credits/__tests__/helpers/lot-value.js";
 import { randomUUID } from "node:crypto";
 import { deleteApp, initializeApp, type App } from "firebase-admin/app";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
@@ -130,26 +132,20 @@ describe.skipIf(!emulator)("credit lots (emulator)", { timeout: 120_000 }, () =>
     const reservations = (await getUserReservationsCollection(db, userId).get()).docs.map(
       (d) => d.data() as PortableReservation
     );
-    const left = new Map<string, number>();
-    for (const draw of reservations.flatMap((reservation) => reservation.lotDraws ?? [])) {
-      left.set(draw.lotId, (left.get(draw.lotId) ?? 0) + (draw.valueMicros ?? 0));
-    }
-    for (const event of await events(userId)) {
-      if (event.kind === "reconcile" && event.reason === "unknown_lot") continue;
-      left.set(event.lotId, (left.get(event.lotId) ?? 0) + (event.valueMicros ?? 0));
-    }
-    const open = new Map(doc.lots!.open.map((lot) => [lot.id, lot]));
-    for (const header of await headers(userId)) {
-      if (header.valueMicros === null) continue;
-      const lot = open.get(header.id);
-      if (lot) expect(left.get(header.id) ?? 0).toBe(lot.drawnValueMicros);
-      else {
-        expect(header.closedAt).toBeDefined();
-        expect(left.get(header.id) ?? 0).toBe(header.valueMicros);
-        expect(header.drawnValueMicros).toBe(header.valueMicros);
-      }
-    }
+    checkLotValue(
+      doc.lots!,
+      await headers(userId),
+      reservations.flatMap((r) => r.lotDraws ?? []),
+      await events(userId)
+    );
   }
+
+  lotContract({
+    create: () => repo,
+    purchase: (store, input) => store.addCreditsIdempotent(input),
+    events: (_, userId) => events(userId),
+    checkValue: (_, userId) => expectValueConserved(userId),
+  });
 
   describe("lotLedger off", () => {
     it("writes no lot, no header and no event, and refuses reversals", async () => {
