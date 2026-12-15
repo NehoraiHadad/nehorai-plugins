@@ -10,6 +10,7 @@ import { initialBalance } from '@nehorai/payments/core';
  * It takes the test runner's `describe` and `it`, so it has no runner dependency.
  */
 import assert from 'node:assert/strict';
+import { reversalStories } from './reversal-stories.js';
 import { subscriptions } from './subscription-stories.js';
 import {
   claimEffect,
@@ -188,6 +189,7 @@ const next = <R extends PaymentsRecord>(record: R, change: Partial<R> = {}): R =
 const ids = (records: Array<{ id: string }>) => records.map((record) => record.id);
 
 export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, it: define }: StorageTestApi): void {
+  reversalStories(target, {describe,it:define});
   subscriptions(target, { describe, it: define });
   const it = (name: string, fn: () => Promise<void>) => define(name, fn, target.timeoutMs ?? 120_000);
   const stored = async (...records: PaymentsRecord[]) => {
