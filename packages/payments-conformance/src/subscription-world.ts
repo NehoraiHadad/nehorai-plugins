@@ -21,6 +21,8 @@ type Pause = (name: string, writes?: PaymentsRecord[]) => Promise<void>;
 
 export class SubscriptionWorld extends Sumit {
   blockDelivery = false;
+  deliveryAnswers = new Map<string, { attempt: number; blocked: boolean }>();
+  deliveryCalls: Array<{ paymentKey: string; attempt: number }> = [];
   refusals = new Set<string>();
   closed = new Set<string>();
   provider = this.sumit;
@@ -123,6 +125,17 @@ export class SubscriptionWorld extends Sumit {
           this.closed.add(t.key);
         },
         fulfil: async (t) => {
+          await pause?.('beforeFulfil');
+          // The app transaction runs without another await, including the saved refusal.
+          const { paymentKey, attempt } = t;
+          this.deliveryCalls.push({ paymentKey, attempt });
+          const previous = this.deliveryAnswers.get(paymentKey);
+          if (previous) {
+            if (previous.attempt > attempt) return { status: 'blocked', reason: 'older attempt' };
+            if (previous.attempt === attempt) return previous.blocked ? { status: 'blocked', reason: 'out of stock' } : undefined;
+            if (!previous.blocked) return { status: 'blocked', reason: 'already delivered' };
+          }
+          this.deliveryAnswers.set(paymentKey, { attempt, blocked: this.blockDelivery });
           if (this.blockDelivery) {
             this.refusals.add(t.key);
             return { status: 'blocked', reason: 'out of stock' };

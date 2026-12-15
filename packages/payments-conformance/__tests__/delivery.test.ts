@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { InMemoryPaymentsStorage } from '@nehorai/payments/core';
-import { deliveryStories } from '../src/delivery-stories.js';
+import { SubscriptionWorld } from '../src/subscription-world.js';
+import { pausedDelivery, deliveryStories } from '../src/delivery-stories.js';
 
 it('catches a redelivery overwriting a refunded hold', async () => {
   let run!: () => Promise<void>;
@@ -32,4 +33,13 @@ it('catches a redelivery overwriting a refunded hold', async () => {
     }
   );
   await expect(run()).rejects.toThrow('reopened refunded hold');
+});
+
+it.each(['retry', 'refund'] as const)('catches and alerts on an app forgetting refusal before %s', async (decision) => {
+  const w = new SubscriptionWorld(new InMemoryPaymentsStorage());
+  // The broken app remembers only successful effects, so stock returning changes its answer.
+  w.deliveryAnswers.get = () => undefined;
+  await expect(pausedDelivery(w, decision)).rejects.toThrow('stale delivery after ' + decision);
+  expect(w.alertsFor('delivery_conflict')).toMatchObject([{ checkoutId: 'first.1', paymentId: '1' }]);
+  expect((await w.storage.get('effect', 'fulfil:sim:test:1'))?.result).toBe('blocked');
 });

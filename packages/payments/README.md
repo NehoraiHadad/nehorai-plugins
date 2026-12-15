@@ -4,13 +4,20 @@
 
 For ordinary checkouts, return nothing from `fulfil` after delivery. Throw for a
 transient failure. For a final refusal return, for example,
-`{ status: 'blocked', reason: 'stock lock expired' }`. Save the answer by effect
-key with the business decision and replay it on retries. Use a short reason safe
+`{ status: 'blocked', reason: 'stock lock expired' }`. Use a short reason safe
 for operators. The payment stays paid. Settlement reports `fulfilled: false`.
 The core opens a hold with reason `blocked` and the app's reason in `detail`.
 
+In one transaction per `paymentKey`, read the saved answer for this `attempt`
+before inspecting stock or order state. Replay it even if the business state changed.
+Refuse an older attempt, a recovered payment or a second delivery. Persist the
+attempt and its answer with the refusal or the delivery. A worker whose lease
+expired can still resume. Lease retries share the same attempt and effect key.
+Investigate a `delivery_conflict` alert immediately. The app reported delivery
+after a saved refusal, possibly after a refund.
+
 An operator can authorize another attempt with `resolveHold` and action
-`fulfilled`. It has a fresh effect key. Another refusal opens the hold again.
+`fulfilled`. It has a higher attempt and a fresh effect key. Another refusal opens the hold again.
 For a return already made use `refunds.recordExternalRefund`.
 
 Implement `close` to release a waiting order once per key. A checkout closed
@@ -66,7 +73,7 @@ refund obligation. Partial proof leaves the remainder outstanding.
 ### Delivery order
 
 In the app's own store, serialize `reversed`, `fulfil` and `periodPaid` by payment key.
-For `fulfil` derive it with `paymentKey(account, payment.paymentId)`. Commit the effect key
+Use the supplied `paymentKey`. Commit the effect key
 and the business change together. A handler can be called concurrently or again after a crash.
 
 * Record each reversal once and apply the highest `reversalVersion`'s cumulative target.
