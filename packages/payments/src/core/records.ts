@@ -6,6 +6,8 @@
  * version means.
  */
 
+import type { GrantResult, PendingPayment, RenewalEvidence, Scan, Subscriber, SubscriptionTask } from './subscriptions.js';
+
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
 
@@ -169,7 +171,7 @@ export interface Hold {
 }
 
 /** What became of a payment. */
-export type Disposition = { status: 'fulfilled' } | { status: 'held'; hold: Hold };
+export type Disposition = { status: 'declined' } | { status: 'fulfilled' } | { status: 'held'; hold: Hold };
 
 /**
  * One payment that moved money, or may have, and what was done with it. `id` is its identity
@@ -183,6 +185,9 @@ export interface PaymentFact {
   payment: ProviderPayment;
   /** The checkout it was made on; null for a payment that is not a checkout's (a renewal). */
   checkoutId: string | null;
+  /** Absent on older checkout records. */
+  subscription?: { subjectId: string; sequence: number; period: number | null } | null;
+  evidence?: RenewalEvidence;
   disposition: Disposition;
   recordedAtMs: number;
 }
@@ -197,7 +202,14 @@ export interface Alert {
     /** The provider opened a page for another amount. The link was not shown. */
     | 'wrong_page'
     /** An effect keeps failing. */
-    | 'effect_failing';
+    | 'effect_failing'
+    | 'order_unexpected'
+    | 'order_unresolved'
+    | 'order_failed'
+    | 'terms_mismatch'
+    | 'method_changed'
+    | 'late_grant'
+    | 'renewal_unattributed';
   checkoutId: string | null;
   paymentId: string | null;
   detail: string;
@@ -205,6 +217,7 @@ export interface Alert {
 
 /** Something the app must do, with everything it needs: nothing is read again when it runs. */
 export type EffectTask =
+  | SubscriptionTask
   | { kind: 'fulfil'; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }
   | { kind: 'close'; checkoutId: string; order: Order; reason: ClosedReason }
   | { kind: 'alert'; alert: Alert };
@@ -225,9 +238,10 @@ export interface Effect {
   lastError: string | null;
   createdAtMs: number;
   doneAtMs: number | null;
+  result?: GrantResult | null;
 }
 
-export type PaymentsRecord = Checkout | ProviderAttempt | PaymentFact | Effect;
+export type PaymentsRecord = Checkout | ProviderAttempt | PaymentFact | Effect | Subscriber | Scan | PendingPayment;
 export type RecordType = PaymentsRecord['type'];
 export type RecordOf<T extends RecordType> = Extract<PaymentsRecord, { type: T }>;
 

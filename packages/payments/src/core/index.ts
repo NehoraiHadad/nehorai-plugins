@@ -31,3 +31,4 @@ export { EFFECT_ALERT_TRIES, claimEffect, completeEffect, failEffect, type Effec
 export type { CheckoutProvider } from './provider.js';
 export * from './runtime.js';
 export { InMemoryPaymentsStorage } from './memory.js';
+export type * from './subscriptions.js';
