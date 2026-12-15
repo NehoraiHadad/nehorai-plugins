@@ -663,9 +663,12 @@ export class PaypalProvider
         PAYPAL_ENDPOINTS.getSubscription(subscriptionId)
       );
       if (!res.ok) {
+        const err = res.data as PaypalErrorResponse;
         return {
           success: false,
-          error: mapPaypalError(res.data as PaypalErrorResponse, res.status),
+          error: mapPaypalError(err, res.status),
+          errorCode: err?.name ?? String(res.status),
+          httpStatus: res.status,
         };
       }
       return { success: true, subscription: res.data as PaypalSubscription };

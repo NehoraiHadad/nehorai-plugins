@@ -658,6 +658,13 @@ export interface GetSubscriptionResult {
   success: boolean;
   subscription?: PaypalSubscription;
   error?: string;
+  /** PayPal's error `name` (e.g. `RESOURCE_NOT_FOUND`), or the HTTP status when the body has none. */
+  errorCode?: string;
+  /**
+   * HTTP status of PayPal's failure response. Absent when no usable response was
+   * received (network error, OAuth token failure, unparseable body).
+   */
+  httpStatus?: number;
 }
 
 /** Result of {@link PaypalProvider.reviseSubscription}. */
