@@ -1,6 +1,6 @@
 {
   "name": "@nehorai/payments-firestore",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Firestore PaymentsStorage adapter for @nehorai/payments/core",
   "type": "module",
   "main": "./dist/index.cjs",
