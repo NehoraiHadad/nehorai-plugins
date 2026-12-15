@@ -1,11 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkPacked, planRelease } from '../lib/release-plan.mjs';
+import { REQUIRED_JOBS, checkPacked, planRelease } from '../lib/release-plan.mjs';
 import { readTarballManifest } from '../lib/tarball.mjs';
 import zlib from 'node:zlib';
+import fs from 'node:fs';
 
 const pkg = (name, version, extra = {}) => ({ name, version, dir: `packages/${name}`, ...extra });
 const HEAD = 'a'.repeat(40);
+
+const green = () => [
+  { id: 1, event: 'push', head_branch: 'main', head_sha: HEAD, jobs: REQUIRED_JOBS.map((name) => ({ name, status: 'completed', conclusion: 'success' })) },
+];
 
 const base = () => ({
   packages: [
@@ -22,6 +27,7 @@ const base = () => ({
   head: HEAD,
   originMain: HEAD,
   pendingChangesets: [],
+  ciRuns: green(),
 });
 
 const errorsOf = (f) => planRelease(f).errors.join('\n');
@@ -42,6 +48,48 @@ test('a branch other than main is refused', () => {
   const f = base();
   f.branch = 'fix/paypal-get-subscription-status';
   assert.match(errorsOf(f), /only from main/);
+});
+
+test('a commit whose CI did not pass is refused, whichever job it is', () => {
+  for (const i of REQUIRED_JOBS.keys()) {
+    for (const [change, words] of [
+      [{ conclusion: 'failure' }, /is failure, not success/],
+      [{ conclusion: 'cancelled' }, /is cancelled/],
+      [{ conclusion: 'skipped' }, /is skipped/],
+      [{ status: 'in_progress', conclusion: null }, /is in_progress/],
+      [{ name: 'other' }, /has no job/],
+    ]) {
+      const f = base();
+      Object.assign(f.ciRuns[0].jobs[i], change);
+      assert.match(errorsOf(f), words);
+      assert.ok(errorsOf(f).includes(`"${REQUIRED_JOBS[i]}"`));
+    }
+  }
+});
+
+test('only a push run on main at the released commit counts as CI', () => {
+  // A pull-request run is listed under the branch's commit, but tested a temporary merge commit.
+  for (const change of [{ event: 'pull_request' }, { head_branch: 'fix/x' }, { head_sha: 'b'.repeat(40) }]) {
+    const f = base();
+    Object.assign(f.ciRuns[0], change);
+    assert.match(errorsOf(f), /CI has not run on main at aaaaaaa/);
+  }
+  const f = base();
+  f.ciRuns = [];
+  assert.match(errorsOf(f), /CI has not run/);
+});
+
+test('one failed run refuses even next to a passed run of the same commit', () => {
+  const f = base();
+  f.ciRuns.push(...green());
+  f.ciRuns[1].jobs[0].conclusion = 'failure';
+  assert.match(errorsOf(f), /"check" on aaaaaaa \(run 1\) is failure/);
+});
+
+test('the required jobs are the jobs of the CI workflow', () => {
+  const yml = fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const jobs = [...yml.slice(yml.indexOf('\njobs:')).matchAll(/^  ([\w-]+):\s*$/gm)].map((m) => m[1]);
+  assert.deepEqual(jobs, REQUIRED_JOBS);
 });
 
 test('HEAD that is not origin/main is refused', () => {
