@@ -55,7 +55,8 @@ Rules for the run:
       `livePaidPaymentsList`). 0.10.0 judged the row alone, so it never reached `paid`.
 - [ ] Does `payments/list` also leave out `RecurringCustomerItemIDs` of a standing-order payment?
       If so, that payment reads as one that may be ours, and keeps every checkout in its window
-      `unknown`. Record one listed standing-order payment.
+      `unknown`. Record one listed standing-order payment before enabling subscriptions; if it is
+      left out, such a payment must be read with `payments/get` too.
 - [x] The approval form of a valid payment: `Status` "000", `StatusDescription` ` (קוד 000)` and
       an `AuthNumber`, in `payments/get` (2026-12-15). The adapter grants only on that form.
 - [x] The `Date` of a payment carries its offset (`+02:00`, Israel), to the second; the approved one
@@ -105,7 +106,9 @@ Assumed today: `beginCheckout` moves no money and is safe to repeat (`idempotenc
 
 ## 3. 3-D Secure
 
-- [ ] Does the hosted billing page perform 3-D Secure (with a 3DS test card)?
+- [ ] Does the hosted billing page perform 3-D Secure (with a 3DS test card)? On the approved
+      payment (****9154, 2026-12-15) the payer saw no challenge on the test terminal, and no field
+      of the payment or the return mentions one. The live terminal is unverified.
 - [ ] Does a later `recurring/charge` on the saved method need 3DS again, or fail for a card
       that requires it?
 
