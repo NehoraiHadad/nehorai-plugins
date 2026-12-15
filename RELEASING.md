@@ -96,7 +96,7 @@ An app that uses an adapter must list `@nehorai/payments` in its own `dependenci
 | --- | --- |
 | Uncommitted or untracked files (whatever `status.showUntrackedFiles` says) | the release must be a commit |
 | A branch other than `main`, or HEAD ≠ `origin/main` | `payments-paypal@0.2.2` was once published from an unmerged branch |
-| A CI job (`check`, `postgres`, `firestore-emulator`) that has not passed on exactly this commit, or that `gh` cannot read | the owner's machine hid two failures that CI showed (2026-12-15) |
+| A CI job (`check`, `postgres`, `firestore-emulator`) that has not passed in a push run on `main` at exactly this commit, or that `gh` cannot read (a pull-request run tests a temporary merge commit, so it does not count) | the owner's machine hid two failures that CI showed (2026-12-15) |
 | Pending `.changeset/*.md` files | versions must be applied and merged first |
 | A `<name>@<version>` tag on origin that points at another commit | every published version maps to the one commit it was built from |
 | A file in `./release` whose own `package.json` is not a planned `name@version`, or a missing, extra or duplicated tarball | what is staged is exactly what was checked |

@@ -70,15 +70,24 @@ function remoteTags() {
   return tags;
 }
 
-/** GitHub's latest check runs of a commit, through the owner's `gh`. Any failure to read them aborts. */
-function checkRuns(sha) {
+/** The push runs of ci.yml on main at a commit, with their jobs, through the owner's `gh`. Any failure to read them aborts. */
+function ciRuns(sha) {
   const slug = /github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(git(['remote', 'get-url', 'origin']))?.[1];
   if (!slug) throw new Error('origin is not a GitHub repository; CI cannot be checked.');
-  const r = spawnSync('gh', ['api', `repos/${slug}/commits/${sha}/check-runs?filter=latest&per_page=100`], { cwd: root, encoding: 'utf8' });
-  if (r.error || r.status !== 0) throw new Error(`Reading CI through \`gh\` failed (installed and logged in?):\n${r.error?.message ?? r.stderr}`);
-  const { total_count: total, check_runs: runs } = JSON.parse(r.stdout);
-  if (!Array.isArray(runs) || runs.length !== total) throw new Error('GitHub did not list every check run of the commit; refusing.');
-  return runs.map(({ name, status, conclusion, head_sha, app }) => ({ name, status, conclusion, head_sha, app: app?.slug }));
+  const list = (path, key) => {
+    const r = spawnSync('gh', ['api', `repos/${slug}/actions/${path}&per_page=100`], { cwd: root, encoding: 'utf8' });
+    if (r.error || r.status !== 0) throw new Error(`Reading CI through \`gh\` failed (installed and logged in?):\n${r.error?.message ?? r.stderr}`);
+    const body = JSON.parse(r.stdout);
+    if (!Array.isArray(body[key]) || body[key].length !== body.total_count) throw new Error(`GitHub did not list all ${key} of the commit; refusing.`);
+    return body[key];
+  };
+  return list(`workflows/ci.yml/runs?event=push&branch=main&head_sha=${sha}`, 'workflow_runs').map(({ id, event, head_branch, head_sha }) => ({
+    id,
+    event,
+    head_branch,
+    head_sha,
+    jobs: list(`runs/${id}/jobs?filter=latest`, 'jobs').map(({ name, status, conclusion }) => ({ name, status, conclusion })),
+  }));
 }
 
 git(['fetch', 'origin', 'main']);
@@ -95,7 +104,7 @@ const { errors, toPublish, tagsToPush } = planRelease({
   branch: git(['rev-parse', '--abbrev-ref', 'HEAD']),
   head,
   originMain: git(['rev-parse', 'origin/main']),
-  checkRuns: checkRuns(head),
+  ciRuns: ciRuns(head),
   // As @changesets/read: .changeset/ and .changeset/pre/ (prerelease mode).
   pendingChangesets: filesUnder(head, '.changeset', root).filter(isChangesetFile),
 });

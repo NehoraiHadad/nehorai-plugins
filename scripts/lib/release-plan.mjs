@@ -8,7 +8,8 @@ import semver from 'semver';
  * @typedef {{ versions: string[], latestPeers: Record<string, string> | null }} RegistryEntry
  *   versions: every published version ([] when the package was never published);
  *   latestPeers: peerDependencies of the highest published version (null when none).
- * @typedef {{ name: string, status: string, conclusion: string | null, head_sha: string, app: string }} CheckRun
+ * @typedef {{ id: number, event: string, head_branch: string, head_sha: string,
+ *             jobs: { name: string, status: string, conclusion: string | null }[] }} CiRun
  * @typedef {{
  *   packages: WorkspacePackage[],
  *   registry: Record<string, RegistryEntry>,
@@ -18,12 +19,12 @@ import semver from 'semver';
  *   head: string,
  *   originMain: string,
  *   pendingChangesets: string[],
- *   checkRuns: CheckRun[],                // the latest GitHub check runs of `head`
+ *   ciRuns: CiRun[],                      // the push runs of ci.yml on main at `head`
  * }} ReleaseFacts
  */
 
 /** The jobs of .github/workflows/ci.yml. Each must have passed on the commit being released. */
-export const REQUIRED_CHECKS = ['check', 'postgres', 'firestore-emulator'];
+export const REQUIRED_JOBS = ['check', 'postgres', 'firestore-emulator'];
 
 export const tagFor = (pkg) => `${pkg.name}@${pkg.version}`;
 
@@ -56,7 +57,7 @@ export function planRelease(facts) {
     );
   }
 
-  errors.push(...checkCi(facts.head, facts.checkRuns));
+  errors.push(...checkCi(facts.head, facts.ciRuns));
 
   const isPublished = (p) => (facts.registry[p.name]?.versions ?? []).includes(p.version);
   const toPublish = facts.packages.filter((p) => !p.private && !isPublished(p));
@@ -78,18 +79,25 @@ export function planRelease(facts) {
 /**
  * CI must have passed on the very commit being released: the owner's machine alone does not prove
  * it (another time zone and a slower clock hid two failures from it on 2026-12-15).
+ * Only a push run on main counts. A pull-request run is recorded under the branch's commit too, but
+ * it checked out a temporary merge commit, not that one.
  *
  * @param {string} head
- * @param {CheckRun[]} checkRuns
+ * @param {CiRun[]} ciRuns
  * @returns {string[]}
  */
-export function checkCi(head, checkRuns) {
+export function checkCi(head, ciRuns) {
+  const at = head.slice(0, 7);
+  const runs = ciRuns.filter((r) => r.event === 'push' && r.head_branch === 'main' && r.head_sha === head);
+  if (runs.length === 0) return [`CI has not run on main at ${at}. Wait for it to pass.`];
   const errors = [];
-  for (const name of REQUIRED_CHECKS) {
-    const runs = checkRuns.filter((r) => r.name === name && r.app === 'github-actions' && r.head_sha === head);
-    const bad = runs.find((r) => r.status !== 'completed' || r.conclusion !== 'success');
-    if (runs.length === 0) errors.push(`CI job "${name}" has not run on ${head.slice(0, 7)}. Wait for it to pass.`);
-    else if (bad) errors.push(`CI job "${name}" on ${head.slice(0, 7)} is ${bad.status === 'completed' ? bad.conclusion : bad.status}, not success.`);
+  for (const run of runs) {
+    for (const name of REQUIRED_JOBS) {
+      const jobs = run.jobs.filter((j) => j.name === name);
+      const bad = jobs.find((j) => j.status !== 'completed' || j.conclusion !== 'success');
+      if (jobs.length === 0) errors.push(`CI run ${run.id} on ${at} has no job "${name}" yet.`);
+      else if (bad) errors.push(`CI job "${name}" on ${at} (run ${run.id}) is ${bad.status === 'completed' ? bad.conclusion : bad.status}, not success.`);
+    }
   }
   return errors;
 }
