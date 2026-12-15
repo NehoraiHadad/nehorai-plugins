@@ -5,6 +5,7 @@ export {
   type SumitCheckoutProviderOptions,
   type SumitPage,
 } from './core-provider.js';
+export { renewalOutcome } from './renewal.js';
 export { mapRecurringStatus } from './recurring.js';
 export { SUMIT_BILLING_CAPABILITIES, SUMIT_MAX_AMOUNT_MINOR } from './types.js';
 export type {

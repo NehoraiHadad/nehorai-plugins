@@ -290,3 +290,14 @@ function declineContradiction(p: SumitBillingPayment): string | undefined {
   if (d !== null && DECLINE_DESCRIPTION.exec(d)?.[1] !== code) return 'a description that is not the recorded decline form';
   return undefined;
 }
+
+/** Only fill gaps in the listing and take the status derived from the whole payment. */
+export function completesRow(row: SumitBillingPayment, whole: SumitBillingPayment): boolean {
+  const completed = {
+    ...row,
+    status: whole.status,
+    authNumber: row.authNumber ?? whole.authNumber,
+    documentId: row.documentId ?? whole.documentId,
+  };
+  return JSON.stringify(completed) === JSON.stringify(whole);
+}
