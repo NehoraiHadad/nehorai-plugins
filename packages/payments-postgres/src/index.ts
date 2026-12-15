@@ -1,9 +1,18 @@
-import type { Checkout, Effect, PaymentFact, PaymentsStorage, RecordOf, RecordType } from '@nehorai/payments/core';
+import type {
+  Checkout,
+  Effect,
+  PaymentFact,
+  PendingPayment,
+  RecordOf,
+  RecordType,
+  Subscriber,
+  SubscriptionStorage,
+} from '@nehorai/payments/core';
 
 type Call = (fn: string, args: Record<string, unknown>) => Promise<unknown>;
 
 /** The caller returns the RPC result (an array for SETOF) and throws on database errors. */
-export function createPostgresPaymentsStorage(call: Call): PaymentsStorage {
+export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage {
   return {
     commit: (records) => call('payments_core_commit', { records }) as Promise<boolean>,
     get: <T extends RecordType>(type: T, id: string) =>
@@ -15,5 +24,15 @@ export function createPostgresPaymentsStorage(call: Call): PaymentsStorage {
     dueEffects: (nowMs, limit) =>
       call('payments_core_due_effects', { now_ms: nowMs, max_rows: limit }) as Promise<Effect[]>,
     openHolds: (limit) => call('payments_core_open_holds', { max_rows: limit }) as Promise<PaymentFact[]>,
+    dueSubscribers: (nowMs, limit) =>
+      call('payments_core_due_subscribers', { now_ms: nowMs, max_rows: limit }) as Promise<Subscriber[]>,
+    duePending: (nowMs, limit) =>
+      call('payments_core_due_pending', { now_ms: nowMs, max_rows: limit }) as Promise<PendingPayment[]>,
+    subscribersByCustomer: ({ provider, merchantAccount }, customerId) =>
+      call('payments_core_subscribers_by_customer', {
+        provider,
+        merchant_account: merchantAccount,
+        customer_id: customerId,
+      }) as Promise<Subscriber[]>,
   };
 }

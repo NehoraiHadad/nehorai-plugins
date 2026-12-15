@@ -1,10 +1,22 @@
 import { readFileSync } from 'node:fs';
 import { runPaymentsStorageSuite } from '@nehorai/payments-conformance/storage';
-import type { Effect, PaymentsStorage } from '@nehorai/payments/core';
+import type { Effect, SubscriptionStorage } from '@nehorai/payments/core';
 import { describe, expect, it } from 'vitest';
 import { createPostgresPaymentsStorage } from '../src/index.js';
 
-export const migration = readFileSync(new URL('../sql/0001_payments_core.sql', import.meta.url), 'utf8');
+export const migrations = [
+  readFileSync(new URL('../sql/0001_payments_core.sql', import.meta.url), 'utf8'),
+  readFileSync(new URL('../sql/0002_payments_subscriptions.sql', import.meta.url), 'utf8'),
+];
+
+const SETOF_FUNCTIONS = new Set([
+  'payments_core_due_checkouts',
+  'payments_core_due_effects',
+  'payments_core_open_holds',
+  'payments_core_due_subscribers',
+  'payments_core_due_pending',
+  'payments_core_subscribers_by_customer',
+]);
 
 type Query = (sql: string, params: unknown[]) => Promise<{ rows: { value: unknown }[] }>;
 
@@ -17,9 +29,7 @@ export function storageFor(query: Query) {
     );
     const values = 'records' in args ? [JSON.stringify(args.records)] : Object.values(args);
     const { rows } = await query(`select public.${fn}(${params.join(', ')}) as value`, values);
-    return ['payments_core_due_checkouts', 'payments_core_due_effects', 'payments_core_open_holds'].includes(fn)
-      ? rows.map((row) => row.value)
-      : rows[0]!.value;
+    return SETOF_FUNCTIONS.has(fn) ? rows.map((row) => row.value) : rows[0]!.value;
   });
 }
 
@@ -30,7 +40,7 @@ export function effect(id: string, version = 1): Effect {
   };
 }
 
-export function exerciseStorage(name: string, create: () => Promise<PaymentsStorage>) {
+export function exerciseStorage(name: string, create: () => Promise<SubscriptionStorage>) {
   runPaymentsStorageSuite({ name, create, sample: 25 }, { describe, it });
 
   it('rejects a repeated key even when a different key conflicts first', async () => {

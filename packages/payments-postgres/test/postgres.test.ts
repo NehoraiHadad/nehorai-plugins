@@ -1,6 +1,6 @@
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { effect, exerciseStorage, migration, storageFor } from './storage.js';
+import { effect, exerciseStorage, migrations, storageFor } from './storage.js';
 
 const connectionString = process.env.PAYMENTS_TEST_DATABASE_URL;
 const storage = (client: pg.Client) => storageFor((sql, params) => client.query<{ value: unknown }>(sql, params));
@@ -21,8 +21,8 @@ describe.skipIf(!connectionString)('Postgres', () => {
         created.push(role);
       }
     }
-    // One query installs everything atomically and fails if the schema already exists.
-    await owner.query(migration);
+    // Each migration runs atomically and 0001 fails if the schema already exists.
+    for (const sql of migrations) await owner.query(sql);
     installed = true;
   });
 
@@ -30,11 +30,13 @@ describe.skipIf(!connectionString)('Postgres', () => {
     try {
       if (installed) {
         await owner.query(`
-          drop function public.payments_core_commit(jsonb), public.payments_core_get(text,text),
+          drop function if exists public.payments_core_commit(jsonb), public.payments_core_get(text,text),
             public.payments_core_latest_checkout(text), public.payments_core_due_checkouts(bigint,integer),
-            public.payments_core_due_effects(bigint,integer), public.payments_core_open_holds(integer);
-          drop table payments_core.records;
-          drop schema payments_core;
+            public.payments_core_due_effects(bigint,integer), public.payments_core_open_holds(integer),
+            public.payments_core_due_subscribers(bigint,integer), public.payments_core_due_pending(bigint,integer),
+            public.payments_core_subscribers_by_customer(text,text,text);
+          drop table if exists payments_core.records;
+          drop schema if exists payments_core;
         `);
       }
       for (const role of created) await owner.query(`drop role ${role}`);
@@ -75,11 +77,14 @@ describe.skipIf(!connectionString)('Postgres', () => {
           () => client.dueCheckouts(1, 2),
           () => client.dueEffects(1, 2),
           () => client.openHolds(2),
+          () => client.dueSubscribers(1, 2),
+          () => client.duePending(1, 2),
+          () => client.subscribersByCustomer({ provider: 'sim', merchantAccount: 'test' }, 'c1'),
         ];
         if (role === 'service_role') {
           const results = [];
           for (const call of calls) results.push(await call());
-          expect(results).toEqual([true, effect('a'), null, [], [effect('a')], []]);
+          expect(results).toEqual([true, effect('a'), null, [], [effect('a')], [], [], [], []]);
         } else {
           for (const call of calls) await expect(call()).rejects.toMatchObject({ code: '42501' });
         }
