@@ -109,13 +109,6 @@ function attemptContradiction(p: SumitBillingPayment, from: number, to: number, 
 
 const sameMoney = (a: SumitReportedMoney, b: SumitMoney) => a.amountMinor === b.amountMinor && a.currency === b.currency;
 
-/** One entry per payment id, the first version (versions that differ are contradicted first). */
-function byId(ps: readonly SumitBillingPayment[]): SumitBillingPayment[] {
-  const first = new Map<string, SumitBillingPayment>();
-  for (const p of ps) if (!first.has(p.paymentId)) first.set(p.paymentId, p);
-  return [...first.values()];
-}
-
 /** Ids listed more than once in versions that differ: which one is true is not known. */
 function differingIds(ps: readonly SumitBillingPayment[]): Set<string> {
   const seen = new Map<string, string>();
@@ -129,60 +122,79 @@ function differingIds(ps: readonly SumitBillingPayment[]): Set<string> {
   return differ;
 }
 
+/** Internal to the two checkout APIs. Keep every contradicted version for outcome candidates. */
+export function judgeListing(given: CheckoutPayments, options: { customerId?: string } = {}) {
+  const invalid = (reason: string, candidates: SumitBillingPayment[] = [], attempts: SumitBillingPayment[] = []) => ({
+    status: 'unknown' as const, reason, candidates, complete: false, listedFrom: null,
+    attempts: attempts.map((payment) => ({ payment, status: 'unknown' as const })),
+  });
+  // Judged on a plain copy: no getter, Proxy or overridden method of the caller's decides it.
+  const listing = snapshot(given);
+  const customerId = snapshot(options)?.customerId;
+  if (listing === null || !Array.isArray(listing.attempts) || !Array.isArray(listing.unattributed)) {
+    return invalid('the listing is not plain data');
+  }
+  if (customerId !== undefined && (typeof customerId !== 'string' || customerId === '')) return invalid('the expected customer is not an id');
+  // Every entry is a payment fact in form (a hole, a missing field, an undefined is never "none").
+  const facts = [...listing.attempts, ...listing.unattributed];
+  const malformed = facts.map(factProblem).filter((why) => why !== undefined);
+  if (malformed.length > 0) {
+    const good = (p: SumitBillingPayment) => factProblem(p) === undefined;
+    return invalid(`${malformed.length} entr(ies) are not payment facts: ${malformed[0]}`, facts.filter(good), listing.attempts.filter(good));
+  }
+  const from = timeOf(listing.window?.from);
+  const to = timeOf(listing.window?.to);
+  const listedFrom = timeOf(listing.listedFrom);
+  if (from === null || to === null || listedFrom === null) return invalid('the listing has no valid times', facts, listing.attempts);
+  const customers = new Set(listing.attempts.map((p) => p.customerId));
+  const conflict = customers.size > 1 ? `attempts on one page name customers ${[...customers].join(', ')}` : undefined;
+  const { unreadableIds, unreadable } = listing;
+  if (!Array.isArray(unreadableIds) || !unreadableIds.every((id) => typeof id === 'string')) {
+    return invalid(conflict ?? 'the listing does not say which rows could not be read', facts, listing.attempts);
+  }
+
+  // A missing page or an unread row without a known id could contradict any attempt.
+  const differ = differingIds(facts);
+  const shadowAll = listing.complete !== true || unreadable !== unreadableIds.length;
+  for (const id of unreadableIds) differ.add(id);
+  if (shadowAll) for (const p of listing.attempts) differ.add(p.paymentId);
+
+  const contradicted: SumitBillingPayment[] = [];
+  let reason: string | undefined;
+  const attempts: Array<{ payment: SumitBillingPayment; status: SumitBillingPayment['status'] }> = [];
+  const seen = new Set<string>();
+  for (const payment of listing.attempts) {
+    const why = attemptContradiction(payment, from, to, customerId, differ);
+    if (why !== undefined) {
+      contradicted.push(payment);
+      reason ??= `payment ${payment.paymentId} carries our reference, but ${why}`;
+    }
+    // Core merges versions by id but must see every customer, including conflicts on one id.
+    const key = `${payment.paymentId}:${payment.customerId}`;
+    if (!seen.has(key)) attempts.push({ payment, status: why === undefined ? payment.status : 'unknown' });
+    seen.add(key);
+  }
+  const complete = !conflict && !reason && listing.complete === true && unreadable === 0 && listing.unattributed.length === 0;
+  return { status: 'judged' as const, listing, listedFrom, facts, conflict, attempts, contradicted, reason, complete };
+}
+
 /**
  * Judges a checkout's payments against the total its page asked for. `customerId`: the SUMIT
  * customer the page was opened for, when the app knows it (one customer per user); without it,
  * attempts must still agree on one customer.
  */
 export function checkoutOutcome(given: CheckoutPayments, expected: SumitMoney, options: { customerId?: string } = {}): CheckoutOutcome {
-  // Judged on a plain copy: no getter, Proxy or overridden method of the caller's decides it.
-  const listing = snapshot(given);
-  const customerId = snapshot(options)?.customerId;
-  if (listing === null || !Array.isArray(listing.attempts) || !Array.isArray(listing.unattributed)) {
-    return { status: 'unknown', reason: 'the listing is not plain data', candidates: [] };
-  }
-  if (customerId !== undefined && (typeof customerId !== 'string' || customerId === '')) return { status: 'unknown', reason: 'the expected customer is not an id', candidates: [] };
-  // Every entry is a payment fact in form (a hole, a missing field, an undefined is never "none").
-  const facts = [...listing.attempts, ...listing.unattributed];
-  const malformed = facts.map((p, i) => [i, factProblem(p)] as const).filter(([, why]) => why !== undefined);
-  if (malformed.length > 0) {
-    const good = facts.filter((p) => factProblem(p) === undefined);
-    return { status: 'unknown', reason: `${malformed.length} entr(ies) are not payment facts: ${malformed[0]![1]}`, candidates: good };
-  }
-  const from = timeOf(listing.window?.from);
-  const to = timeOf(listing.window?.to);
-  const listedFrom = timeOf(listing.listedFrom);
-  const everything = [...listing.attempts, ...listing.unattributed];
-  if (from === null || to === null || listedFrom === null) return { status: 'unknown', reason: 'the listing has no valid times', candidates: everything };
-  const customers = new Set(listing.attempts.map((p) => p.customerId));
-  if (customers.size > 1) return { status: 'unknown', reason: `attempts on one page name customers ${[...customers].join(', ')}`, candidates: everything };
-  // Versions of one id anywhere in the listing: one carrying another reference is still this id.
-  const differ = differingIds(facts);
-  // A row that could not be read may be another version of any payment it could be: of the one
-  // its id names, or, when its id could not be read either, of every one.
-  const unreadableIds = listing.unreadableIds;
-  if (!Array.isArray(unreadableIds) || !unreadableIds.every((id) => typeof id === 'string')) return { status: 'unknown', reason: 'the listing does not say which rows could not be read', candidates: everything };
-  const unreadable = typeof listing.unreadable === 'number' ? listing.unreadable : Number.NaN;
-  const idless = !(unreadable >= unreadableIds.length);
-  // Rows never read (a listing cut short) are rows whose ids are unknown: they may be versions of
-  // any payment read, exactly as an unreadable row without an id.
-  const unseen = listing.complete !== true;
-  const shadowed = (id: string) => unreadableIds.includes(id) || unreadable > unreadableIds.length || idless || unseen;
-  for (const p of facts) if (shadowed(p.paymentId)) differ.add(p.paymentId);
-  const why = (p: SumitBillingPayment) => attemptContradiction(p, from, to, customerId, differ);
-  const contradicted = listing.attempts.filter((p) => why(p) !== undefined);
-  const clean = listing.attempts.filter((p) => why(p) === undefined);
-  // A payment listed twice is one payment: judged once.
-  const valid = byId(clean.filter((p) => judgedStatus(p) === 'succeeded'));
-  const declined = byId(clean.filter((p) => judgedStatus(p) === 'failed'));
+  const result = judgeListing(given, options);
+  if (result.status === 'unknown') return { status: 'unknown', reason: result.reason, candidates: result.candidates };
+  const { listing, listedFrom, facts, conflict, attempts, contradicted, reason } = result;
+  if (conflict) return { status: 'unknown', reason: conflict, candidates: facts };
+  const valid = attempts.filter((a) => a.status === 'succeeded').map((a) => a.payment);
+  const declined = attempts.filter((a) => a.status === 'failed').map((a) => a.payment);
   // An attempt of ours that contradicts itself may be any of them: no money outcome is decided
   // beside it. Valid attempts are decided only when no row left unread may be another version of
-  // them (see shadowed); otherwise they stay candidates of an `unknown` outcome.
+  // them (see shadowAll); otherwise they stay candidates of an `unknown` outcome.
   const candidates = [...valid, ...contradicted, ...listing.unattributed];
-  if (contradicted.length > 0) {
-    const p = contradicted[0]!;
-    return { status: 'unknown', reason: `payment ${p.paymentId} carries our reference, but ${why(p)}`, candidates };
-  }
+  if (reason) return { status: 'unknown', reason, candidates };
   if (valid.length > 1) return { status: 'paid_more_than_once', payments: valid };
   const wrong = valid.filter((p) => !sameMoney(p.amount, expected));
   if (wrong.length > 0) return { status: 'paid_wrong_amount', payments: wrong };
