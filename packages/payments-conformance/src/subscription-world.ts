@@ -23,7 +23,7 @@ export class SubscriptionWorld extends Sumit {
   provider = this.sumit;
   reversed: import('@nehorai/payments/core').RefundHandlers['reversed'] = async () => {};
   async refund(id: number, amountMinor: number) {
-    return this.runtime().refunds!.recordExternalRefund(key(id), {
+    return this.runtime().refunds.recordExternalRefund(key(id), {
       by: 'operator',
       amountMinor,
       currency: 'ILS',

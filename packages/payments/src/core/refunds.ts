@@ -2,7 +2,8 @@ import { DAY, HOUR } from './periods.js';
 import { alertEffect } from './effects.js';
 import type { PaymentFact, PaymentsRecord } from './records.js';
 import type { SubscriptionPolicy } from './subscriptions.js';
-import { applyReversal } from './apply-reversal.js';
+import type { PaymentsStorage } from './storage.js';
+import { applyReversal, mayHaveDelivered } from './apply-reversal.js';
 import {
   refundableBalance,
   reversedMinor,
@@ -10,7 +11,7 @@ import {
   type RefundRequest,
   type Reversal,
   type ReversalProof,
-  type ReversalStorage,
+  normalizePayment,
 } from './reversals.js';
 
 function text(value: string) {
@@ -87,7 +88,7 @@ function reminder(r: Reversal, reason: 'reversal_due' | 'reversal_conflict', now
   return alertEffect(`${prefix}${reason}:${r.id}:${r.version}`, { reason, checkoutId: null, paymentId: null, detail: r.id }, now);
 }
 
-export async function remindOperators(storage: ReversalStorage, now: number, limit: number) {
+export async function remindOperators(storage: PaymentsStorage, now: number, limit: number) {
   for (const r of await storage.dueReversals(now, limit)) {
     const next = { ...r, version: r.version + 1, nextCheckAtMs: now + DAY };
     if (next.state === 'sent') next.state = 'unknown';
@@ -99,7 +100,7 @@ type Decision = { record: Reversal; writes: PaymentsRecord[] } | null;
 type Decide = (fact: PaymentFact, old: Reversal | null, id: string, at: number) => Promise<Decision>;
 const replay = (record: Reversal) => ({ record, writes: [] });
 
-export function manualRefunds(storage: ReversalStorage, clock: () => number, policy?: SubscriptionPolicy) {
+export function manualRefunds(storage: PaymentsStorage, clock: () => number, hasHandler: boolean, policy?: SubscriptionPolicy) {
   // An operator may act only on a successful claim. A thrown commit is never retried here.
   async function update(key: { paymentKey: string; suffix: string } | { id: string }, decide: Decide) {
     for (let n = 0; n < 5; n++) {
@@ -108,8 +109,20 @@ export function manualRefunds(storage: ReversalStorage, clock: () => number, pol
       const prior = 'id' in key ? await storage.get('reversal', key.id) : null;
       const paymentKey = 'paymentKey' in key ? key.paymentKey : prior?.paymentKey;
       if (!paymentKey) return null;
-      const fact = await storage.get('payment', paymentKey);
-      if (!fact?.succeeded || !Number.isSafeInteger(fact.payment.amountMinor) || fact.payment.amountMinor <= 0) return null;
+      const stored = await storage.get('payment', paymentKey);
+      if (!stored || !Number.isSafeInteger(stored.payment.amountMinor) || stored.payment.amountMinor <= 0) return null;
+      const checkout = stored.succeeded === undefined && stored.checkoutId ? await storage.get('checkout', stored.checkoutId) : null;
+      const fact = normalizePayment(stored, checkout?.payments.find((p) => p.payment.paymentId === stored.payment.paymentId)?.everSucceeded);
+      // A named external refund with an amount can settle a contradictory renewal.
+      if (
+        !fact.succeeded &&
+        'suffix' in key &&
+        key.suffix.startsWith('external:') &&
+        fact.disposition.status === 'held' &&
+        fact.evidence?.lookup.shown === 'contradictory'
+      )
+        fact.succeeded = true;
+      if (!fact.succeeded) return null;
       const { provider, merchantAccount } = fact.account;
       const id = 'id' in key ? key.id : `${provider}:${merchantAccount}:${key.suffix}`;
       const old = prior ?? (await storage.get('reversal', id));
@@ -117,9 +130,13 @@ export function manualRefunds(storage: ReversalStorage, clock: () => number, pol
         await storage.commit([reminder(old, 'reversal_conflict', clock(), 'mismatch:')]);
         return null;
       }
+      const needsHandler = !hasHandler && (await mayHaveDelivered(storage, fact));
+      if (needsHandler && !old) return { state: 'reversed_handler_required' as const, id };
       const decision = await decide({ ...fact, version: fact.version + 1 }, old, id, clock());
       if (!decision) return null;
       if (decision.writes.length) {
+        if (needsHandler && old?.state !== decision.record.state && ['sent', 'lost', 'proven'].includes(decision.record.state))
+          return 'id' in key ? null : { state: 'reversed_handler_required' as const, id };
         const next = decision.writes.find((w) => w.type === 'payment')!;
         if (!conflicting(fact) && conflicting(next)) decision.writes.push(reminder(decision.record, 'reversal_conflict', clock()));
       }

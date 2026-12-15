@@ -1,5 +1,4 @@
 import type { Order, PaymentFact, ProviderAccount } from './records.js';
-import type { PaymentsStorage } from './storage.js';
 
 export interface PaymentBalance {
   succeeded: boolean;
@@ -14,7 +13,29 @@ export function initialBalance(succeeded: boolean): PaymentBalance {
   return { succeeded, reservedMinor: 0, refundedMinor: 0, disputedMinor: 0, chargedBackMinor: 0, reversalVersion: 0 };
 }
 
-export function reversedMinor(f: PaymentBalance) {
+// Older records have only the disposition and the evidence used to decide it.
+export function normalizePayment(f: PaymentFact, everSucceeded = false): PaymentFact {
+  const d = f.disposition;
+  const hold = d.status === 'held' ? d.hold : null;
+  const returned = hold?.resolution?.action === 'refunded';
+  const succeeded =
+    returned ||
+    everSucceeded ||
+    d.status === 'fulfilled' ||
+    (f.evidence ? f.evidence.lookup.shown === 'succeeded' : !!hold && hold.reason !== 'unclear');
+  return {
+    ...f,
+    succeeded: f.succeeded ?? succeeded,
+    reservedMinor: f.reservedMinor ?? 0,
+    disputedMinor: f.disputedMinor ?? 0,
+    refundedMinor: f.refundedMinor ?? (returned ? f.payment.amountMinor : 0),
+    chargedBackMinor: f.chargedBackMinor ?? 0,
+    reversalVersion: f.reversalVersion ?? 0,
+  };
+}
+
+export function reversedMinor(payment: PaymentFact) {
+  const f = normalizePayment(payment);
   return f.refundedMinor + f.chargedBackMinor;
 }
 
@@ -22,7 +43,8 @@ export function fullyReversed(f: PaymentFact) {
   return reversedMinor(f) > 0 && reversedMinor(f) >= f.payment.amountMinor;
 }
 
-export function refundableBalance(f: PaymentFact) {
+export function refundableBalance(payment: PaymentFact) {
+  const f = normalizePayment(payment);
   return !f.succeeded || f.disputedMinor ? 0 : Math.max(0, f.payment.amountMinor - reversedMinor(f) - f.reservedMinor);
 }
 
@@ -94,9 +116,4 @@ export interface ReversedTask {
 export interface RefundHandlers {
   /** Serialize with fulfil and periodPaid by paymentKey. Persist the cumulative target even before delivery. */
   reversed(task: ReversedTask & { key: string }): Promise<void | 'incomplete'>;
-}
-
-export interface ReversalStorage extends PaymentsStorage {
-  dueReversals(nowMs: number, limit: number): Promise<Reversal[]>;
-  reversalsForPayment(paymentKey: string): Promise<Reversal[]>;
 }

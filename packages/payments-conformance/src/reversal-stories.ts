@@ -106,9 +106,9 @@ export function reversalStories(
   describe(target.name + ' reversals', () => {
     story(
       'two reservations for the last balance',
-      async (w) => ['a', 'b'].map((id) => w.run((r) => r.refunds!.requestRefund(request(id, 3000)), commits)),
+      async (w) => ['a', 'b'].map((id) => w.run((r) => r.refunds.requestRefund(request(id, 3000)), commits)),
       async (w) => {
-        const api = w.runtime().refunds!;
+        const api = w.runtime().refunds;
         await api.requestRefund(request('a', 3000));
         await api.requestRefund(request('b', 3000));
         assert.equal((await w.storage.reversalsForPayment(key(1))).length, 1, 'missing reservation');
@@ -118,9 +118,9 @@ export function reversalStories(
     story(
       'one permission even after losing the claim or the proof',
       async (w) => {
-        const r = (await w.runtime().refunds!.requestRefund(request('a')))!;
+        const r = (await w.runtime().refunds.requestRefund(request('a')))!;
         const act: Job = async (runtime) => {
-          const api = runtime.refunds!;
+          const api = runtime.refunds;
           if (!(await api.claimRefund(r.id, 'staff'))) return;
           assert.equal(w.returned.size, 0, 'second send');
           w.returned.set('money', 4900);
@@ -129,7 +129,7 @@ export function reversalStories(
         return [w.run(act, commits), w.run(act, commits)];
       },
       async (w) => {
-        const api = w.runtime().refunds!;
+        const api = w.runtime().refunds;
         w.advance(w.nowMs + 2 * HOUR);
         await w.drain();
         const [r] = await w.storage.reversalsForPayment(key(1));
@@ -144,31 +144,31 @@ export function reversalStories(
     story(
       'withdrawal racing dispatch',
       async (w) => {
-        const r = (await w.runtime().refunds!.requestRefund(request('a')))!;
-        return [w.run((x) => x.refunds!.claimRefund(r.id, 'one'), commits), w.run((x) => x.refunds!.withdrawRefund(r.id, 'two'), commits)];
+        const r = (await w.runtime().refunds.requestRefund(request('a')))!;
+        return [w.run((x) => x.refunds.claimRefund(r.id, 'one'), commits), w.run((x) => x.refunds.withdrawRefund(r.id, 'two'), commits)];
       },
       async (w) => {
         const [r] = await w.storage.reversalsForPayment(key(1));
         assert(!(r.claimed && r.withdrawn));
-        if (r.claimed) assert.equal(await w.runtime().refunds!.withdrawRefund(r.id, 'staff'), null);
+        if (r.claimed) assert.equal(await w.runtime().refunds.withdrawRefund(r.id, 'staff'), null);
       }
     );
     story(
       'two operators present the same evidence',
       async (w) => {
-        const api = w.runtime().refunds!;
+        const api = w.runtime().refunds;
         w.returned.set('one', 1000);
         const jobs: Party[] = [];
         for (const name of ['a', 'b']) {
           const r = (await api.requestRefund(request(name, 1000)))!;
           assert(await api.claimRefund(r.id, name));
-          jobs.push(w.run((x) => x.refunds!.recordProof(r.id, 'proven', proof('one', 1000)), commits));
+          jobs.push(w.run((x) => x.refunds.recordProof(r.id, 'proven', proof('one', 1000)), commits));
         }
         return jobs;
       },
       async (w) => {
         const rows = await w.storage.reversalsForPayment(key(1));
-        for (const r of rows) await w.runtime().refunds!.recordProof(r.id, 'proven', proof('one', 1000));
+        for (const r of rows) await w.runtime().refunds.recordProof(r.id, 'proven', proof('one', 1000));
         const found = await w.storage.reversalsForPayment(key(1));
         assert.equal(found.filter((r) => r.state === 'proven').length, 1, 'reused evidence');
       }
@@ -176,14 +176,14 @@ export function reversalStories(
     story(
       'dispute blocks a claim and closes once',
       async (w) => {
-        const api = w.runtime().refunds!;
+        const api = w.runtime().refunds;
         const r = (await api.requestRefund(request('a')))!;
         await api.recordChargeback(key(1), 'open', proof('case'));
         assert.equal(await api.claimRefund(r.id, 'staff'), null);
-        return (['won', 'lost'] as const).map((state) => w.run((x) => x.refunds!.recordChargeback(key(1), state, proof('case')), commits));
+        return (['won', 'lost'] as const).map((state) => w.run((x) => x.refunds.recordChargeback(key(1), state, proof('case')), commits));
       },
       async (w) => {
-        const api = w.runtime().refunds!;
+        const api = w.runtime().refunds;
         await api.recordChargeback(key(1), 'lost', proof('case'));
         const [dispute] = (await w.storage.reversalsForPayment(key(1))).filter((r) => r.kind === 'chargeback');
         assert(['won', 'lost'].includes(dispute.state));
@@ -196,14 +196,14 @@ export function reversalStories(
         const jobs: Party[] = [];
         for (const reference of ['a', 'b']) {
           w.returned.set(reference, 2000);
-          const r = (await w.runtime().refunds!.recordExternalRefund(key(1), proof(reference, 2000)))!;
-          jobs.push(w.run((x) => x.refunds!.recordCreditNote(r.id, { decision: 'issued', documentId: 'doc', by: 'staff' }), commits));
+          const r = (await w.runtime().refunds.recordExternalRefund(key(1), proof(reference, 2000)))!;
+          jobs.push(w.run((x) => x.refunds.recordCreditNote(r.id, { decision: 'issued', documentId: 'doc', by: 'staff' }), commits));
         }
         return jobs;
       },
       async (w) => {
         const rows = await w.storage.reversalsForPayment(key(1));
-        for (const r of rows) await w.runtime().refunds!.recordCreditNote(r.id, { decision: 'issued', documentId: 'doc', by: 'staff' });
+        for (const r of rows) await w.runtime().refunds.recordCreditNote(r.id, { decision: 'issued', documentId: 'doc', by: 'staff' });
         const due = await w.storage.dueReversals(w.nowMs + DAY, 2);
         assert.equal(due.length, 1);
         assert.equal((await w.first()).stop, null);
@@ -217,7 +217,7 @@ export function reversalStories(
         return [
           w.run(
             async (x) => {
-              await x.refunds!.recordExternalRefund(key(1), proof('one'));
+              await x.refunds.recordExternalRefund(key(1), proof('one'));
               await w.runDueJob(x);
             },
             [...commits, 'reversed']
@@ -225,7 +225,7 @@ export function reversalStories(
         ];
       },
       async (w) => {
-        assert(await w.runtime().refunds!.recordExternalRefund(key(1), proof('one')));
+        assert(await w.runtime().refunds.recordExternalRefund(key(1), proof('one')));
         await w.recover();
         assert.equal(w.entitlement, (await w.first()).periods[0].reversedAtMs);
         if ((await w.first()).order?.state === 'exists') {
@@ -246,13 +246,13 @@ export function reversalStories(
         await w.drain();
         w.deferPeriod = null;
         const reverse: Job = async (x) => {
-          await x.refunds!.recordExternalRefund(key(2), proof('later'));
+          await x.refunds.recordExternalRefund(key(2), proof('later'));
           await w.runDueJob(x);
         };
         return [w.run(w.runDueJob, ['beforePeriodPaid', 'periodPaid']), w.run(reverse, ['reversal', 'reversed'])];
       },
       async (w) => {
-        assert(await w.runtime().refunds!.recordExternalRefund(key(2), proof('later')));
+        assert(await w.runtime().refunds.recordExternalRefund(key(2), proof('later')));
         await w.recover();
         assert.equal(w.recovered.get(key(2)), 4900);
         assert(!(await w.buyer()).owed.some((o) => o.kind === 'refund' && !o.resolution));
@@ -265,10 +265,10 @@ export function reversalStories(
         w.advance(february);
         await w.drain();
         w.returned.set('old', 4900);
-        return [w.run((x) => x.refunds!.recordExternalRefund(key(1), proof('old')), commits)];
+        return [w.run((x) => x.refunds.recordExternalRefund(key(1), proof('old')), commits)];
       },
       async (w) => {
-        await w.runtime().refunds!.recordExternalRefund(key(1), proof('old'));
+        await w.runtime().refunds.recordExternalRefund(key(1), proof('old'));
         const sub = await w.first();
         assert.equal(sub.status, 'live');
         assert.equal(sub.stop, null);

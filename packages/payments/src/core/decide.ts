@@ -190,7 +190,7 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
     seen.decision = disposition === 'fulfilled' ? 'fulfilled' : 'held';
     records.push({
       type: 'payment',
-      ...initialBalance(seen.shown === 'succeeded'),
+      ...initialBalance(seen.everSucceeded),
       id,
       version: 1,
       account: before.account,

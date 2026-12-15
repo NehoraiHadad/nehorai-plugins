@@ -1,5 +1,5 @@
 import { manualRefunds, remindOperators } from './refunds.js';
-import { fullyReversed, reversedMinor, type RefundHandlers, type ReversalStorage } from './reversals.js';
+import { fullyReversed, normalizePayment, reversedMinor, type RefundHandlers } from './reversals.js';
 import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOwed, type Change } from './lifecycle.js';
 import { retryOrder } from './orders.js';
 import { admitHeld, type Override } from './renewal.js';
@@ -17,12 +17,12 @@ interface CommonOptions<Page> {
   app: string;
   provider: CheckoutProvider<Page>;
   handlers: EffectHandlers;
+  refunds?: RefundHandlers;
   policy?: CheckoutPolicy;
   now?: () => number;
 }
 
 export type PaymentsOptions<Page> = CommonOptions<Page> &
-  ({ refunds?: never } | { refunds: RefundHandlers; storage: ReversalStorage }) &
   (
     | { storage: PaymentsStorage; subscriptions?: never; subscriptionHandlers?: never }
     | { storage: SubscriptionStorage; subscriptions: SubscriptionOptions; subscriptionHandlers: SubscriptionHandlers }
@@ -65,8 +65,7 @@ function assertNever(task: never): never {
 export function createPayments<Page>(options: PaymentsOptions<Page>) {
   const { app, storage, provider, handlers, policy, subscriptions, subscriptionHandlers, now = Date.now } = options;
 
-  if (options.refunds && typeof options.refunds.reversed !== 'function') throw TypeError('Refunds require a reversed handler');
-  const refunds = options.refunds ? manualRefunds(options.storage, now, subscriptions?.policy) : null;
+  const refunds = manualRefunds(storage, now, !!options.refunds?.reversed, subscriptions?.policy);
 
   async function reversed(id: string) {
     const fact = await storage.get('payment', id);
@@ -156,7 +155,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
           if (rows.length !== 1 || rows[0].shown !== 'succeeded') continue;
           const fact = await storage.get('payment', paymentKey(checkout.account, seen.payment.paymentId));
           if (fact && !fact.succeeded && fact.checkoutId === checkout.id && fact.disposition.status === 'held')
-            decision.writes.push({ ...fact, version: fact.version + 1, succeeded: true, payment: factsOf(rows[0].payment) });
+            decision.writes.push({ ...normalizePayment(fact), version: fact.version + 1, succeeded: true, payment: factsOf(rows[0].payment) });
         }
       }
       // A late hold can arrive after the subscriber stopped checking this checkout.
@@ -277,7 +276,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     }
     if (now() >= deadlineMs) return run;
     if (subscriptions) await worker().run(deadlineMs, limit, run.errors);
-    if (options.refunds && now() < deadlineMs) {
+    if (now() < deadlineMs) {
       try {
         await remindOperators(options.storage, now(), limit);
       } catch (error) {
@@ -303,7 +302,8 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
    */
   async function resolveHold({ paymentKey: id, action, by, note, period, override }: ResolveHoldInput): Promise<boolean> {
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
-      const fact = await storage.get('payment', id);
+      const stored = await storage.get('payment', id);
+      const fact = stored && normalizePayment(stored);
       if (fact?.disposition.status !== 'held' || fact.disposition.hold.resolution !== null) return false;
       if (action !== 'fulfilled' && action !== 'dismissed') return false;
       if (fact.reservedMinor || fact.disputedMinor || reversedMinor(fact)) return false;

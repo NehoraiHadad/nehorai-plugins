@@ -14,7 +14,6 @@ import type {
   PendingPayment,
   ProviderAccount,
   Reversal,
-  ReversalStorage,
   RecordOf,
   RecordType,
   Subscriber,
@@ -101,7 +100,7 @@ function fromSnapshot<T extends PaymentsRecord>(snap: DocumentSnapshot): T {
 export function createFirestorePaymentsStorage(
   db: Firestore,
   options: FirestorePaymentsStorageOptions = {}
-): SubscriptionStorage & ReversalStorage {
+): SubscriptionStorage {
   const prefix = options.collection ?? DEFAULT_COLLECTION;
   checkCollectionPrefix(prefix);
 

@@ -10,4 +10,4 @@
 "@nehorai/payments-sumit": patch
 ---
 
-Track manual refunds, disputes and credit notes. Replace refund notes on holds and owed entries with proof. Apply the third Postgres migration before enabling refunds. Update adapter peer ranges for the new core.
+Track manual refunds, disputes and credit notes. Replace refund notes on holds and owed entries with proof. Apply the third Postgres migration before upgrading any app. Update adapter peer ranges for the new core.

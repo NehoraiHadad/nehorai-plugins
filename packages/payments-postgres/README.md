@@ -7,6 +7,8 @@ Run the exported SQL files in order, each once, in one transaction, as the migra
 - `@nehorai/payments-postgres/sql/0002_payments_subscriptions.sql`
 - `@nehorai/payments-postgres/sql/0003_payments_reversals.sql`
 
+Migration 0003 is required even without a reversal handler.
+
 Keep `payments_core` outside PostgREST's exposed schemas.
 Only the eleven `public.payments_core_*` functions need to be reachable.
 

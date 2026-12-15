@@ -26,14 +26,13 @@ import {
   type Subscriber,
   type Subscription,
   type SubscriptionStorage,
-  type ReversalStorage,
 } from '@nehorai/payments/core';
 import { DAY, everyInterleaving, HOUR, MINUTE, toEnd, World, type Party } from './storage-world.js';
 
 export interface StorageSuiteTarget {
   name: string;
   /** An empty storage, each time it is called. Called thousands of times, unless `sample` is set. */
-  create: () => Promise<SubscriptionStorage & ReversalStorage> | (SubscriptionStorage & ReversalStorage);
+  create: () => Promise<SubscriptionStorage> | SubscriptionStorage;
   /** For a real database: tell each story in this many random orders instead of all of them. */
   sample?: number;
   /** Per test, in milliseconds. Default 120 000. */

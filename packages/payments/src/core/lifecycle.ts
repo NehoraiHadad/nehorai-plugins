@@ -1,4 +1,4 @@
-import { fullyReversed } from './reversals.js';
+import { normalizePayment, fullyReversed } from './reversals.js';
 import { cancelCheckout, openCheckout, type OpenCheckoutInput } from './checkout.js';
 import { alertEffect, newEffect } from './effects.js';
 import { DAY, HOUR, instant, periodEnd, scheduleFor } from './periods.js';
@@ -203,7 +203,7 @@ export function firstPayment(change: Change, sub: Subscription, checkout: Checko
   }
   const key = paymentKey(s.account, checkout.winningPaymentId!);
   const fact = facts.find((f) => f.id === key)!;
-  writes.push({ ...fact, version: fact.version + 1, subscription: { subjectId: s.id, sequence: sub.sequence, period: 0 } });
+  writes.push({ ...normalizePayment(fact), version: fact.version + 1, subscription: { subjectId: s.id, sequence: sub.sequence, period: 0 } });
   if (fullyReversed(fact)) {
     sub.status = 'ended';
     sub.endedReason = 'reversed';

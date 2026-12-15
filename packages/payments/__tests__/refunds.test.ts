@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest';
-import { createPayments, refundableBalance, type ReversedTask } from '../src/core/index.js';
+import { createPayments, initialBalance, refundableBalance, type ReversedTask } from '../src/core/index.js';
 import { DAY, HOUR } from '../src/core/periods.js';
 import { fixture, input, listed, proof } from './runtime-fixture.js';
 
@@ -11,15 +11,27 @@ async function sale(amount = 500) {
   await f.runtime.startCheckout(input);
   await f.runtime.settle('a.1');
   const fact = async () => (await f.storage.get('payment', paymentKey))!;
-  return { ...f, api: f.runtime.refunds!, fact };
+  return { ...f, api: f.runtime.refunds, fact };
 }
 
-it('keeps legacy apps working and rejects a missing handler when enabled', () => {
-  const { storage, provider, handlers } = fixture();
-  const options = { app: 'test', storage, provider, handlers };
-  expect(createPayments(options).refunds).toBeNull();
-  // @ts-expect-error A refund-enabled runtime must handle recovery.
-  expect(() => createPayments({ ...options, refunds: {} })).toThrow('reversed');
+it('records undelivered money without a recovery handler and refuses a possible delivery before reserving', async () => {
+  const { storage, provider, handlers, fact } = await sale();
+  const { refunds } = createPayments({ app: 'app', storage, provider, handlers });
+  expect((await refunds.requestRefund(request))?.state).toBe('reversed_handler_required');
+  expect((await refunds.recordExternalRefund(paymentKey, proof()))?.state).toBe('reversed_handler_required');
+  expect(await storage.reversalsForPayment(paymentKey)).toEqual([]);
+  expect(refundableBalance(await fact())).toBe(500);
+  expect((await refunds.recordExternalRefund('sim:test:2', proof()))?.state).toBe('proven');
+  expect(await storage.openHolds(5)).toEqual([]);
+});
+
+it('retains success across conflicting observations', async () => {
+  const f = fixture();
+  await f.runtime.startCheckout(input);
+  f.payments.push(listed(), listed('1', 500, 'declined'));
+  f.clock.ms += 100 * DAY;
+  await f.runtime.settle('a.1');
+  expect((await f.runtime.refunds.recordExternalRefund(paymentKey, proof()))?.state).toBe('proven');
 });
 
 it.each([
@@ -118,10 +130,14 @@ it('allows only a later proven checkout payment to be refunded', async () => {
   f.clock.ms += 100 * DAY;
   await f.runtime.settle('a.1');
   expect(await f.storage.get('payment', paymentKey)).toMatchObject({ succeeded: false });
-  expect(await f.runtime.refunds!.requestRefund(request)).toBeNull();
+  expect(await f.runtime.refunds.requestRefund(request)).toBeNull();
+  const legacy = (await f.storage.get('payment', paymentKey))!;
+  for (const field of Object.keys(initialBalance(true))) Reflect.deleteProperty(legacy, field);
+  expect(await f.storage.commit([{ ...legacy, version: legacy.version + 1 }])).toBe(true);
   f.payments[0] = listed('1');
   await f.runtime.settle('a.1');
-  expect(await f.runtime.refunds!.requestRefund(request)).toBeTruthy();
+  expect(await f.runtime.refunds.requestRefund(request)).toMatchObject({ state: 'requested' });
+  expect(await f.storage.get('payment', paymentKey)).toMatchObject({ ...initialBalance(true), reservedMinor: 500 });
 });
 
 it('records actual excess loss once, never offers a negative amount and alerts on incomplete recovery', async () => {
@@ -197,7 +213,7 @@ it('suppresses an undelivered fulfil after full proof even if the return worker 
   };
   await expect(f.runtime.settle('a.1')).rejects.toThrow('lost acknowledgement');
   f.storage.commit = commit;
-  expect(await f.runtime.refunds!.recordExternalRefund(paymentKey, proof())).toBeTruthy();
+  expect(await f.runtime.refunds.recordExternalRefund(paymentKey, proof())).toBeTruthy();
   await f.sweep();
   expect(f.grants.size).toBe(0);
   expect((await f.runtime.settle('a.1'))?.fulfilled).toBe(false);

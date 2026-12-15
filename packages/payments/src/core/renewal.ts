@@ -1,4 +1,4 @@
-import { initialBalance, reversedMinor } from './reversals.js';
+import { normalizePayment, initialBalance, reversedMinor } from './reversals.js';
 import { alertEffect } from './effects.js';
 import { alert, edit, grant, owe, publish, type Change } from './lifecycle.js';
 import { DAY, HOUR, instant, periodAt } from './periods.js';
@@ -68,7 +68,7 @@ export function decidePayment(
 ): PaymentsRecord[] {
   if (before.nextCheckAtMs === null) return [];
   // Only an undecided renewal may replace its earlier evidence.
-  if (previous && (!previous.evidence || proven(previous.evidence.lookup))) {
+  if (previous && (previous.succeeded || !previous.evidence || proven(previous.evidence.lookup))) {
     return [{ ...before, version: before.version + 1, nextCheckAtMs: null }];
   }
   const aged = now >= before.firstSeenAtMs + 7 * DAY;
@@ -138,6 +138,7 @@ export function admitHeld(
   resolution: NonNullable<Hold['resolution']>,
   policy: SubscriptionPolicy
 ): PaymentsRecord[] | null {
+  fact = normalizePayment(fact);
   const { subscription: link, disposition, evidence } = fact;
   if (
     fact.reservedMinor > 0 || fact.disputedMinor > 0 || reversedMinor(fact) > 0 ||

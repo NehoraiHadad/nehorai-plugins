@@ -4,7 +4,6 @@ import type {
   PaymentFact,
   PendingPayment,
   Reversal,
-  ReversalStorage,
   RecordOf,
   RecordType,
   Subscriber,
@@ -14,7 +13,7 @@ import type {
 type Call = (fn: string, args: Record<string, unknown>) => Promise<unknown>;
 
 /** The caller returns the RPC result (an array for SETOF) and throws on database errors. */
-export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage & ReversalStorage {
+export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage {
   return {
     commit: (records) => call('payments_core_commit', { records }) as Promise<boolean>,
     get: <T extends RecordType>(type: T, id: string) =>

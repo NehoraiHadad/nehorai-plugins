@@ -5,6 +5,16 @@ import type { PaymentsStorage } from './storage.js';
 import type { SubscriptionPolicy } from './subscriptions.js';
 import { fullyReversed, reversedMinor, type Reversal } from './reversals.js';
 
+export async function mayHaveDelivered(db: PaymentsStorage, fact: PaymentFact) {
+  const { disposition, subscription } = fact;
+  if (disposition.status !== 'fulfilled' && !(disposition.status === 'held' && disposition.hold.resolution?.action === 'fulfilled')) return false;
+  if (!subscription) return true;
+  const effect = await db.get('effect', 'period_paid:' + fact.id);
+  if (effect) return effect.result !== 'blocked' && effect.result !== 'superseded';
+  const subscriber = await db.get('subscriber', subscription.subjectId);
+  return !subscriber?.owed.some((entry) => entry.paymentKey === fact.id && entry.kind === 'refund');
+}
+
 /** The caller commits the proof, fact, subscriber and outbox together. */
 export async function applyReversal(
   db: PaymentsStorage,
@@ -15,8 +25,7 @@ export async function applyReversal(
   policy?: SubscriptionPolicy
 ) {
   const { disposition, subscription: link } = fact;
-  const delivered = disposition.status === 'fulfilled' || (disposition.status === 'held' && disposition.hold.resolution?.action === 'fulfilled');
-  if (delivered) {
+  if (await mayHaveDelivered(db, fact)) {
     const checkout = fact.checkoutId ? await db.get('checkout', fact.checkoutId) : null;
     if (!checkout && !link) throw Error('Missing original order');
     writes.push(
