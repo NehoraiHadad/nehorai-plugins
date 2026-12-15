@@ -154,7 +154,7 @@ type OrderResult<T> = ProviderResult<T, 'not_sent' | 'unauthorized' | 'invalid_r
 export interface SubscriptionProvider {
   /** One send only. Preserve the provider's evidence on an unknown outcome. */
   createOrder(terms: OrderTerms, item: Plan['item']): Promise<OrderResult<{ recurringItemId: string }>>;
-  cancelOrder(recurringItemId: string): Promise<OrderResult<Record<string, string>>>;
+  cancelOrder(recurringItemId: string, customerId: string): Promise<OrderResult<Record<string, string>>>;
   /** Return all items. An incomplete read cannot prove a unique reference. */
   listOrders(customerId: string): Promise<ReadResult<RecurringItem[]>>;
   listPayments(fromMs: number, throughMs: number): Promise<ReadResult<Listing<RenewalRow>>>;

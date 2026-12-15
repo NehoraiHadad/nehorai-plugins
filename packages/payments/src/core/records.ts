@@ -49,6 +49,8 @@ export interface Order {
 export interface ProviderPayment {
   /** The provider's own id of the payment, read from the payment itself and never from a URL. */
   paymentId: string;
+  /** Adapter evidence needed to compare a renewal listing with a later lookup, even after a restart. */
+  listingEvidence?: string;
   amountMinor: number;
   currency: string;
   /** When it was made, as the provider wrote it. */

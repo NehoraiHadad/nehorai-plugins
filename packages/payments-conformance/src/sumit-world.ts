@@ -128,9 +128,10 @@ export class Sumit extends World {
       }
       return providerError('unknown_outcome', 'timeout');
     },
-    cancelOrder: async (id) => {
+    cancelOrder: async (id, customerId) => {
       this.cancels.push(id);
       const item = this.items.find((i) => i.id === id)!;
+      if (item.terms.customerId !== customerId) return providerError('invalid_request', 'Wrong customer');
       item.status = 'canceled';
       item.providerStatus = 9;
       return this.loseCancel ? providerError('unknown_outcome', 'timeout') : providerOk({});
