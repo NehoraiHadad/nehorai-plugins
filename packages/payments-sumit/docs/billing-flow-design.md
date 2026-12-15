@@ -110,7 +110,12 @@ Judgement:
   valid payment in the approval form, closed (`Status` "000", an authorization number of
   printable characters, a description absent or ` (קוד 000)`); `failed` only for a clean
   decline; `unknown` for anything else, `getPayment` included. SUMIT's own flag is kept as
-  `validPayment`. UNVERIFIED until the owner's paid page is recorded (checklist section 1).
+  `validPayment`. Recorded on an approved payment on 2026-12-15 (checklist section 1).
+- `payments/list` shows an approved payment with `AuthNumber` null and `DocumentID` 0 (recorded
+  2026-12-15); only `payments/get` states them. So the listing finds the attempts, and each valid
+  one of ours is then read with `payments/get` (one more request each) and judged whole. When that
+  read fails, or differs from the row in anything the row states, the outcome is `unknown`. A
+  listed standing-order payment is not called contradictory for the missing number.
 - A checkout attempt that contradicts itself, belongs to a standing order, is dated outside the
   window listed (to the digit, past the millisecond), or names another customer than the other
   attempts or than the one the app expects (`checkoutOutcome(listing, amount, { customerId })`)

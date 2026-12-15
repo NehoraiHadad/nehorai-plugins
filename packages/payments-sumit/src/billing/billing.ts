@@ -8,14 +8,13 @@
  * value by value before the first `await`, and the copy is what is checked, sent and judged
  * against.
  *
- * UNVERIFIED until the SUMIT test organization shows it (docs/sandbox-checklist.md): an approved
- * payment on the page (its return, its `ExternalIdentifier`, its saved method); what
+ * UNVERIFIED until the SUMIT test organization shows it (docs/sandbox-checklist.md): what
  * `recurring/charge` answers for a later `Date_Start`; that a pinned `PaymentMethod.ID` is the
  * card charged; the paging and time zone of `/billing/payments/list/`.
  */
 import { providerError, providerOk, type Lookup, type MutationResult, type ReadResult } from '@nehorai/payments';
 import { SUMIT_API_BASE } from '../sumit-types.js';
-import { classifyCheckoutPayments, isWellFormedReference, isOtherReference } from './checkout.js';
+import { attemptsToRead, classifyCheckoutPayments, isOtherReference, isWellFormedReference, withWholePayment } from './checkout.js';
 import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
@@ -273,7 +272,7 @@ export class SumitBilling {
     const range = { Date_From: new Date(fromMs).toISOString(), Date_To: new Date(toMs).toISOString() };
 
     const listedFrom = new Date();
-    const payments: SumitBillingPayment[] = [];
+    let payments: SumitBillingPayment[] = [];
     const seen = new Set<string>();
     let unreadable = 0;
     const unreadableIds: string[] = [];
@@ -334,6 +333,12 @@ export class SumitBilling {
       // A page promising more but shorter than a full one cannot be continued safely.
       if (page.rows.length !== PAGE_ROWS) break;
       offset += PAGE_ROWS;
+    }
+    // A listing leaves out the authorization number, which is what proves an approval. A payment
+    // that cannot be read whole stays as listed, and checkoutOutcome then says unknown.
+    for (const id of attemptsToRead(reference, payments)) {
+      const whole = await this.getPaymentUnsafe(id);
+      if (whole.ok) payments = withWholePayment(payments, whole.value);
     }
     return providerOk({ listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) }, complete, unreadable, unreadableIds, ...classifyCheckoutPayments(reference, payments) });
   }

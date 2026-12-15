@@ -170,7 +170,11 @@ export interface CheckoutPayments {
    * ours, of any payment, so `unreadable > unreadableIds.length` decides no money outcome.
    */
   unreadableIds: string[];
-  /** Every payment carrying our reference, valid or not: every attempt on the page. */
+  /**
+   * Every payment carrying our reference, valid or not: every attempt on the page. A valid one is
+   * completed by payments/get (a listing leaves out its authorization number and document); one
+   * that could not be read there, or read differently, proves nothing and keeps the outcome open.
+   */
   attempts: SumitBillingPayment[];
   /**
    * Payments that may be ours though they do not carry our reference: valid ones, and ones that

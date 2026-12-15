@@ -1,9 +1,9 @@
 /**
  * Synthetic SUMIT answers in the shapes the swagger (2026-12-14) and the live recordings
- * (sumit-live.ts) show. A valid payment on the page is not recorded yet (no test card has been
- * approved), so its shape is the recorded decline with ValidPayment true and an approval.
+ * (sumit-live.ts) show. An approved payment has two shapes: payments/get
+ * shows it whole, payments/list without its authorization number and document (listedForm).
  */
-import { CARD_TOKEN, liveBillingDecline } from './sumit-live.js';
+import { CARD_TOKEN, liveBillingApproval, liveBillingDecline } from './sumit-live.js';
 
 export const REFERENCE = 'sc:checkout-1';
 export const CUSTOMER_ID = '2756972686';
@@ -22,19 +22,22 @@ export function pagePayment(changes: Payment = {}): Payment {
   return { ...structuredClone(liveBillingDecline), ExternalIdentifier: REFERENCE, ...changes };
 }
 
-/** A valid payment on our page of 1 ILS. */
-/**
- * SYNTHETIC: no approved payment is recorded yet (docs/sandbox-checklist.md section 1). It has the
- * approval form the adapter accepts: Status "000", an authorization number, no description.
- */
+/** A valid payment on our page of 1 ILS, whole: the recorded approval's form, under our reference. */
 export function validPagePayment(changes: Payment = {}): Payment {
-  return pagePayment({ ID: 2756990001, ValidPayment: true, Status: '000', StatusDescription: null, AuthNumber: '0123456', DocumentID: 2756990002, ...changes });
+  return pagePayment({ ...structuredClone(liveBillingApproval), ExternalIdentifier: REFERENCE, ID: 2756990001, DocumentID: 2756990002, ...changes });
 }
 
 /** A valid payment billed by a standing order: no reference. */
 export function standingOrderPayment(changes: Payment = {}): Payment {
   return validPagePayment({ ID: 2756990101, ExternalIdentifier: null, RecurringCustomerItemIDs: [2756990102], ...changes });
 }
+
+/** A payment as payments/list shows it (recorded 2026-12-15): a valid one without what only payments/get states. */
+export const listedForm = (p: unknown): unknown => {
+  const row = p as Payment;
+  if (!row || typeof row !== 'object' || row.ValidPayment !== true) return p;
+  return { ...row, AuthNumber: null, ...(typeof row.DocumentID === 'number' ? { DocumentID: 0 } : {}) };
+};
 
 export const listData = (payments: unknown[], hasNextPage = false) => ({ Payments: payments, HasNextPage: hasNextPage });
 
@@ -52,7 +55,7 @@ const now = () => new Date().toISOString();
 
 /** A recurring/charge answer that charged today, on the pinned method. */
 export const todayData = (itemId = 2756991001, payment: Payment = {}) => ({
-  Payment: validPagePayment({ ID: 2756991002, Date: now(), ExternalIdentifier: null, RecurringCustomerItemIDs: [itemId], DocumentID: 2756991003, ...payment }),
+  Payment: validPagePayment({ ID: 2756991002, Date: now(), PaymentMethod: structuredClone(liveBillingDecline.PaymentMethod), ExternalIdentifier: null, RecurringCustomerItemIDs: [itemId], DocumentID: 2756991003, ...payment }),
   DocumentID: 2756991003,
   CustomerID: Number(CUSTOMER_ID),
   DocumentDownloadURL: 'https://app.sumit.co.il/d/1',

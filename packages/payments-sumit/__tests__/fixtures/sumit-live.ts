@@ -1,5 +1,5 @@
 /**
- * Answers recorded from SUMIT's test organization (2012439015, test terminal), 2026-12-14, with
+ * Answers recorded from SUMIT's test organization (2012439015, test terminal), 2026-12-14 and 15, with
  * scripts/sandbox/probe.mjs. Card tokens are replaced by CARD_TOKEN; nothing else is changed.
  */
 export const CARD_TOKEN = 'card-token-placeholder';
@@ -74,6 +74,40 @@ export const liveBillingDecline = {
   ExternalIdentifier: DECLINED_PAGE_REFERENCE,
   DocumentID: 0,
 };
+
+/** An approved payment on the same page, as /billing/payments/get/ shows it (2026-12-15, 06:58Z). */
+export const liveBillingApproval = {
+  ID: 2757603165,
+  CustomerID: 2756972686,
+  Date: '2026-12-15T08:56:59+02:00',
+  ValidPayment: true,
+  Status: '000',
+  StatusDescription: ' (קוד 000)',
+  Amount: 1,
+  Currency: 0,
+  PaymentMethod: method(2757603145, '9154', '12345678'),
+  AuthNumber: '0494114',
+  FirstPaymentAmount: null,
+  NonFirstPaymentAmount: null,
+  RecurringCustomerItemIDs: null,
+  ExternalIdentifier: DECLINED_PAGE_REFERENCE,
+  DocumentID: 2757603222,
+};
+
+/** The same payment as /billing/payments/list/ shows it: no authorization number, no document. */
+export const liveBillingApprovalListed = { ...liveBillingApproval, AuthNumber: null, DocumentID: 0 };
+
+/** /billing/payments/list/ for that page after the approval (2026-12-15, 06:58:48Z). */
+export const livePaidPaymentsList = {
+  Data: { Payments: [liveBillingDecline, liveBillingApprovalListed], HasNextPage: false },
+  Status: 0,
+  UserErrorMessage: null,
+  TechnicalErrorDetails: null,
+};
+
+/** The query SUMIT returned the payer with, on RedirectURL. */
+export const liveCheckoutReturn =
+  'OG-CustomerID=2756972686&OG-PaymentID=2757603165&OG-PaymentType=CreditCard&OG-ExternalIdentifier=probe-b-1797283200614&OG-DocumentNumber=10008';
 
 /**
  * /billing/payments/list/ for 2026-12-14..16, read at 21:57Z and every minute to 22:07Z: the same

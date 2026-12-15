@@ -21,6 +21,9 @@ import {
   DECLINED_PAGE_REFERENCE,
   EXPIRED_PAGE_REFERENCE,
   liveBeginRedirect,
+  liveBillingApproval,
+  liveCheckoutReturn,
+  livePaidPaymentsList,
   livePaymentsGet,
   livePaymentsList,
 } from './fixtures/sumit-live.js';
@@ -199,6 +202,39 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
     const outcome = checkoutOutcome(res.value, AMOUNT);
     expect(outcome.status).toBe('not_paid');
     if (outcome.status === 'not_paid') expect(outcome.declined.map((p) => p.paymentId)).toEqual(['2756977053']);
+  });
+
+  it('the paid page: the listing leaves out the approval, payments/get states it, and the outcome is paid', async () => {
+    const r = recorder(livePaidPaymentsList, envelope({ Payment: liveBillingApproval }));
+    const res = await r.client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
+    if (!res.ok) throw new Error(res.error.message);
+    expect(r.sent.map((s) => s.url.replace('https://api.sumit.co.il', ''))).toEqual([SUMIT_BILLING_ENDPOINTS.LIST_PAYMENTS, SUMIT_BILLING_ENDPOINTS.GET_PAYMENT]);
+    expect(checkoutOutcome(res.value, AMOUNT, { customerId: CUSTOMER_ID })).toMatchObject({
+      status: 'paid',
+      payment: { paymentId: '2757603165', authNumber: '0494114', documentId: '2757603222', paymentMethod: { id: '2757603145' } },
+    });
+    expect(r.client.readCheckoutReturn(liveCheckoutReturn)).toEqual({ paymentId: '2757603165', customerId: CUSTOMER_ID, reference: DECLINED_PAGE_REFERENCE });
+  });
+
+  it('a listed approval is not decided when payments/get fails, denies it or disagrees with the row', async () => {
+    const seconds = [
+      { status: 500, body: 'down' },
+      envelope({ Payment: { ...liveBillingApproval, AuthNumber: null } }),
+      envelope({ Payment: { ...liveBillingApproval, Amount: 2 } }),
+      envelope({ Payment: { ...liveBillingApproval, ValidPayment: false } }),
+      envelope({ Payment: { ...liveBillingApproval, ExternalIdentifier: 'sc:other' } }),
+    ];
+    for (const second of seconds) {
+      const res = await recorder(livePaidPaymentsList, second).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
+      if (!res.ok) throw new Error(res.error.message);
+      const o = checkoutOutcome(res.value, AMOUNT);
+      expect(o.status, JSON.stringify(second)).toBe('unknown');
+      if (o.status === 'unknown') expect(o.candidates.map((p) => p.paymentId)).toContain('2757603165');
+    }
+    // A document the row does state must be the same one.
+    const row = { ...liveBillingApproval, AuthNumber: null, DocumentID: 5 };
+    const res = await recorder(envelope(listData([row])), envelope({ Payment: liveBillingApproval })).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
+    expect(res.ok && checkoutOutcome(res.value, AMOUNT).status).toBe('unknown');
   });
 
   it('the page left unpaid until it expired shows no payment at all', async () => {

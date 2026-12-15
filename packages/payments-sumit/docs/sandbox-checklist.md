@@ -44,21 +44,28 @@ Rules for the run:
       2026-12-15: the declined page is `not_paid` with its one decline (2756977053, code 003,
       method 2756977052); the expired page is `not_paid` with nothing; both listings complete
       and readable.
-- [ ] An approved payment on the page: the return parameters (`OG-PaymentID`,
-      `OG-CustomerID`, `OG-ExternalIdentifier`), `getPayment` on it, the document, the saved
-      card and its expiry. Does the approved payment carry our reference in
-      `Payment.ExternalIdentifier`, as the declined ones do? (`checkoutOutcome` relies on it.)
-- [ ] The approval form of a valid payment: is `Status` "000" and is `AuthNumber` set? The
-      adapter grants only on that form (`paymentContradiction`); a valid payment in another
-      form reads as `unknown`, so if the live form differs, adjust the rule from the recording.
-- [ ] The `Date` of a payment: its offset (or none) and its zone, against the window and the
-      charge time the adapter checks it against.
+- [x] An approved payment on the page (2757603165, 1 ILS, card ****9154, 2026-12-15 06:56:59Z):
+      it carries our reference in `ExternalIdentifier`, has a document, and its card is saved on
+      the customer with its expiry, under the payment's own `PaymentMethod.ID`. The return carries
+      `OG-PaymentID`, `OG-CustomerID`, `OG-ExternalIdentifier`, `OG-PaymentType` and
+      `OG-DocumentNumber` (`liveBillingApproval`, `liveCheckoutReturn`).
+- [x] `payments/list` leaves out the `AuthNumber` (null) and `DocumentID` (0) of an approved
+      payment that `payments/get` states (2026-12-15, two minutes after the payment;
+      `livePaidPaymentsList`). 0.10.0 judged the row alone, so it never reached `paid`.
+- [ ] Does `payments/list` also leave out `RecurringCustomerItemIDs` of a standing-order payment?
+      If so, that payment reads as one that may be ours, and keeps every checkout in its window
+      `unknown`. Record one listed standing-order payment.
+- [x] The approval form of a valid payment: `Status` "000", `StatusDescription` ` (קוד 000)` and
+      an `AuthNumber`, in `payments/get` (2026-12-15). The adapter grants only on that form.
+- [x] The `Date` of a payment carries its offset (`+02:00`, Israel), to the second; the approved one
+      is 2 seconds before its return reached us (2026-12-15).
 - [ ] Does the page stay payable after a successful payment? (If so, a second valid payment on
       one reference is `paid_more_than_once`, which the app holds for a refund.)
 - [ ] Which test cards the test terminal approves: entries 2 (Mastercard ****0772, code 004),
       7 (Visa ****1341, invalid on the page), 8 (Visa ****4982, code 003), 5 (****9154, hung)
       and 11 (****8378, hung, entered with an expired date) of SUMIT's published list all
-      failed (2026-12-14). SUMIT documents no approving card.
+      failed (2026-12-14). A payment on ****9154 was approved on 2026-12-15. SUMIT documents no
+      approving card.
 - [ ] Is there a length limit on `RedirectURL` or `ExternalIdentifier`? (None is documented.)
 - [ ] Does `payments/list` filter `Date_From`/`Date_To` on `Payment.Date`? The adapter takes a row
       dated outside the window as a listing that contradicts the query (incomplete).
