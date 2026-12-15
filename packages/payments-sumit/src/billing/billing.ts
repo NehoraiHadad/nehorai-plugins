@@ -21,7 +21,7 @@ import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
 import { withoutSecret } from './secret.js';
 import { readPayment } from './payment.js';
-import { CURRENCY_CODE, readId } from './read.js';
+import { CURRENCY_CODE, datedWithin, readId } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
 import { RawId, callSumit, type SumitTransportConfig } from './transport.js';
 import {
@@ -305,6 +305,9 @@ export class SumitBilling {
             unreadableIds.push(id.value);
           }
         } else {
+          // Every row answers the window asked for: one dated outside it (or not placed in time)
+          // contradicts the listing, whichever checkout it belongs to.
+          if (!datedWithin(p.payment.date, fromMs, toMs)) overlap = true;
           if (seen.has(p.payment.paymentId)) overlap = true;
           seen.add(p.payment.paymentId);
           payments.push(p.payment);

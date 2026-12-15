@@ -722,3 +722,13 @@ describe('round 9', () => {
     expect(o.status).toBe('unknown');
   });
 });
+
+describe('round 10', () => {
+  it('a row of another checkout dated outside the window makes the listing incomplete', async () => {
+    const stray = validPagePayment({ ID: 1, Date: '2001-01-01T00:00:00Z', ExternalIdentifier: 'sc:other' });
+    const { listing, outcome: o } = await outcome(page([stray]));
+    expect(listing.complete).toBe(false);
+    expect(o.status).toBe('unknown');
+    expect((await outcome(page([stray, validPagePayment({ ID: 2 })]))).outcome.status).toBe('unknown');
+  });
+});

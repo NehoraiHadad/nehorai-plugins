@@ -60,6 +60,8 @@ Rules for the run:
       and 11 (****8378, hung, entered with an expired date) of SUMIT's published list all
       failed (2026-12-14). SUMIT documents no approving card.
 - [ ] Is there a length limit on `RedirectURL` or `ExternalIdentifier`? (None is documented.)
+- [ ] Does `payments/list` filter `Date_From`/`Date_To` on `Payment.Date`? The adapter takes a row
+      dated outside the window as a listing that contradicts the query (incomplete).
 - [ ] Does the return carry anything that proves it came from SUMIT (a signature)? Today it is
       a hint only: nothing is granted from it, only from a judged read.
 
