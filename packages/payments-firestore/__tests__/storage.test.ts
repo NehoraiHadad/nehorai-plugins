@@ -2,7 +2,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { Checkout, Effect, PaymentsRecord } from '@nehorai/payments/core';
 import { describe, expect, it } from 'vitest';
 import { createFirestorePaymentsStorage } from '../src/index.js';
-import { decodeDocId, encodeDocId } from '../src/doc-id.js';
+import { encodeDocId } from '../src/doc-id.js';
 
 const T = 1_800_000_000_000;
 
@@ -58,7 +58,7 @@ function untouchedDb(): Firestore {
   } as unknown as Firestore;
 }
 
-describe('encodeDocId / decodeDocId', () => {
+describe('encodeDocId', () => {
   const forbiddenInRawFirestore = [
     '',
     '.',
@@ -79,7 +79,7 @@ describe('encodeDocId / decodeDocId', () => {
     'h:' + '0'.repeat(64),
   ];
 
-  it('produces valid, distinct, reversible Firestore doc ids for every tricky input', () => {
+  it('produces valid, distinct Firestore doc ids for every tricky input', () => {
     const encoded = forbiddenInRawFirestore.map((id) => encodeDocId(id));
     expect(new Set(encoded).size).toBe(forbiddenInRawFirestore.length);
     for (let i = 0; i < forbiddenInRawFirestore.length; i++) {
@@ -90,7 +90,6 @@ describe('encodeDocId / decodeDocId', () => {
       expect(docId).not.toBe('.');
       expect(docId).not.toBe('..');
       expect(docId).not.toMatch(/^__.*__$/);
-      expect(decodeDocId(docId)).toBe(forbiddenInRawFirestore[i]);
     }
   });
 
@@ -102,7 +101,6 @@ describe('encodeDocId / decodeDocId', () => {
     expect(docA).toMatch(/^h:[0-9a-f]{64}$/);
     expect(docB).toMatch(/^h:[0-9a-f]{64}$/);
     expect(docA).not.toBe(docB);
-    expect(decodeDocId(docA)).toBeNull();
     // A normal id literally matching the hashed doc id cannot collide with it.
     expect(encodeDocId(docA)).toBe(`r:${docA}`);
     expect(encodeDocId(docA)).not.toBe(docA);

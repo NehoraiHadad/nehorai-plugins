@@ -36,7 +36,7 @@ One top-level collection per record type under `<collection>` (default `payments
 
 Every document stores the full record as a JSON string in the `record` field (the sole source of truth, so nested arrays inside `order.details` round-trip intact) alongside only the top-level fields needed for queries.
 
-Document IDs are encoded to satisfy every Firestore constraint (`/`, `.`, `..`, `__.*__`, empty strings, and the 1,500-byte limit): normal IDs are stored as `r:<percent-escaped id>` (human-readable and reversible), and IDs that would exceed 1,500 UTF-8 bytes are stored as `h:<sha256>`.
+Document IDs are encoded to satisfy every Firestore constraint (`/`, `.`, `..`, `__.*__`, empty strings, and the 1,500-byte limit): normal IDs are stored as `r:<percent-escaped id>` (readable in the console), and IDs that would exceed 1,500 UTF-8 bytes are stored as `h:<sha256>`.
 
 `commit` runs in a single Firestore transaction, checks every record's version before writing, and rejects batches larger than Firestore's 500-write transaction limit.
 
