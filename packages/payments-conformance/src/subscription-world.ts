@@ -21,6 +21,12 @@ type Pause = (name: string, writes?: PaymentsRecord[]) => Promise<void>;
 
 export class SubscriptionWorld extends Sumit {
   provider = this.sumit;
+  reversed: import('@nehorai/payments/core').RefundHandlers['reversed'] = async () => {};
+  async refund(id:number, amountMinor:number) {
+    return this.runtime().refunds!.recordExternalRefund(key(id), {
+      by:'operator', amountMinor,currency:'ILS', reference:'return-'+id,evidence:'receipt-'+id,effectiveAtMs:this.nowMs
+    });
+  }
   grants: (Grant & { erased: boolean })[] = [];
   results = new Map<string, GrantResult>();
   quiet = new Set<string>();
@@ -109,6 +115,7 @@ export class SubscriptionWorld extends Sumit {
           this.alerts.set(a.key, a);
         },
       },
+      refunds: wrap({ reversed: this.reversed }),
       subscriptionHandlers: wrap(handlers),
     });
   }

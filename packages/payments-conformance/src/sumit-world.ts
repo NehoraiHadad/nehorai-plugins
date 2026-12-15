@@ -4,7 +4,7 @@ import {
   type OrderTerms,
   type RecurringItem,
   type SubscriptionProvider,
-  type SubscriptionStorage,
+  type SubscriptionStorage, type ReversalStorage,
   type RenewalRow,
 } from '@nehorai/payments/core';
 import { World, HOUR } from './storage-world.js';
@@ -22,7 +22,7 @@ export const march = Date.parse('2026-03-15T08:00Z');
 
 export class Sumit extends World {
   override nowMs = january;
-  declare readonly storage: SubscriptionStorage;
+  declare readonly storage: SubscriptionStorage & ReversalStorage;
   readonly items: Item[] = [];
   sentAt: number[] = [];
   readonly creates: OrderTerms[] = [];
@@ -41,7 +41,7 @@ export class Sumit extends World {
   unsureUntil = 0;
   itemFields: Partial<RecurringItem> = {};
 
-  constructor(storage: SubscriptionStorage) {
+  constructor(storage: SubscriptionStorage & ReversalStorage) {
     super(storage);
   }
 

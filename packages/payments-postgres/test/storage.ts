@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { runPaymentsStorageSuite } from '@nehorai/payments-conformance/storage';
-import type { Effect, SubscriptionStorage } from '@nehorai/payments/core';
+import type { Effect, SubscriptionStorage, ReversalStorage } from '@nehorai/payments/core';
 import { describe, expect, it } from 'vitest';
 import { createPostgresPaymentsStorage } from '../src/index.js';
 
@@ -43,7 +43,7 @@ export function effect(id: string, version = 1): Effect {
   };
 }
 
-export function exerciseStorage(name: string, create: () => Promise<SubscriptionStorage>) {
+export function exerciseStorage(name: string, create: () => Promise<SubscriptionStorage & ReversalStorage>) {
   runPaymentsStorageSuite({ name, create, sample: 25 }, { describe, it });
 
   it('rejects a repeated key even when a different key conflicts first', async () => {

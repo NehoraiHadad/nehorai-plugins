@@ -3,13 +3,13 @@
  * breaks one promise.
  */
 import { describe, expect, it } from 'vitest';
-import { InMemoryPaymentsStorage, type PaymentsRecord, type SubscriptionStorage } from '@nehorai/payments/core';
+import { InMemoryPaymentsStorage, type PaymentsRecord, type SubscriptionStorage, type ReversalStorage } from '@nehorai/payments/core';
 import { runPaymentsStorageSuite } from '../src/storage.js';
 
 runPaymentsStorageSuite({ name: 'in memory', create: () => new InMemoryPaymentsStorage() }, { describe, it });
 
 /** Runs the checks whose name starts with one of `names`; each must fail. */
-async function expectCaught(create: () => SubscriptionStorage, names: string[]): Promise<void> {
+async function expectCaught(create: () => SubscriptionStorage & ReversalStorage, names: string[]): Promise<void> {
   const tests: Array<[string, () => Promise<void>]> = [];
   runPaymentsStorageSuite({ name: 'broken', create }, { describe: (_name, fn) => fn(), it: (name, fn) => void tests.push([name, fn]) });
   for (const start of names) {

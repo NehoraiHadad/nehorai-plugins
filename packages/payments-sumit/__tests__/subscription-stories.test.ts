@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { InMemoryPaymentsStorage, type RenewalRow, type SubscriptionStorage } from '@nehorai/payments/core';
+import { InMemoryPaymentsStorage, type RenewalRow, type SubscriptionStorage, type ReversalStorage } from '@nehorai/payments/core';
 import { TRANSPORT_FAULTS } from '@nehorai/payments-conformance';
 import { subscriptions, SubscriptionWorld } from '@nehorai/payments-conformance/subscriptions';
 import { createSumitSubscriptionProvider, SumitBilling, SUMIT_BILLING_ENDPOINTS as paths } from '../src/index.js';
@@ -99,7 +99,7 @@ function transport(w: SubscriptionWorld): typeof fetch {
   };
 }
 
-function world(storage: SubscriptionStorage) {
+function world(storage: SubscriptionStorage & ReversalStorage) {
   const w = new SubscriptionWorld(storage);
 
   const billing = new SumitBilling({ companyId: 7, apiKey: 'test', fetch: transport(w) });
