@@ -20,6 +20,9 @@ export type Job = (runtime: Runtime) => Promise<unknown>;
 type Pause = (name: string, writes?: PaymentsRecord[]) => Promise<void>;
 
 export class SubscriptionWorld extends Sumit {
+  blockDelivery = false;
+  refusals = new Set<string>();
+  closed = new Set<string>();
   provider = this.sumit;
   reversed: import('@nehorai/payments/core').RefundHandlers['reversed'] = async () => {};
   async refund(id: number, amountMinor: number) {
@@ -115,14 +118,21 @@ export class SubscriptionWorld extends Sumit {
         },
       }),
       subscriptions: { account: ACCOUNT, policy: this.policy, salesEnabled: true, provider: wrap(this.provider) },
-      handlers: {
+      handlers: wrap<import('@nehorai/payments/core').EffectHandlers>({
+        close: async (t) => {
+          this.closed.add(t.key);
+        },
         fulfil: async (t) => {
+          if (this.blockDelivery) {
+            this.refusals.add(t.key);
+            return { status: 'blocked', reason: 'out of stock' };
+          }
           this.fulfilled.set(t.key, { orderId: t.order.id, paymentId: t.payment.paymentId });
         },
         alert: async (a) => {
           this.alerts.set(a.key, a);
         },
-      },
+      }),
       refunds: wrap({ reversed: this.reversed }),
       subscriptionHandlers: wrap(handlers),
     });
