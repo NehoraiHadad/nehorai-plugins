@@ -47,7 +47,6 @@ const RECURRING_ITEM_FIELDS: ReadonlyArray<readonly [string, (v: JsonTree | unde
   ['Name', isNullableString],
   ['Description', isNullableString],
   ['Price', isNullableNumber],
-  ['Currency', (v: JsonTree | undefined) => readEnum(v, DOCUMENT_CURRENCY).state !== 'unreadable'],
   ['Cost', isNullableNumber],
   ['ExternalIdentifier', isNullableString],
   ['SKU', isNullableString],
@@ -82,23 +81,27 @@ export function readRecurringItem(raw: JsonTree | undefined): SumitStandingOrder
   if (o.state !== 'value' || unknownKeys(o.value, ITEM_FIELDS).length > 0) return null;
   const g = (k: string) => field(o.value, k);
   const id = readId(g('ID'));
-  const price = readAmount(g('UnitPrice'));
-  const quantity = g('Quantity');
+  const price = readAmount(g('UnitPrice'), 'value');
+  const rawQuantity = g('Quantity');
+  const quantity = rawQuantity instanceof JsonNumber ? Number(rawQuantity.literal) : null;
   const dates = ['Date_Start', 'Date_Last', 'Date_NextBilling', 'Date_PreviousBilling'].map((k) => readDate(g(k)));
   const description = readString(g('Description'));
   const status = g('Status');
   const item = g('Item');
   // swagger RecurringCustomerItemStatus: an integer of the listed values.
   const statusOk = status === undefined || status === null || (status instanceof JsonNumber && /^\d{1,3}$/.test(status.literal) && RECURRING_STATUS.has(Number(status.literal)));
-  const quantityOk = quantity === undefined || quantity === null || quantity instanceof JsonNumber;
+  const currency = readEnum(item instanceof JsonObject ? field(item, 'Currency') : undefined, DOCUMENT_CURRENCY);
+  if (currency.state === 'unreadable' || !isNullableNumber(rawQuantity) || (quantity !== null && !Number.isFinite(quantity))) return null;
   if (id.state !== 'value' || price.state === 'unreadable' || dates.some((d) => d.state === 'unreadable')) return null;
-  if (description.state === 'unreadable' || !statusOk || !quantityOk || !itemReadable(item)) return null;
+  if (description.state === 'unreadable' || !statusOk || !itemReadable(item)) return null;
   return {
     recurringItemId: id.value,
     status: mapRecurringStatus(status),
     providerStatus: status instanceof JsonNumber ? status.literal : null,
     description: valueOrNull(description),
     unitAmountMinor: valueOrNull(price),
+    quantity,
+    currency: valueOrNull(currency),
     dateStart: valueOrNull(dates[0]!),
     dateNextBilling: valueOrNull(dates[2]!),
   };

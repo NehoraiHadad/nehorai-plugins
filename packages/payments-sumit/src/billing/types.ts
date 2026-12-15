@@ -246,9 +246,19 @@ export interface SumitStandingOrder {
   description: string | null;
   /** In minor units, when SUMIT's price is a whole number of them. */
   unitAmountMinor: number | null;
+  quantity: number | null;
+  /** Item.Currency, when stated. */
+  currency: string | null;
   dateStart: string | null;
   /** SUMIT keeps this date on a canceled item too (recorded): only `status` says whether it will be charged. */
   dateNextBilling: string | null;
+}
+
+export interface SumitStandingOrders {
+  listedFrom: Date;
+  items: SumitStandingOrder[];
+  /** An unreadable item may carry any reference. */
+  unreadable: number;
 }
 
 /** A SUMIT customer: its id (a positive integer, as a string) or our ExternalIdentifier. */

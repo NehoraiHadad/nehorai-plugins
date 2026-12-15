@@ -27,4 +27,5 @@ export type {
   SumitBillingPayment,
   SumitBillingPaymentMethod,
   SumitStandingOrder,
+  SumitStandingOrders,
 } from './types.js';

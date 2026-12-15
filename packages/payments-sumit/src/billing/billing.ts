@@ -38,6 +38,7 @@ import {
   type SumitMoney,
   type SumitBillingPayment,
   type SumitStandingOrder,
+  type SumitStandingOrders,
 } from './types.js';
 
 export const SUMIT_BILLING_ENDPOINTS = Object.freeze({
@@ -418,8 +419,7 @@ export class SumitBilling {
     return lostAnswer('recurring/cancel', 'Success with data the swagger does not have', 'findRecurringByReference', answerEvidence(data, 'Data').ids);
   }
 
-  private async findRecurringByReferenceUnsafe(reference: string, customer: SumitCustomerRef): Promise<ReadResult<Lookup<SumitStandingOrder>>> {
-    if (!isText(reference)) return invalid('reference is required');
+  private async listRecurringForCustomerUnsafe(customer: SumitCustomerRef): Promise<ReadResult<SumitStandingOrders>> {
     const ref = customerRefBody(customer);
     if (!ref) return invalid('customer needs a positive integer id (as a string) or an externalIdentifier');
     const listedFrom = new Date();
@@ -435,6 +435,14 @@ export class SumitBilling {
       if (item) items.push(item);
       else unreadable++;
     }
+    return providerOk({ listedFrom, items, unreadable });
+  }
+
+  private async findRecurringByReferenceUnsafe(reference: string, customer: SumitCustomerRef): Promise<ReadResult<Lookup<SumitStandingOrder>>> {
+    if (!isText(reference)) return invalid('reference is required');
+    const result = await this.listRecurringForCustomerUnsafe(customer);
+    if (!result.ok) return result;
+    const { listedFrom, items, unreadable } = result.value;
     const proven = items.filter((i) => i.description === reference);
     const others = items.filter((i) => i.description !== reference);
     const candidates = [...proven, ...others];
@@ -508,6 +516,11 @@ export class SumitBilling {
    */
   async cancelRecurring(params: { customerId: string; recurringItemId: string }): Promise<MutationResult<void>> {
     return this.hide(await this.cancelRecurringUnsafe(params));
+  }
+
+  /** All standing orders, including inactive ones and repeated descriptions. */
+  async listRecurringForCustomer(customer: SumitCustomerRef): Promise<ReadResult<SumitStandingOrders>> {
+    return this.hide(await this.listRecurringForCustomerUnsafe(customer));
   }
 
   /**

@@ -31,6 +31,8 @@ import {
   TODAY_ORDER_REFERENCE,
   liveOrdersAfterCancel,
   liveOrdersListed,
+  liveTodayOrder,
+  liveLaterOrder,
   liveRecurringEmpty,
   liveRecurringLater,
   liveRecurringPaymentListed,
@@ -264,6 +266,27 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
     const both = envelope(listData([liveBillingApprovalListed, liveRecurringPaymentListed]));
     const paid = await recorder(both, envelope({ Payment: liveBillingApproval })).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
     expect(paid.ok && checkoutOutcome(paid.value, AMOUNT).status).toBe('paid');
+  });
+
+  it('lists the recorded canceled and waiting orders with their terms', async () => {
+    const result = await recorder(liveOrdersAfterCancel).client.listRecurringForCustomer({ id: CUSTOMER_ID });
+    expect(result).toMatchObject({ ok: true, value: { unreadable: 0, items: [
+      { status: 'canceled', description: TODAY_ORDER_REFERENCE, quantity: 1, currency: null, unitAmountMinor: 100, dateStart: liveTodayOrder.Date_Start },
+      { status: 'pending_first_payment', description: LATER_ORDER_REFERENCE, dateStart: liveLaterOrder.Date_Start },
+    ] } });
+  });
+
+  it('keeps both orders with one description and reads root quantity and item currency (not recorded)', async () => {
+    const other = { ...liveLaterOrder, Description: TODAY_ORDER_REFERENCE, Quantity: 2, UnitPrice: 0, Item: { Currency: 1 } };
+    const answer = envelope({ RecurringItems: [liveTodayOrder, other] });
+    const { client } = recorder(answer, answer);
+    expect(await client.listRecurringForCustomer({ id: CUSTOMER_ID })).toMatchObject({ value: { items: [
+      { recurringItemId: String(liveTodayOrder.ID) },
+      { recurringItemId: String(other.ID), quantity: 2, unitAmountMinor: 0, currency: 'USD' },
+    ] } });
+    expect(await client.findRecurringByReference(TODAY_ORDER_REFERENCE, { id: CUSTOMER_ID })).toMatchObject({
+      value: { status: 'unknown', candidates: [{}, {}] },
+    });
   });
 
   it('a standing order is found by our reference beside another, charged, waiting or canceled (recorded)', async () => {
