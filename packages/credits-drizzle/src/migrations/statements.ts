@@ -26,6 +26,7 @@ export const CREDITS_V2_COLUMNS_SQL: readonly string[] = [
   `ALTER TABLE credit_reservations ADD COLUMN IF NOT EXISTS idempotency_key text`,
   `ALTER TABLE credit_journal_entries ADD COLUMN IF NOT EXISTS idempotency_key text`,
   addHoldPlacedAt(),
+  `ALTER TABLE credit_balances ADD COLUMN IF NOT EXISTS expired_backing jsonb`,
 ]
 
 /**

@@ -18,7 +18,7 @@ compare-and-set and no ledger movement to journal; it inserts under the partial
 unique index on `(user_id, idempotency_key)` and lets PostgreSQL arbitrate. The
 three that end a hold — commit, release and expire — each:
 
-1. take `SELECT … FOR UPDATE` on the reservation row, then the balance row —
+1. take `SELECT … FOR UPDATE` on the balance row, then the reservation row —
    always in that order, so two of *these* transitions cannot deadlock against
    each other. It is not an absolute guarantee: a caller-owned outer transaction
    that has already locked one of those rows in the other order still can, and
@@ -26,8 +26,8 @@ three that end a hold — commit, release and expire — each:
    40P01;
 2. compare-and-set the status (`UPDATE … WHERE status = 'reserved'`), so
    exactly one caller can win a transition;
-3. mutate the balance with **expressions** (`balance - $amount`), never a
-   value read earlier — a stale read cannot overwrite a concurrent write;
+3. apply the balance change under the balance lock, protecting the credits
+   that back other holds,
 4. write **exactly one** journal entry, inside the same transaction, keyed by
    `reservation:<id>:<transition>` so a retry cannot duplicate it.
 
@@ -59,10 +59,40 @@ switch (reserved.outcome) {
 `idempotencyKey` is optional. Omit it and you get the legacy behaviour: every
 call places a new hold.
 
-## Migration (required before V2 calls)
+## Monthly reset and subscription expiry policies
 
-V2 needs three nullable columns (`idempotency_key` on `credit_reservations`
-and `credit_journal_entries`, and `hold_placed_at` on `credit_reservations`)
+Pass `CreditPolicyOptions` as the second argument to the constructor or
+`createDrizzleCreditRepository`. Pass the same options when constructing a
+repository on an open transaction.
+
+```ts
+const repo = new DrizzleCreditRepository(db, {
+  resolveMonthlyReset: ({ balance }) => ({ balance, monthlyLimit: 0 }),
+  getDowngradeBalanceCap: () => 0,
+})
+```
+
+This example keeps the spendable balance on reset, stores a zero limit and
+clears monthly usage. Return `null` for an account with no monthly cycle to
+leave the row, reset date and journal untouched. Omitting `monthlyLimit`
+preserves its stored value. The expiry cap also becomes the new monthly limit.
+It never increases the balance. Both callbacks run synchronously under the
+balance lock and should be free of side effects. A throw aborts the operation.
+
+Without callbacks, the repository uses the configured tier defaults.
+The nullable `expired_backing` column records credits retained solely to cover
+holds. A release or expiry removes that hold's share. A commit spends it first.
+
+## Migration (required before deployment)
+
+**Run `runCreditsV2Migration` before deploying this version**, including on
+existing V2 installations. Without `credit_balances.expired_backing`, every
+balance read fails, even when no policy is configured. Upgrade all workers
+before enabling policies so they all respect marked credits.
+
+The migration installs four nullable columns (`idempotency_key` on `credit_reservations`
+and `credit_journal_entries`, `hold_placed_at` on `credit_reservations`, and
+`expired_backing` on `credit_balances`)
 and three **partial unique indexes** — the two idempotency keys, and
 `payment_ref` on `credit_plugin_transactions`, which the credit path
 deduplicates through. Without them the adapter fails loudly on the first V2
@@ -84,7 +114,7 @@ console.log(report.indexes)                      // the catalog state it confirm
 The runner does not trust names — its own included. Before it builds anything it
 reads the catalog and compares identity field by field:
 
-- **Columns.** `idempotency_key`, `hold_placed_at` and `payment_ref` must exist
+- **Columns.** `idempotency_key`, `hold_placed_at`, `expired_backing` and `payment_ref` must exist
   with the exact type, be nullable, and have no `DEFAULT`, generated expression
   or identity. A `varchar(20)` key truncates the value uniqueness is enforced
   on; a `DEFAULT now()` on `hold_placed_at` would forge the hold-origin fact for

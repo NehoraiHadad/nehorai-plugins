@@ -5,6 +5,8 @@ import {
   type ExpireOutcome,
   type ExpireReservationV2Options,
   type ReleaseOutcome,
+  type PortableReservation,
+  type PortableUserCredits,
   type ReservationTransitionOptions,
 } from '@nehorai/credits'
 import { creditBalances, creditReservations } from '../../schema/index.js'
@@ -13,7 +15,7 @@ import {
   assertTrustworthyReservation,
   balanceAfter,
   invariantViolation,
-  lockReservation,
+  lockTransition,
   publicReservation,
   readReservation,
   releaseHold,
@@ -35,7 +37,7 @@ export async function releaseReservationV2(
   options?: ReservationTransitionOptions
 ): Promise<ReleaseOutcome> {
   return withTx(db, async (tx) => {
-    const locked = await lockReservation(tx, userId, reservationId)
+    const { current, locked } = await lockTransition(tx, userId, reservationId)
     if (!locked) return { outcome: 'not_found', reservationId }
 
     // A corrupt stored amount cannot be handed back any more safely than it can
@@ -72,6 +74,8 @@ export async function releaseReservationV2(
       userId,
       reservationId,
       amount: locked.amount,
+      hold: locked,
+      current,
       operationType: locked.operationType,
       source: 'operation_release',
       transition: 'release',
@@ -107,7 +111,7 @@ export async function expireReservationV2(
 ): Promise<ExpireOutcome> {
   const asOf = options?.asOf ?? new Date()
   return withTx(db, async (tx) => {
-    const locked = await lockReservation(tx, userId, reservationId)
+    const { current, locked } = await lockTransition(tx, userId, reservationId)
     if (!locked) return { outcome: 'not_found', reservationId }
 
     // Ahead of both early exits: `not_due` is also a success outcome, and a
@@ -154,6 +158,8 @@ export async function expireReservationV2(
       userId,
       reservationId,
       amount: locked.amount,
+      hold: locked,
+      current,
       operationType: locked.operationType,
       source: 'reservation_expired',
       transition: 'expire',
@@ -189,6 +195,8 @@ async function terminalFallback(
 }
 
 interface UnspentTransition {
+  hold: PortableReservation
+  current: PortableUserCredits | null
   userId: string
   reservationId: string
   amount: number
@@ -202,15 +210,14 @@ interface UnspentTransition {
 /**
  * Drop the hold and journal it.
  *
- * The journal `amount` is 0 because no credits changed hands — the reserved
- * amount only moves back into "available". The original hold size is kept in
- * metadata, matching the legacy release entry's shape.
+ * The journal amount is zero because the hold was never spent. Its expired
+ * backing leaves the balance and the original hold size stays in metadata.
  */
 async function finishUnspentTransition(
   tx: DrizzleLikeDB,
   input: UnspentTransition
 ): Promise<string> {
-  const after = await releaseHold(tx, input.userId, input.amount)
+  const after = await releaseHold(tx, input.hold, input.current)
   if (!after) {
     // `releaseHold` refuses when `reserved` does not cover the hold, so that
     // handing this one back cannot manufacture availability other holds never

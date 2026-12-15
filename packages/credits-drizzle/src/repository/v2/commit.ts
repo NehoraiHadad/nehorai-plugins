@@ -1,8 +1,11 @@
+import { remainingBacking } from '../backing.js'
 import { and, eq, sql } from 'drizzle-orm'
 import {
   CreditError,
   CreditErrorCode,
   getOperationLabel,
+  holdExpiredBacking,
+  planHoldCommit,
   reservationJournalKey,
   type CommitOutcome,
   type ReservationTransitionOptions,
@@ -13,7 +16,7 @@ import {
   assertTrustworthyReservation,
   balanceAfter,
   invariantViolation,
-  lockReservation,
+  lockTransition,
   publicReservation,
   num,
   rejectOverflowAsAmountError,
@@ -26,8 +29,7 @@ import {
 /**
  * Spend a hold. Exactly one concurrent caller wins.
  *
- * Order inside the single transaction: lock the reservation, compare-and-set
- * its status, mutate the balance with column expressions, write one journal
+ * Lock both rows, compare-and-set the status, update the balance and write one journal
  * entry. Everything after the CAS only ever runs for the winner, so the
  * balance can move at most once and the ledger gains at most one row.
  *
@@ -58,7 +60,7 @@ async function commitInTransaction(
   options?: ReservationTransitionOptions
 ): Promise<CommitOutcome> {
   return withTx(db, async (tx) => {
-    const locked = await lockReservation(tx, userId, reservationId)
+    const { current, locked } = await lockTransition(tx, userId, reservationId)
     if (!locked) return { outcome: 'not_found', reservationId }
 
     // Before the CAS, before any balance write, and before the terminal-status
@@ -111,15 +113,21 @@ async function commitInTransaction(
       completedAt: new Date().toISOString(),
     }
 
-    // Balance mutation is entirely expression-based: every right-hand side
-    // reads the row's pre-update values inside PostgreSQL, so two commits for
-    // two different reservations cannot overwrite each other with a stale
-    // literal. `balance` drains before `bonusCredits`, matching deductCreditsAtomic.
+    if (!current) throw invariantViolation(userId, reservationId, amount, 'balance row is missing')
+    const plan = planHoldCommit(
+      current.balance,
+      current.bonusCredits,
+      current.expiredHoldBacking ?? 0,
+      holdExpiredBacking(locked, current.expiredBackingFrontier),
+      amount
+    )
+    if (!plan.covered) throw await explainFailedDebit(tx, userId, reservationId, amount)
     const moved = await tx
       .update(creditBalances)
       .set({
-        balance: sql`greatest(${creditBalances.balance} - ${num(amount)}, 0::numeric)`,
-        bonusCredits: sql`${creditBalances.bonusCredits} - greatest(${num(amount)} - ${creditBalances.balance}, 0::numeric)`,
+        balance: String(plan.balance),
+        bonusCredits: String(plan.bonusCredits),
+        expiredBacking: remainingBacking(current, plan.expiredHoldBacking),
         // No `greatest(..., 0)` floor here. Flooring would quietly absorb a
         // corrupt `reserved` counter by consuming other live holds' coverage;
         // the guard below refuses instead.

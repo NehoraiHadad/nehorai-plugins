@@ -1,3 +1,4 @@
+import type { ExpiredBackingFields } from '@nehorai/credits'
 import { sql } from 'drizzle-orm'
 import {
   boolean,
@@ -16,6 +17,7 @@ export const creditBalances = pgTable('credit_balances', {
   userId: uuid('user_id').primaryKey(),
   balance: numeric('balance', { precision: 12, scale: 2 }).notNull().default('0'),
   bonusCredits: numeric('bonus_credits', { precision: 12, scale: 2 }).notNull().default('0'),
+  expiredBacking: jsonb('expired_backing').$type<ExpiredBackingFields>(),
   reserved: numeric('reserved', { precision: 12, scale: 2 }).notNull().default('0'),
   tier: text('tier').notNull().default('free'),
   monthlyLimit: numeric('monthly_limit', { precision: 12, scale: 2 }).notNull().default('0'),

@@ -8,11 +8,12 @@ import {
 } from '@nehorai/credits'
 import { creditBalances, creditReservations } from '../../schema/index.js'
 import { withTx, type DrizzleLikeDB } from '../db.js'
-import { ensureUserCredits } from '../ensure-user.js'
-import { numberValue, toReservation } from '../mappers.js'
+import { lockUserCredits } from '../ensure-user.js'
+import { toReservation } from '../mappers.js'
 import { assertPositiveAmount, num, overflowAsAmountError } from './shared.js'
 import {
   assertHoldPlaced,
+  holdPlacedAtAfter,
   assertValidIdempotencyKey,
   sameAmount,
   sumAmounts,
@@ -53,9 +54,10 @@ export async function reserveCreditsV2(
     return await withTx(db, async (tx) => {
       // Balance row first: `FOR UPDATE` cannot lock a row that does not exist,
       // and the guarded hold below needs something to lock.
-      await ensureUserCredits(tx, input.userId)
+      const current = await lockUserCredits(tx, input.userId)
 
-      const insertResult = await insertReservation(tx, input)
+      const placedAt = holdPlacedAtAfter(new Date().toISOString(), current.expiredBackingFrontier)
+      const insertResult = await insertReservation(tx, input, new Date(placedAt))
       if (insertResult.outcome) return insertResult.outcome
 
       const reservation = insertResult.reservation
@@ -82,19 +84,7 @@ export async function reserveCreditsV2(
 
       // Not enough available: roll the reservation row back too, so a replay
       // of the same key is not permanently poisoned by a failed attempt.
-      const current = await tx
-        .select()
-        .from(creditBalances)
-        .where(eq(creditBalances.userId, input.userId))
-        .limit(1)
-      const row = current[0]
-      const available = row
-        ? sumAmounts(
-            numberValue(row.balance),
-            numberValue(row.bonusCredits),
-            -numberValue(row.reserved)
-          )
-        : 0
+      const available = sumAmounts(current.balance, current.bonusCredits, -current.reserved)
       throw new ReserveAbort({
         outcome: 'insufficient',
         available,
@@ -123,7 +113,8 @@ export async function reserveCreditsV2(
  */
 async function insertReservation(
   tx: DrizzleLikeDB,
-  input: ReserveCreditsV2Input
+  input: ReserveCreditsV2Input,
+  holdPlacedAt: Date
 ): Promise<
   | { reservation: PortableReservation; outcome?: undefined }
   | { outcome: ReserveOutcome; reservation?: undefined }
@@ -141,7 +132,7 @@ async function insertReservation(
       // a row carrying it is proof that the hold behind it exists. Nothing else
       // in this package ever writes this column — see
       // `core/reservation-integrity.ts` in `@nehorai/credits`.
-      holdPlacedAt: new Date(),
+      holdPlacedAt,
     })
     .onConflictDoNothing({
       target: [creditReservations.userId, creditReservations.idempotencyKey],

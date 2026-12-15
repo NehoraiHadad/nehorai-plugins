@@ -1,3 +1,5 @@
+import { lockUserCreditsIfPresent } from '../ensure-user.js'
+import { remainingBacking } from '../backing.js'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import {
   assertHoldPlaced,
@@ -9,10 +11,13 @@ import {
   CreditError,
   CreditErrorCode,
   getSqlState,
+  holdExpiredBacking,
+  settleExpiredHoldBacking,
   sameAmount,
   terminalStatusOf as narrowTerminalStatus,
   type CreditSource,
   type PortableReservation,
+  type PortableUserCredits,
   sumAmounts,
   type TerminalReservationStatus,
 } from '@nehorai/credits'
@@ -93,28 +98,28 @@ export function assertLockedAmount(
 }
 
 /**
- * Lock a reservation row for the duration of the transaction.
- *
- * This is the *first* lock every V2 transition takes; the balance row is
- * always second. A single global order is what keeps concurrent
- * commit/release/expire on the same user from deadlocking.
+ * Lock the balance first, then the reservation. Even reserve can wait on
+ * an existing reservation during ON CONFLICT. Resets and subscription
+ * expiry lock only the balance and read open holds without locking them.
  *
  * Under READ COMMITTED a blocked `FOR UPDATE` re-reads the winning
  * transaction's committed row version, so the loser observes the terminal
  * status rather than a stale `reserved`.
  */
-export async function lockReservation(
+export async function lockTransition(
   tx: DrizzleLikeDB,
   userId: string,
   reservationId: string
-): Promise<LockedReservation | null> {
+): Promise<{ current: PortableUserCredits | null; locked: LockedReservation | null }> {
+  const current = await lockUserCreditsIfPresent(tx, userId)
   const rows = await tx
     .select()
     .from(creditReservations)
     .where(and(eq(creditReservations.userId, userId), eq(creditReservations.id, reservationId)))
     .limit(1)
     .for('update')
-  return rows[0] ? { ...toReservation(rows[0]), rawAmount: rows[0].amount } : null
+  const locked = rows[0] ? { ...toReservation(rows[0]), rawAmount: rows[0].amount } : null
+  return { current, locked }
 }
 
 /** Re-read a reservation without locking (already locked in this transaction). */
@@ -213,12 +218,21 @@ export function invariantViolation(
  */
 export async function releaseHold(
   tx: DrizzleLikeDB,
-  userId: string,
-  amount: number
+  hold: PortableReservation,
+  current: PortableUserCredits | null
 ): Promise<BalanceAfter | null> {
+  const { userId, amount } = hold
+  if (!current) return null
+  const { used, remaining } = settleExpiredHoldBacking(
+    current.balance,
+    current.expiredHoldBacking ?? 0,
+    holdExpiredBacking(hold, current.expiredBackingFrontier)
+  )
   const rows = await tx
     .update(creditBalances)
     .set({
+      balance: used ? String(sumAmounts(current.balance, -used)) : undefined,
+      expiredBacking: remainingBacking(current, remaining),
       reserved: sql`${creditBalances.reserved} - ${num(amount)}`,
       updatedAt: new Date(),
     })
