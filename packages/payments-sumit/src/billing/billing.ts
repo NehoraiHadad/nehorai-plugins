@@ -298,6 +298,9 @@ export class SumitBilling {
           // The row's own id, when that much can be read: it may be another version of a payment
           // read elsewhere, and checkoutOutcome must see that.
           const id = raw instanceof JsonObject ? readId(field(raw, 'ID')) : undefined;
+          // It answers the window too: a row not shown inside it contradicts the listing.
+          const date = raw instanceof JsonObject ? field(raw, 'Date') : undefined;
+          if (!(typeof date === 'string' && datedWithin(date, fromMs, toMs))) overlap = true;
           if (id?.state === 'value') {
             // An id seen before, read or not, is a listing that overlaps.
             if (seen.has(id.value)) overlap = true;

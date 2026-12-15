@@ -116,8 +116,8 @@ Judgement:
   keeps the outcome `unknown`. A payment without our reference may be ours unless it is a clean
   decline, carries another well-formed reference (1 to 1000 printable ASCII characters, no space
   at either end, not ours in another case), or is a clean payment of a standing order.
-- A page over 1000 rows, a payment listed twice (every version is kept), a row of any checkout
-  dated outside the window asked for (or with no instant), or an empty page after one that
+- A page over 1000 rows, a payment listed twice (every version is kept), a row of any checkout,
+  read or not, not shown inside the window asked for (dated outside it, or with no instant), or an empty page after one that
   promised more makes the listing incomplete; a page that fails after the first keeps
   what was read, incomplete. The window is read by `Date.prototype.getTime`, never an override.
 - Amounts are read in hundredths of the major unit, not capped by what the adapter sells; a

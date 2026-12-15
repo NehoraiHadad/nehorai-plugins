@@ -732,3 +732,12 @@ describe('round 10', () => {
     expect((await outcome(page([stray, validPagePayment({ ID: 2 })]))).outcome.status).toBe('unknown');
   });
 });
+
+describe('round 11', () => {
+  it('an unreadable row not shown inside the window makes the listing incomplete', async () => {
+    const stray = { ...pagePayment({ ID: 9, Date: '2001-01-01T00:00:00Z', ExternalIdentifier: 'sc:other' }), Amount: 1.005 };
+    const { listing, outcome: o } = await outcome(page([validPagePayment({ ID: 1, Amount: 2 }), stray]));
+    expect(listing).toMatchObject({ unreadable: 1, unreadableIds: ['9'], complete: false });
+    expect(o.status).toBe('unknown');
+  });
+});
