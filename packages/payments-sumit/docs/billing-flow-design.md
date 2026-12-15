@@ -133,7 +133,7 @@ Judgement:
   and is refused. Every listed entry must be a payment fact in form (`factProblem`): a hole, a
   missing or undefined field is never read as "none". An id listed in versions that differ keeps
   every version in view, wherever they sit; a row that could not be read keeps its id
-  (`unreadableIds`) when that much reads, and may be another version of that payment (of any,
+  (`unreadableIds`) when that much reads and its reference is another checkout's, and may be another version of that payment (of any,
   when its id cannot be read), so no money outcome is decided on it. A payment's amount of 0 is a
   wrong amount, not a missing one.
 - `not_sent` is decided first, on one reading, before the error is described. Every object in

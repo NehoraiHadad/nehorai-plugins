@@ -164,7 +164,11 @@ export interface CheckoutPayments {
   complete: boolean;
   /** Rows that could not be read as a payment: each may be ours. */
   unreadable: number;
-  /** The ids of those rows, where the id itself could be read: each may be a version of a payment read. */
+  /**
+   * The ids of those rows that read as another checkout's (another reference) with a readable id:
+   * each may be a version of the payment it names. Any other unreadable row may be an attempt of
+   * ours, of any payment, so `unreadable > unreadableIds.length` decides no money outcome.
+   */
   unreadableIds: string[];
   /** Every payment carrying our reference, valid or not: every attempt on the page. */
   attempts: SumitBillingPayment[];

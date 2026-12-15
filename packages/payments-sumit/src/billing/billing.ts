@@ -298,6 +298,12 @@ export class SumitBilling {
           // The row's own id, when that much can be read: it may be another version of a payment
           // read elsewhere, and checkoutOutcome must see that.
           const id = raw instanceof JsonObject ? readId(field(raw, 'ID')) : undefined;
+          // A row that is, or may be, an attempt of this checkout (its reference is ours or cannot
+          // be read) is an attempt whose customer and status are unknown: it may contradict every
+          // attempt read. Its id is then not listed, so checkoutOutcome treats it as a row that
+          // may be a version of any payment, and decides no money outcome.
+          const ref = raw instanceof JsonObject ? field(raw, 'ExternalIdentifier') : undefined;
+          const another = typeof ref === 'string' && ref !== reference;
           // It answers the window too: a row not shown inside it contradicts the listing.
           const date = raw instanceof JsonObject ? field(raw, 'Date') : undefined;
           if (!(typeof date === 'string' && datedWithin(date, fromMs, toMs))) overlap = true;
@@ -305,7 +311,7 @@ export class SumitBilling {
             // An id seen before, read or not, is a listing that overlaps.
             if (seen.has(id.value)) overlap = true;
             seen.add(id.value);
-            unreadableIds.push(id.value);
+            if (another) unreadableIds.push(id.value);
           }
         } else {
           // Every row answers the window asked for: one dated outside it (or not placed in time)

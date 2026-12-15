@@ -693,7 +693,8 @@ describe('round 7', () => {
     expect((await outcome(page([a, b]))).outcome.status).toBe('unknown');
     expect((await outcome(page([a, b, validPagePayment({ ID: 2, DocumentID: 12 })]))).outcome.status).toBe('unknown');
     const { listing } = await outcome(page([a, b]));
-    expect(listing).toMatchObject({ unreadable: 1, unreadableIds: ['1'] });
+    // b carries our reference: an attempt of ours that cannot be read shadows every payment.
+    expect(listing).toMatchObject({ unreadable: 1, unreadableIds: [] });
   });
 
   it('a key that SUMIT echoes as its Status is not in the provider code', async () => {
@@ -739,5 +740,22 @@ describe('round 11', () => {
     const { listing, outcome: o } = await outcome(page([validPagePayment({ ID: 1, Amount: 2 }), stray]));
     expect(listing).toMatchObject({ unreadable: 1, unreadableIds: ['9'], complete: false });
     expect(o.status).toBe('unknown');
+  });
+});
+
+describe('round 12', () => {
+  it('an unreadable attempt of ours hides no customer contradiction', async () => {
+    const other = validPagePayment({ ID: 2, CustomerID: 8, DocumentID: 12, Amount: 1.005 });
+    const { listing, outcome: o } = await outcome(page([validPagePayment({ ID: 1, Amount: 2 }), other]));
+    expect(listing).toMatchObject({ unreadable: 1, unreadableIds: [] });
+    expect(o.status).toBe('unknown');
+    const both = await outcome(page([validPagePayment({ ID: 1 }), validPagePayment({ ID: 3, DocumentID: 13 }), other]));
+    expect(both.outcome.status).toBe('unknown');
+  });
+
+  it('an unreadable row of another checkout still lists its id', async () => {
+    const stray = { ...validPagePayment({ ID: 9, ExternalIdentifier: 'sc:other' }), Amount: 1.005 };
+    const { listing } = await outcome(page([validPagePayment({ ID: 1 }), stray]));
+    expect(listing).toMatchObject({ unreadable: 1, unreadableIds: ['9'] });
   });
 });
