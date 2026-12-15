@@ -31,7 +31,7 @@ export const DAY = 24 * HOUR;
 const START = 1_800_000_000_000;
 const FOREVER = START + 1000 * DAY;
 const LEASE = 2 * MINUTE;
-const ACCOUNT = { provider: 'sim', merchantAccount: 'test' };
+export const ACCOUNT = { provider: 'sim', merchantAccount: 'test' };
 
 /** What a party does between two points where another one may run. */
 export type Party = AsyncGenerator<void, void, void>;
@@ -48,7 +48,7 @@ interface MadePayment {
 
 export class World {
   nowMs = START;
-  private readonly made: MadePayment[] = [];
+  readonly made: MadePayment[] = [];
   /** Links buyers were given, by checkout id. */
   readonly links = new Map<string, { orderId: string; expiresAtMs: number }>();
   /** The app's own database: what its handlers did, by effect key. */
@@ -77,7 +77,7 @@ export class World {
     this.made.push({ payment, references, succeeded, visibleAtMs: this.nowMs + visibleAfterMs });
   }
 
-  private list(checkoutId: string, listing: Listing): CheckoutObservation {
+  protected list(checkoutId: string, listing: Listing): CheckoutObservation {
     const readAtMs = ++this.nowMs;
     if (listing === 'unreadable') return { status: 'unreadable', readAtMs };
     const reference = checkoutReference('app', checkoutId);
@@ -283,6 +283,8 @@ export async function toEnd(party: Party): Promise<void> {
 export interface Story {
   parties: Party[];
   check: () => Promise<void>;
+  /** Dropping a paused worker leaves only its durable writes and external calls. */
+  killable?: Party[];
 }
 
 /** How often a party may be interrupted in one telling. Two suffice for a lost update; three leaves room. */
@@ -295,7 +297,8 @@ const INTERRUPTIONS = 3;
 async function tell(story: () => Promise<Story>, pick: (step: number, options: number) => number, interruptions: number): Promise<{ picks: number[]; options: number[] }> {
   // Let the test runner breathe: an in-memory storage never leaves the microtask queue.
   await new Promise((resolve) => setImmediate(resolve));
-  const { parties, check } = await story();
+  const { parties, check, killable } = await story();
+  if (killable) interruptions = Math.min(interruptions, INTERRUPTIONS);
   const names = new Map(parties.map((party, i) => [party, i]));
   const picks: number[] = [];
   const options: number[] = [];
@@ -305,9 +308,18 @@ async function tell(story: () => Promise<Story>, pick: (step: number, options: n
     while (parties.length > 0) {
       const others = parties.filter((party) => party !== running);
       const able = running === undefined ? others : interruptions > 0 ? [running, ...others] : [running];
-      const choice = pick(picks.length, able.length);
+      const canKill = running && interruptions > 0 && killable?.includes(running);
+      const count = able.length + (canKill ? 1 : 0);
+      const choice = pick(picks.length, count);
       picks.push(choice);
-      options.push(able.length);
+      options.push(count);
+      if (running && canKill && choice === able.length) {
+        interruptions--;
+        order.push(-1);
+        parties.splice(parties.indexOf(running), 1);
+        running = undefined;
+        continue;
+      }
       if (running !== undefined && choice > 0) interruptions--;
       running = able[choice]!;
       order.push(names.get(running)!);
@@ -325,7 +337,7 @@ async function tell(story: () => Promise<Story>, pick: (step: number, options: n
 
 /**
  * Tells a story in every order its parties' steps can run in with up to three interruptions; or,
- * for a storage too slow for that, in `sample` orders with any number, the same ones every time.
+ * for a storage too slow for that, in `sample` orders, the same ones every time. Only stories without kills sample beyond the bound.
  */
 export async function everyInterleaving(story: () => Promise<Story>, sample?: number): Promise<void> {
   if (sample !== undefined) {

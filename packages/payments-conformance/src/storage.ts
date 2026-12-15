@@ -9,6 +9,7 @@
  * It takes the test runner's `describe` and `it`, so it has no runner dependency.
  */
 import assert from 'node:assert/strict';
+import { subscriptions } from './subscription-stories.js';
 import {
   claimEffect,
   completeEffect,
@@ -186,6 +187,7 @@ const next = <R extends PaymentsRecord>(record: R, change: Partial<R> = {}): R =
 const ids = (records: Array<{ id: string }>) => records.map((record) => record.id);
 
 export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, it: define }: StorageTestApi): void {
+  subscriptions(target, { describe, it: define });
   const it = (name: string, fn: () => Promise<void>) => define(name, fn, target.timeoutMs ?? 120_000);
   const stored = async (...records: PaymentsRecord[]) => {
     const storage = await target.create();
