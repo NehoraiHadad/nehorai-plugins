@@ -2,7 +2,8 @@
  * The outbox: creating, leasing and finishing effects. Pure; the caller commits what they return.
  */
 import type { Alert, ClosedReason, Effect, EffectTask, Order, ProviderAccount, ProviderPayment } from './records.js';
-import type { GrantResult } from './subscriptions.js';
+import type { PaymentsStorage } from './storage.js';
+import type { GrantResult, Subscription } from './subscriptions.js';
 
 /**
  * What an app supplies: what its orders mean. Each handler may run more than once for one `key`,
@@ -16,7 +17,13 @@ export interface EffectHandlers {
    * Give what was paid for. It applies whatever state the app's order is in, also after `close`:
    * a late payment of a `latePayment: 'grant'` order fulfils an order that was already closed.
    */
-  fulfil(paid: { key: string; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }): Promise<void | { status: 'blocked'; reason: string }>;
+  fulfil(paid: {
+    key: string;
+    checkoutId: string;
+    order: Order;
+    account: ProviderAccount;
+    payment: ProviderPayment;
+  }): Promise<void | { status: 'blocked'; reason: string }>;
   /**
    * Release reservations when the order ends without delivery. It must only ever move an order
    * that still waits for payment, never one `fulfil` already moved. Optional.
@@ -33,6 +40,28 @@ const MAX_BACKOFF_MS = 60 * MINUTE_MS;
 
 export function newEffect(id: string, task: EffectTask, nowMs: number): Effect {
   return { type: 'effect', id, version: 1, task, dueAtMs: nowMs, tries: 0, lastError: null, createdAtMs: nowMs, doneAtMs: null };
+}
+
+export function orderIds(order: Order) {
+  return { subjectId: order.subjectId, orderId: order.id, orderKind: order.kind };
+}
+
+export function subscriptionIds(sub: Subscription) {
+  // A checkout id is the order id followed by its numeric sequence.
+  const id = sub.firstCheckoutId;
+  return { orderId: id.slice(0, id.lastIndexOf('.')), orderKind: 'subscription_first' };
+}
+
+// A reversal reminder has only a payment key. Look up the immutable order identity.
+export async function identifyAlert(db: PaymentsStorage, alert: Alert): Promise<Alert> {
+  if (!alert.paymentKey || alert.orderId || alert.reason === 'renewal_unattributed') return alert;
+  const fact = await db.get('payment', alert.paymentKey);
+  if (!fact) return alert;
+  const link = fact.subscription;
+  const checkout = fact.checkoutId ? await db.get('checkout', fact.checkoutId) : null;
+  const sub = !checkout && link ? (await db.get('subscriber', link.subjectId))?.subscriptions[link.sequence - 1] : null;
+  const ids = checkout ? orderIds(checkout.order) : sub && link ? { ...subscriptionIds(sub), subjectId: link.subjectId } : {};
+  return { ...alert, ...ids, paymentId: fact.payment.paymentId, checkoutId: fact.checkoutId };
 }
 
 export function alertEffect(key: string, alert: Alert, nowMs: number): Effect {
@@ -52,9 +81,22 @@ export function claimEffect(effect: Effect, nowMs: number, leaseMs: number): { e
   const writes = [claimed];
   if (claimed.tries === EFFECT_ALERT_TRIES && task.kind !== 'alert') {
     const paymentId = task.kind === 'fulfil' ? task.payment.paymentId : null;
-    const detail = `${effect.id} was started ${claimed.tries} times: ${effect.lastError ?? 'no error recorded'}`;
+    const detail = `${effect.id} was started ${claimed.tries} times`;
+    const ids =
+      'order' in task && task.order
+        ? orderIds(task.order)
+        : 'subjectId' in task
+          ? { subjectId: task.subjectId }
+          : task.kind === 'reversed' && task.subscription
+            ? { subjectId: task.subscription.subjectId }
+            : {};
+    const payment = 'paymentKey' in task ? { paymentKey: task.paymentKey } : {};
     writes.push(
-      alertEffect(effect.id, { reason: 'effect_failing', checkoutId: 'checkoutId' in task ? task.checkoutId : null, paymentId, detail }, nowMs)
+      alertEffect(
+        effect.id,
+        { ...ids, ...payment, reason: 'effect_failing', checkoutId: 'checkoutId' in task ? task.checkoutId : null, paymentId, detail },
+        nowMs
+      )
     );
   }
   return { effect: claimed, writes };

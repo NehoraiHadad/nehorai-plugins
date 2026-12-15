@@ -15,7 +15,7 @@
  * - A decided payment is never decided again.
  */
 import { initialBalance } from './reversals.js';
-import { alertEffect, newEffect } from './effects.js';
+import { orderIds, alertEffect, newEffect } from './effects.js';
 import {
   paymentKey,
   type Checkout,
@@ -184,7 +184,7 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
   const records: PaymentsRecord[] = [];
 
   const tellPerson = (key: string, reason: 'payment_held' | 'payment_recorded_elsewhere' | 'listing_incomplete', paymentId: string | null, detail: string) =>
-    records.push(alertEffect(key, { reason, checkoutId: before.id, paymentId, detail }, nowMs));
+    records.push(alertEffect(key, { ...orderIds(before.order), reason, checkoutId: before.id, paymentId, detail }, nowMs));
   const record = (seen: SeenPayment, disposition: 'fulfilled' | HoldReason) => {
     const id = paymentKey(before.account, seen.payment.paymentId);
     seen.decision = disposition === 'fulfilled' ? 'fulfilled' : 'held';

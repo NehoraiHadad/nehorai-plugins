@@ -7,7 +7,7 @@ import type { Hold, HoldReason, PaymentFact, PaymentsRecord } from './records.js
 import type { PendingPayment, RenewalEvidence, RenewalLookup, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
 
 export const overrides = ['terms', 'period', 'evidence'] as const;
-export type Override = typeof overrides[number];
+export type Override = (typeof overrides)[number];
 
 const proven = (lookup: RenewalLookup) => lookup.shown === 'succeeded' || lookup.shown === 'declined';
 
@@ -51,7 +51,7 @@ function judge(s: Subscriber, sub: Subscription, evidence: RenewalEvidence, peri
 function admit(change: Change, sub: Subscription, fact: PaymentFact, period: number, now: number, policy: SubscriptionPolicy) {
   const paymentMethodId = fact.payment.paymentMethodId ?? fact.evidence!.listed.payment.paymentMethodId;
   const { paymentId } = fact.payment;
-  if (paymentMethodId && paymentMethodId !== sub.paymentMethodId) alert(change, 'method_changed', fact.id, now, paymentId);
+  if (paymentMethodId && paymentMethodId !== sub.paymentMethodId) alert(change, 'method_changed', fact.id, now, sub, paymentId);
   // publish() ends it again once the paid time is over.
   sub.status = 'live';
   sub.endedReason = null;
@@ -86,7 +86,9 @@ export function decidePayment(
   if (candidates.length !== 1) {
     if (!pending.unattributedAlerted) {
       pending.unattributedAlerted = true;
-      writes.push(alertEffect(`unattributed:${id}`, { reason: 'renewal_unattributed', checkoutId: null, paymentId, detail: id }, now));
+      writes.push(
+        alertEffect(`unattributed:${id}`, { reason: 'renewal_unattributed', paymentKey: id, checkoutId: null, paymentId, detail: id }, now)
+      );
     }
     return writes;
   }
@@ -122,8 +124,8 @@ export function decidePayment(
     if (reason || previous) {
       const hold = reason ?? 'unclear';
       fact.disposition = { status: 'held', hold: { reason: hold, heldAtMs: now, resolution: null } };
-      alert(change, 'payment_held', `${hold} renewal ${id}`, now, paymentId);
-      if (hold === 'late') owe(change.subscriber, id, 'refund', 'late renewal', now);
+      if (hold === 'late') owe(change, sub, id, 'refund', 'late renewal', now, paymentId);
+      else alert(change, 'payment_held', `${hold} renewal ${id}`, now, sub, paymentId);
     } else {
       fact.disposition = { status: 'fulfilled' };
       admit(change, sub, fact, period!, now, policy);

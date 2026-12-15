@@ -7,7 +7,7 @@
  */
 
 import type { PaymentBalance, Reversal, ReversalClaim, ReversedTask } from './reversals.js';
-import type { GrantResult, PendingPayment, RenewalEvidence, Scan, Subscriber, SubscriptionTask } from './subscriptions.js';
+import type { GrantResult, Owed, PendingPayment, RenewalEvidence, Scan, Subscriber, SubscriptionTask } from './subscriptions.js';
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
@@ -201,7 +201,14 @@ export interface PaymentFact extends PaymentBalance {
 }
 
 export interface Alert {
+  /** Absent on older effects or when the alert cannot be attributed. */
+  subjectId?: string;
+  orderId?: string;
+  orderKind?: string;
+  paymentKey?: string;
+  owedKind?: Owed['kind'];
   reason:
+    | 'owed'
     | 'recovery_incomplete'
     | 'reversal_due'
     | 'reversal_conflict'

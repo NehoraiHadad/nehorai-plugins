@@ -156,6 +156,12 @@ it('allows only a later proven checkout payment to be refunded', async () => {
 it('records actual excess loss once, never offers a negative amount and alerts on incomplete recovery', async () => {
   const { api, fact, clock, storage, provider, handlers, alerts } = await sale();
   const effects: ReversedTask[] = [];
+  const report = handlers.alert;
+  handlers.alert = async (alert) => {
+    expect(alert).toMatchObject({ subjectId: 'buyer', orderId: 'a', orderKind: 'pack', paymentId: '1' });
+    expect(alert).not.toHaveProperty('order');
+    await report(alert);
+  };
   const runtime = createPayments({
     app: 'app',
     storage,

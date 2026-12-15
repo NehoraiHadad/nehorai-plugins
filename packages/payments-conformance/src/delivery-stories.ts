@@ -25,6 +25,10 @@ export function deliveryStories(target: StorageSuiteTarget, { describe, it }: St
     assert.equal(fact.disposition.hold.resolution, null);
     assert.equal(fact.disposition.hold.reason, 'blocked');
     assert.equal(fact.disposition.hold.detail, 'out of stock');
+    const alert = w.alertsFor('payment_held').find((a) => a.paymentId === '1' && a.detail === 'out of stock');
+    assert.equal(alert?.subjectId, 'user');
+    assert.equal(alert.orderId, 'first');
+    assert.equal(alert.orderKind, 'pack');
     assert.equal(w.fulfilled.size, 0);
     assert.equal(w.closed.size, 0);
     assert.equal((await w.runtime().settle(checkoutId))?.fulfilled, false);

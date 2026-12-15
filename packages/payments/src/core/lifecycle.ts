@@ -1,6 +1,6 @@
 import { normalizePayment, fullyReversed } from './reversals.js';
 import { cancelCheckout, openCheckout, type OpenCheckoutInput } from './checkout.js';
-import { alertEffect, newEffect } from './effects.js';
+import { alertEffect, newEffect, subscriptionIds } from './effects.js';
 import { DAY, HOUR, instant, periodEnd, scheduleFor } from './periods.js';
 import { paymentKey, type Alert, type Checkout, type PaymentFact, type PaymentsRecord, type ProviderAccount } from './records.js';
 import type { Owed, Plan, Stop, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
@@ -29,14 +29,22 @@ export function due(s: Subscriber, at: number | null) {
   if (at !== null) s.nextCheckAtMs = Math.min(s.nextCheckAtMs ?? at, at);
 }
 
-export function alert(change: Change, reason: Alert['reason'], detail: string, now: number, paymentId: string | null = null) {
+export function alert(change: Change, reason: Alert['reason'], detail: string, now: number, sub?: Subscription, paymentId: string | null = null) {
   const { subscriber: s, writes } = change;
-  writes.push(alertEffect(`sub:${s.id}:${s.version}:${writes.length}`, { reason, detail, checkoutId: null, paymentId }, now));
+  const ids = sub ? subscriptionIds(sub) : {};
+  writes.push(alertEffect(`sub:${s.id}:${s.version}:${writes.length}`, { ...ids, subjectId: s.id, reason, detail, checkoutId: null, paymentId }, now));
 }
 
-export function owe(s: Subscriber, paymentKey: string, kind: Owed['kind'], reason: string, openedAtMs: number) {
+export function owe(change: Change, sub: Subscription, paymentKey: string, kind: Owed['kind'], reason: string, openedAtMs: number, paymentId: string | null = null) {
+  const { subscriber: s, writes } = change;
   s.owed.push({ paymentKey, kind, reason, openedAtMs, resolution: null });
   due(s, openedAtMs + DAY);
+  // A late payment or grant already needs an alert. Carry the obligation on that same effect.
+  writes.push(alertEffect(`owed:${kind}:${paymentKey}`, {
+    ...subscriptionIds(sub), subjectId: s.id, paymentKey, owedKind: kind,
+    reason: kind === 'late_grant' ? 'late_grant' : paymentId !== null ? 'payment_held' : 'owed',
+    detail: reason, checkoutId: null, paymentId,
+  }, openedAtMs));
 }
 
 export function resolveOwed(before: Subscriber, paymentKey: string, kind: Exclude<Owed['kind'], 'refund'>, resolution: NonNullable<Owed['resolution']>) {
@@ -121,8 +129,7 @@ export function publish(change: Change, sub: Subscription, now: number, policy: 
 export function grant(change: Change, sub: Subscription, key: string, index: number, now: number) {
   const { subscriber: s, writes } = change;
   if (sub.entitledUntilMs !== null && now >= sub.entitledUntilMs) {
-    owe(s, key, 'late_grant', 'entitlement lapsed', now);
-    alert(change, 'late_grant', key, now);
+    owe(change, sub, key, 'late_grant', 'entitlement lapsed', now);
   }
   sub.periods.push({ index, paymentKey: key, admittedAtMs: now });
   sub.paidEndMs = periodEnd(sub.schedule!, index);
@@ -215,11 +222,11 @@ export function firstPayment(change: Change, sub: Subscription, checkout: Checko
   if (s.erasedAtMs !== null) {
     sub.status = 'ended';
     sub.endedReason = 'erased';
-    owe(s, key, 'refund', 'erased before activation', now);
+    owe(change, sub, key, 'refund', 'erased before activation', now);
     return;
   }
   const paidAt = instant(date);
-  if (paidAt === null) alert(change, 'first_payment_time_missing', key, now, fact.payment.paymentId);
+  if (paidAt === null) alert(change, 'first_payment_time_missing', key, now, sub, fact.payment.paymentId);
   sub.status = 'live';
   sub.schedule = scheduleFor(paidAt ?? fact.recordedAtMs);
   grant(change, sub, key, 0, now);
@@ -236,7 +243,7 @@ export function firstPayment(change: Change, sub: Subscription, checkout: Checko
           dateStart: sub.schedule.period1Start,
         }
       : null;
-  if (!customerId || !paymentMethodId) alert(change, 'order_failed', `No saved method or customer for ${key}`, now);
+  if (!customerId || !paymentMethodId) alert(change, 'order_failed', `No saved method or customer for ${key}`, now, sub);
   sub.order = {
     terms,
     state: terms ? 'wanted' : 'never',

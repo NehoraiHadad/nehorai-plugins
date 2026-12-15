@@ -10,7 +10,7 @@ import { subscriptionWorker, type SubscriptionOptions } from './worker.js';
 import type { GrantResult, Owed, Plan, Subscriber, SubscriptionHandlers, SubscriptionStorage } from './subscriptions.js';
 import { canonical, cancelCheckout, openCheckout, recordPage, type OpenCheckoutDecision, type OpenCheckoutInput } from './checkout.js';
 import { claimCheckout, decideCheckout, factsOf, hasUndecidedPayment, type CheckoutPolicy } from './decide.js';
-import { alertEffect, claimEffect, completeEffect, failEffect, newEffect, type EffectHandlers } from './effects.js';
+import { identifyAlert, alertEffect, claimEffect, completeEffect, failEffect, newEffect, type EffectHandlers } from './effects.js';
 import type { CheckoutProvider } from './provider.js';
 import { parseCheckoutReference, paymentKey, type Checkout, type Effect, type Hold, type PaymentsRecord } from './records.js';
 import { paymentsRecordedElsewhere, type PaymentsStorage } from './storage.js';
@@ -95,7 +95,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
           incomplete = (await options.refunds.reversed({ ...task, key })) === 'incomplete';
           break;
         case 'alert':
-          await handlers.alert({ ...task.alert, key });
+          await handlers.alert({ ...await identifyAlert(storage, task.alert), key });
           break;
         case 'fulfil': {
           const { checkoutId, order, account, payment } = task;
@@ -138,7 +138,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     if (blocked !== undefined) await finishBlocked(storage, completed, blocked, writes, now());
     if (task.kind === 'reversed' && incomplete) {
       writes.push(
-        alertEffect('recovery:' + key, { reason: 'recovery_incomplete', checkoutId: null, paymentId: null, detail: task.reversalId }, now())
+        alertEffect('recovery:' + key, { paymentKey: task.paymentKey, reason: 'recovery_incomplete', checkoutId: null, paymentId: null, detail: task.reversalId }, now())
       );
     }
     if (task.kind === 'fulfil' && task.order.kind === 'subscription_first') {
@@ -147,9 +147,10 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       writes.push(subscriber);
     }
     if (task.kind === 'period_paid' && (result === 'blocked' || result === 'superseded')) {
-      const { subscriber } = edit((await storage.get('subscriber', task.subjectId))!);
-      if (!(await reversed(task.paymentKey))) owe(subscriber, task.paymentKey, result === 'blocked' ? 'refund' : result, result, now());
-      writes.push(subscriber);
+      const change = edit((await storage.get('subscriber', task.subjectId))!);
+      const sub = change.subscriber.subscriptions[task.sequence - 1];
+      if (!(await reversed(task.paymentKey))) owe(change, sub, task.paymentKey, result === 'blocked' ? 'refund' : result, result, now());
+      writes.push(...change.writes);
     }
     return (await storage.commit(writes)) ? 'done' : 'skipped';
   }

@@ -47,12 +47,12 @@ function resolveAttempts(change: Change, order: StandingOrder, attempts: Provide
   }
 }
 
-function alertItem(change: Change, reason: 'order_missing' | 'order_unexpected' | 'order_unresolved', id: string, now: number) {
+function alertItem(change: Change, reason: 'order_missing' | 'order_unexpected' | 'order_unresolved', id: string, now: number, sub?: Subscription) {
   const key = `${reason}:${id}`;
   const alerts = change.subscriber.orderAlerts;
   if (alerts.includes(key)) return;
   alerts.push(key);
-  alert(change, reason, id, now);
+  alert(change, reason, id, now, sub);
 }
 
 function observe(change: Change, sub: Subscription, read: OrderRead, attempts: ProviderAttempt[], now: number) {
@@ -64,11 +64,11 @@ function observe(change: Change, sub: Subscription, read: OrderRead, attempts: P
   const listed = read.items.find((i) => i.id === bound);
   if (bound && !listed) {
     const create = [...attempts].reverse().find((a) => a.operation === 'create_order' && order.attemptKeys.includes(a.id));
-    if (create && read.readAtMs > create.sentAtMs + DAY) alertItem(change, 'order_missing', bound, now);
+    if (create && read.readAtMs > create.sentAtMs + DAY) alertItem(change, 'order_missing', bound, now, sub);
   }
   if (matches.length > 1 || (listed && listed.description !== reference)) {
-    for (const item of matches) alertItem(change, 'order_unresolved', item.id, now);
-    if (listed && listed.description !== reference) alertItem(change, 'order_unresolved', listed.id, now);
+    for (const item of matches) alertItem(change, 'order_unresolved', item.id, now, sub);
+    if (listed && listed.description !== reference) alertItem(change, 'order_unresolved', listed.id, now, sub);
     order.state = 'unresolved';
     order.recurringItemId = null;
     order.retryAtMs = null;
@@ -77,7 +77,7 @@ function observe(change: Change, sub: Subscription, read: OrderRead, attempts: P
   if (matches.length !== 1) return;
   const item = matches[0];
   if (order.recurringItemId !== null && item.id !== order.recurringItemId) {
-    alertItem(change, 'order_unexpected', item.id, now);
+    alertItem(change, 'order_unexpected', item.id, now, sub);
     return;
   }
   const binding = order.state === 'unresolved';
@@ -87,7 +87,7 @@ function observe(change: Change, sub: Subscription, read: OrderRead, attempts: P
   order.statusReadAtMs = read.readAtMs;
   if (mismatch(order, item) && !order.termsMismatch) {
     order.termsMismatch = true;
-    alert(change, 'terms_mismatch', reference, now);
+    alert(change, 'terms_mismatch', reference, now, sub);
   }
   order.state = recurringMayBill(item.status) ? 'exists' : 'ended';
   // An order we never knew by the end of the paid time may bill nothing after it, whenever a worker noticed the end.
@@ -113,13 +113,14 @@ function scheduleRead(order: StandingOrder, now: number) {
   } else if (order.state === 'exists') order.nextReadAtMs = nextMorning(now, 570);
 }
 
-function begin(change: Change, order: StandingOrder, now: number, policy: SubscriptionPolicy) {
+function begin(change: Change, sub: Subscription, now: number, policy: SubscriptionPolicy) {
+  const order = sub.order!;
   const create = order.state === 'wanted';
   const terms = order.terms!;
   order.retryAtMs = null;
   if (create && terms.dateStart <= israelDate(now)) {
     order.state = 'not_created';
-    alert(change, 'order_failed', terms.reference, now);
+    alert(change, 'order_failed', terms.reference, now, sub);
     return null;
   }
   const prefix = terms.reference + (create ? '#create' : '#cancel');
@@ -185,7 +186,7 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
     const list = read.orders.find((r) => r.customerId === sub.customerId);
     if (order.state === 'creating' && now >= order.nextReadAtMs!) {
       order.state = 'unresolved';
-      alert(change, 'order_unresolved', order.terms!.reference, now);
+      alert(change, 'order_unresolved', order.terms!.reference, now, sub);
     }
     if (order.state === 'unresolved' || order.state === 'exists') {
       const lost = order.state === 'unresolved';
@@ -197,10 +198,10 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
       if (list || order.nextReadAtMs! <= now) scheduleRead(order, now);
       if (order.state === 'exists' && sub.status === 'live' && !sub.stop && now > sub.paidEndMs! + policy.endUnpaidAfterDays * DAY) {
         stop(sub, { by: 'system', reason: 'unpaid', atMs: now });
-        alert(change, 'order_failed', `Unpaid ${order.terms!.reference}`, now);
+        alert(change, 'order_failed', `Unpaid ${order.terms!.reference}`, now, sub);
       }
     }
-    if (sendOrders && order.retryAtMs !== null && order.retryAtMs <= now && !attempt) attempt = begin(change, order, now, policy);
+    if (sendOrders && order.retryAtMs !== null && order.retryAtMs <= now && !attempt) attempt = begin(change, sub, now, policy);
     due(s, order.retryAtMs);
     due(s, order.nextReadAtMs);
     publish(change, sub, now, policy);
@@ -236,7 +237,7 @@ export function orderAnswer(
     if (create) {
       order.state = answer.ok ? 'exists' : 'unresolved';
       if (answer.ok) order.recurringItemId = answer.value.recurringItemId;
-      else alert(change, 'order_unresolved', attempt.id, now);
+      else alert(change, 'order_unresolved', attempt.id, now, sub);
       if (sub.stop && answer.ok) order.retryAtMs = now;
     } else answered.state = 'unknown';
     order.nextReadAtMs = now;
@@ -252,7 +253,7 @@ export function orderAnswer(
       order.state = sub.stop ? 'never' : 'not_created';
       order.nextReadAtMs = null;
     }
-    alert(change, 'order_failed', attempt.id, now);
+    alert(change, 'order_failed', attempt.id, now, sub);
   }
   due(s, order.nextReadAtMs);
   due(s, order.retryAtMs);
