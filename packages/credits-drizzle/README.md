@@ -90,14 +90,14 @@ Pass `order: { sequence, period }` and a stable `grantKey` to
 `unlessExists: { column: erasedSubjects.subjectId, value: subjectId }`.
 Use a dedicated marker table with a text or UUID key.
 
-The grant locks the account, checks the journal for a replay, then takes a
-`SHARE` lock on the marker table. PostgreSQL cannot row-lock an absent marker.
+The grant takes a `SHARE` lock on the marker table, locks the account, then
+checks the journal for a replay. PostgreSQL cannot row-lock an absent marker.
 Even a plain insert needs a conflicting `ROW EXCLUSIVE` lock, so it either
 waits for the grant to commit or finishes before the guard reads. The guard
 requires `READ COMMITTED` so that read sees a writer the grant waited for.
 Grants can run together, but all marker writes wait until the transaction
-ends. Keep outer transactions short and lock the account first if erasure
-also changes the balance.
+ends, so keep outer transactions short. An erasure that also changes the balance
+must write its marker first.
 
 ## Migration (required before deployment)
 

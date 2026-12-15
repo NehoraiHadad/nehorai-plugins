@@ -109,15 +109,23 @@ export interface GrantGuardRow {
   value: string
 }
 
-async function guardExists(tx: DrizzleLikeDB, { column, value }: GrantGuardRow): Promise<boolean> {
-  // A missing row cannot be locked FOR UPDATE. SHARE conflicts with the ROW
-  // EXCLUSIVE lock of even a plain INSERT, through commit. A separate READ
-  // COMMITTED statement then sees any writer we waited for.
+/**
+ * A missing row cannot be locked FOR UPDATE. SHARE conflicts with the ROW
+ * EXCLUSIVE lock of even a plain INSERT, through commit. A later READ COMMITTED
+ * statement then sees any writer we waited for.
+ *
+ * Take it before the balance lock: an erasure writes its marker and then removes
+ * the balance, so the other order could deadlock with it.
+ */
+async function lockGuard(tx: DrizzleLikeDB, { column }: GrantGuardRow): Promise<void> {
   const result = await tx.execute!(sql`show transaction_isolation`)
   if ((result.rows ?? result)[0].transaction_isolation !== 'read committed') {
     throw new Error('Subscription grant guards require READ COMMITTED')
   }
   await tx.execute!(sql`lock table ${column.table} in share mode`)
+}
+
+async function guardExists(tx: DrizzleLikeDB, { column, value }: GrantGuardRow): Promise<boolean> {
   const rows = await tx.select({ marker: column }).from(column.table).where(eq(column, value)).limit(1)
   return rows.length > 0
 }
@@ -279,6 +287,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     const { userId, grantKey, tier, order, unlessExists } = input
     const idempotencyKey = subscriptionGrantKey(grantKey)
     return withTx(this.db, async tx => {
+      if (unlessExists) await lockGuard(tx, unlessExists)
       const current = await lockUserCreditsIfPresent(tx, userId)
       const [entry] = await tx.select({ id: creditJournalEntries.id })
         .from(creditJournalEntries)

@@ -39,11 +39,10 @@ describeIntegration('ordered grants (PostgreSQL)', () => {
     }
   })
 
-  it('waits for an uncommitted marker insert, then reads the committed row', async () => {
+  it('waits for an erasure that marks the account and then removes its balance, without deadlock', async () => {
     const userId = randomUUID()
     const repo = new DrizzleCreditRepository(ctx.db)
     await repo.initializeUserCredits(userId, 'free', 5)
-    const before = await repo.getUserCredits(userId)
     let grant!: ReturnType<typeof repo.grantSubscriptionCycle>
     await ctx.db.transaction(async tx => {
       await tx.insert(erased).values({ subject: userId })
@@ -65,9 +64,10 @@ describeIntegration('ordered grants (PostgreSQL)', () => {
         `)
         expect(locks.rows).toHaveLength(1)
       }, { timeout: 5000 })
+      await tx.execute(sql`DELETE FROM credit_balances WHERE user_id = ${userId}`)
     })
     expect(await grant).toBe('blocked')
-    expect(await repo.getUserCredits(userId)).toEqual(before)
+    expect(await repo.getUserCredits(userId)).toBeNull()
   })
 
   it('detects a missing grant order column', async () => {
