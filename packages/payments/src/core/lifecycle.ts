@@ -13,7 +13,7 @@ interface Subject {
 }
 
 function empty({ app, account, subjectId }: Subject): Subscriber {
-  return { type: 'subscriber', id: subjectId, app, account, version: 0, subscriptions: [], erasedAtMs: null, owed: [], nextCheckAtMs: null };
+  return { type: 'subscriber', id: subjectId, app, account, version: 0, subscriptions: [], erasedAtMs: null, owed: [], orderAlerts: [], nextCheckAtMs: null };
 }
 
 export function edit(before: Subscriber) {
@@ -212,9 +212,9 @@ export function firstPayment(change: Change, sub: Subscription, checkout: Checko
     return;
   }
   const paidAt = instant(date);
-  if (paidAt === null) throw new TypeError(`Missing first payment instant for ${key}`);
+  if (paidAt === null) alert(change, 'first_payment_time_missing', key, now, fact.payment.paymentId);
   sub.status = 'live';
-  sub.schedule = scheduleFor(paidAt);
+  sub.schedule = scheduleFor(paidAt ?? fact.recordedAtMs);
   grant(change, sub, key, 0, now);
   const { amountMinor, currency } = sub.plan;
   const terms =

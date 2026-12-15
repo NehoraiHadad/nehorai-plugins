@@ -47,13 +47,28 @@ function resolveAttempts(change: Change, order: StandingOrder, attempts: Provide
   }
 }
 
+function alertItem(change: Change, reason: 'order_missing' | 'order_unexpected' | 'order_unresolved', id: string, now: number) {
+  const key = `${reason}:${id}`;
+  const alerts = change.subscriber.orderAlerts;
+  if (alerts.includes(key)) return;
+  alerts.push(key);
+  alert(change, reason, id, now);
+}
+
 function observe(change: Change, sub: Subscription, read: OrderRead, attempts: ProviderAttempt[], now: number) {
   const order = sub.order!;
   const { reference } = order.terms!;
   if (order.statusReadAtMs !== null && read.readAtMs < order.statusReadAtMs) return;
   const matches = read.items.filter((i) => i.description === reference);
-  if (matches.length > 1 || read.items.some((i) => i.id === order.recurringItemId && i.description !== reference)) {
-    alert(change, 'order_unresolved', reference, now);
+  const known = order.recurringItemId;
+  const listed = read.items.find((i) => i.id === known);
+  if (known && !listed) {
+    const create = [...attempts].reverse().find((a) => a.operation === 'create_order' && order.attemptKeys.includes(a.id));
+    if (create && read.readAtMs > create.sentAtMs + DAY) alertItem(change, 'order_missing', known, now);
+  }
+  if (matches.length > 1 || (listed && listed.description !== reference)) {
+    for (const item of matches) alertItem(change, 'order_unresolved', item.id, now);
+    if (listed && listed.description !== reference) alertItem(change, 'order_unresolved', listed.id, now);
     order.state = 'unresolved';
     order.recurringItemId = null;
     order.retryAtMs = null;
@@ -62,7 +77,7 @@ function observe(change: Change, sub: Subscription, read: OrderRead, attempts: P
   if (matches.length !== 1) return;
   const item = matches[0];
   if (order.recurringItemId !== null && item.id !== order.recurringItemId) {
-    alert(change, 'order_unexpected', item.id, now);
+    alertItem(change, 'order_unexpected', item.id, now);
     return;
   }
   const binding = order.state === 'unresolved';
@@ -152,7 +167,7 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
   for (const { customerId, items } of read.orders) {
     for (const item of items) {
       if (!s.subscriptions.some((sub) => sub.customerId === customerId && sub.order?.terms?.reference === item.description))
-        alert(change, 'order_unexpected', item.id, now);
+        alertItem(change, 'order_unexpected', item.id, now);
     }
   }
   for (const sub of s.subscriptions) {

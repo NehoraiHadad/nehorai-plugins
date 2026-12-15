@@ -203,6 +203,8 @@ export interface Alert {
     | 'wrong_page'
     /** An effect keeps failing. */
     | 'effect_failing'
+    | 'first_payment_time_missing'
+    | 'order_missing'
     | 'order_unexpected'
     | 'order_unresolved'
     | 'order_failed'

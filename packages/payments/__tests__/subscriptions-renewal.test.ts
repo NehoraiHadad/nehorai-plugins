@@ -149,3 +149,24 @@ it('holds an adapter contradiction immediately and keeps looking for proof', () 
   expect(next.find((r) => r.type === 'payment')?.disposition).toMatchObject({ hold: { reason: 'unclear' } });
   expect(next.find((r) => r.type === 'pending')?.nextCheckAtMs).toBe(feb + HOUR);
 });
+
+it('alerts once even when another incomplete scan precedes the first decision', () => {
+  const { subscriber } = live();
+  const r = { ...row(), recurringItemIds: [] };
+  const scan = startScan(account, now);
+  const rescan = (p: ReturnType<typeof pending>, at: number) =>
+    scanPayments(scan, { items: [r], complete: false }, [subscriber], [p], at).writes.find((w) => w.type === 'pending')!;
+  const next = rescan(pending(subscriber, r), feb + HOUR);
+  const writes = decidePayment(next, [subscriber], null, null, feb + HOUR, policy);
+  expect(writes).toContainEqual(expect.objectContaining({ type: 'effect' }));
+  const again = rescan(writes.find((w) => w.type === 'pending')!, feb + 2 * HOUR);
+  expect(decidePayment(again, [subscriber], null, null, feb + 2 * HOUR, policy)).toHaveLength(1);
+});
+
+it.each(['app:sub:buyer.1', 'other:first.1'])('keeps %s without an item id unattributed', (reference) => {
+  const { subscriber } = live();
+  const r = { ...row(), recurringItemIds: [], reference };
+  const p = pending(subscriber, r);
+  expect(p).toBeDefined();
+  expect(decide(subscriber, r).alerts).toEqual(['renewal_unattributed']);
+});

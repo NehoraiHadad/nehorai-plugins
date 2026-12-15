@@ -76,6 +76,7 @@ export interface Subscriber {
   erasedAtMs: number | null;
   subscriptions: Subscription[];
   owed: Owed[];
+  orderAlerts: string[];
   nextCheckAtMs: number | null;
 }
 
@@ -118,6 +119,7 @@ export interface PendingPayment {
   account: ProviderAccount;
   customerId: string;
   seen: SeenPayment;
+  unattributedAlerted: boolean;
   recurringItemIds: string[];
   firstSeenAtMs: number;
   nextCheckAtMs: number | null;

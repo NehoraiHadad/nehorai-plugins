@@ -71,8 +71,10 @@ export function decidePayment(
       .map((sub) => ({ s, sub }))
   );
   if (candidates.length !== 1) {
-    if (before.version === 1)
+    if (!pending.unattributedAlerted) {
+      pending.unattributedAlerted = true;
       writes.push(alertEffect(`unattributed:${id}`, { reason: 'renewal_unattributed', checkoutId: null, paymentId, detail: id }, now));
+    }
     return writes;
   }
   if (!lookup || lookup.payment.paymentId !== paymentId) return writes;

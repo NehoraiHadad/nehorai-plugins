@@ -2,7 +2,7 @@ import type { Listing } from '../types/provider-result.js';
 import { seeAgain } from './decide.js';
 import { alertEffect } from './effects.js';
 import { DAY, HOUR, nextMorning } from './periods.js';
-import { paymentKey, type PaymentsRecord, type ProviderAccount } from './records.js';
+import { parseCheckoutReference, paymentKey, type PaymentsRecord, type ProviderAccount } from './records.js';
 import type { PendingPayment, RenewalRow, Scan, Subscriber } from './subscriptions.js';
 
 export function startScan(account: ProviderAccount, now: number): Scan {
@@ -40,11 +40,8 @@ export function scanPayments(before: Scan, listing: Listing<RenewalRow>, custome
   for (const row of listing.items) {
     const { payment, recurringItemIds, shown, reference } = row;
     const { customerId, paymentId } = payment;
-    if (
-      !customerId ||
-      (reference && !recurringItemIds.length) ||
-      !customers.some((s) => s.subscriptions.some((sub) => sub.customerId === customerId))
-    ) {
+    const customer = customers.find((s) => s.subscriptions.some((sub) => sub.customerId === customerId));
+    if (!customerId || !customer || (!recurringItemIds.length && parseCheckoutReference(customer.app, reference))) {
       ignored++;
       continue;
     }
@@ -60,6 +57,7 @@ export function scanPayments(before: Scan, listing: Listing<RenewalRow>, custome
       account: scan.account,
       customerId,
       seen,
+      unattributedAlerted: previous?.unattributedAlerted ?? false,
       recurringItemIds: rows.has(key) ? [...new Set([...prior!.recurringItemIds, ...recurringItemIds])] : recurringItemIds,
       firstSeenAtMs: previous?.firstSeenAtMs ?? now,
       nextCheckAtMs: now,

@@ -188,3 +188,33 @@ it('permits another subscription only after an unresolved create is quiet and th
   expect(openSubscription({ ...next, nowMs: quiet })).toBeNull();
   expect(openSubscription({ ...next, nowMs: feb })?.subscriber.subscriptions[1].sequence).toBe(2);
 });
+
+const alerts = (result: ReturnType<typeof recheck>) =>
+  result.writes.flatMap((w) => w.type === 'effect' && w.task.kind === 'alert' ? [w.task.alert.reason] : []);
+
+it.each(['order_unexpected', 'order_unresolved'])('reports %s only once across daily reads', (reason) => {
+  const { subscriber, read } = live();
+  const extra = { ...item, id: 'extra', description: reason === 'order_unexpected' ? 'other' : item.description };
+  const first = recheck(subscriber, read, [item, extra]);
+  expect(alerts(first)).toContain(reason);
+  expect(alerts(recheck(first.subscriber, read, [extra, item], now + DAY))).toEqual([]);
+});
+
+it('reports a missing known order once strictly after a day without confirming a stop', () => {
+  const { subscriber, read } = live();
+  const stopped = requestCancel(subscriber, 1, 'user', 'stop', now, policy)!;
+  const early = recheck(stopped.subscriber, read, [], now + DAY);
+  expect(alerts(early)).toEqual([]);
+  const late = recheck(early.subscriber, read, [], now + DAY + 1);
+  expect(alerts(late)).toEqual(['order_missing']);
+  expect(late.subscriber.subscriptions[0].order?.state).toBe('exists');
+  expect(alerts(recheck(late.subscriber, read, [], now + 2 * DAY))).toEqual([]);
+});
+
+it('uses the recorded time and alerts when the first payment has no instant', () => {
+  const { opened, read } = activate();
+  read.facts[0].payment.date = null;
+  const result = checkSubscriber(opened.subscriber, read, now + DAY, policy);
+  expect(result.subscriber.subscriptions[0].schedule).toEqual(scheduleFor(now));
+  expect(alerts(result)).toEqual(['first_payment_time_missing']);
+});
