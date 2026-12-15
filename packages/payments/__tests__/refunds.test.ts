@@ -155,3 +155,60 @@ it('records actual excess loss once, never offers a negative amount and alerts o
   expect(alerts).toContain('recovery_incomplete');
   expect((await runtime.settle('a.1'))?.fulfilled).toBe(false);
 });
+it('a racing retry sees the reservation that consumed the last balance', async () => {
+  const { api, storage } = await sale();
+  const get = storage.get.bind(storage);
+  storage.get = async (type, id) => {
+    const snapshot = await get(type, id);
+    storage.get = get;
+    expect(await api.requestRefund(request)).toBeTruthy();
+    return snapshot;
+  };
+  expect(await api.requestRefund(request)).toMatchObject({ state: 'requested' });
+  expect(await storage.reversalsForPayment(paymentKey)).toHaveLength(1);
+});
+
+it('cannot use one transaction as proof against two different payments', async () => {
+  const { api, storage } = await sale();
+  const ids = await Promise.all(
+    [paymentKey, 'sim:test:2'].map(async (key, i) => {
+      const r = (await api.requestRefund({ ...request, paymentKey: key, requestId: String(i) }))!;
+      await api.claimRefund(r.id, 'staff');
+      return r.id;
+    })
+  );
+  const wins = await Promise.all(ids.map((id) => api.recordProof(id, 'proven', proof())));
+  expect(wins.filter(Boolean)).toHaveLength(1);
+  const facts = await Promise.all([paymentKey, 'sim:test:2'].map((id) => storage.get('payment', id)));
+  expect(facts.map((f) => f!.reservedMinor).sort()).toEqual([0, 500]);
+  expect(facts.map((f) => f!.refundedMinor).sort()).toEqual([0, 500]);
+});
+
+it('suppresses an undelivered fulfil after full proof even if the return worker crashed', async () => {
+  const f = fixture();
+  await f.runtime.startCheckout(input);
+  f.payments.push(listed());
+  const commit = f.storage.commit.bind(f.storage);
+  f.storage.commit = async (writes) => {
+    const ok = await commit(writes);
+    if (ok && writes.some((r) => r.type === 'payment')) throw Error('lost acknowledgement');
+    return ok;
+  };
+  await expect(f.runtime.settle('a.1')).rejects.toThrow('lost acknowledgement');
+  f.storage.commit = commit;
+  expect(await f.runtime.refunds!.recordExternalRefund(paymentKey, proof())).toBeTruthy();
+  await f.sweep();
+  expect(f.grants.size).toBe(0);
+  expect((await f.runtime.settle('a.1'))?.fulfilled).toBe(false);
+});
+
+it('losing the reminder query cannot strand a recovery effect', async () => {
+  const { api, storage, sweep } = await sale();
+  const r = (await api.recordExternalRefund(paymentKey, proof()))!;
+  storage.dueReversals = async () => {
+    throw Error('offline');
+  };
+  const run = await sweep();
+  expect(run.errors).toContainEqual({ id: 'reversal reminders', message: 'offline' });
+  expect((await storage.get('effect', 'reversed:' + r.id))!.doneAtMs).not.toBeNull();
+});

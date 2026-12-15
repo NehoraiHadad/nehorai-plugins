@@ -87,7 +87,7 @@ export interface ReversedTask {
   cumulativeMinor: number;
   reversalVersion: number;
   order: Order | null;
-  subscription: PaymentFact['subscription'];
+  subscription: Exclude<PaymentFact['subscription'], undefined>;
 }
 
 export interface RefundHandlers {

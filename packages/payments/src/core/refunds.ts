@@ -84,16 +84,20 @@ export function manualRefunds(storage: ReversalStorage, clock: () => number, pol
   // An operator may act only on a successful claim. A thrown commit is never retried here.
   async function update(key: { paymentKey: string; suffix: string } | { id: string }, decide: Decide) {
     for (let n = 0; n < 5; n++) {
-      const id = 'id' in key ? key.id : key.paymentKey.split(':', 2).join(':') + ':' + key.suffix;
-      const old = await storage.get('reversal', id);
-      const paymentKey = 'paymentKey' in key ? key.paymentKey : old?.paymentKey;
+      // Read the balance first on creation. A racing replay must see either the old
+      // available balance or the request that consumed it.
+      const prior = 'id' in key ? await storage.get('reversal', key.id) : null;
+      const paymentKey = 'paymentKey' in key ? key.paymentKey : prior?.paymentKey;
       if (!paymentKey) return null;
+      const fact = await storage.get('payment', paymentKey);
+      if (!fact?.succeeded || !Number.isSafeInteger(fact.payment.amountMinor) || fact.payment.amountMinor <= 0) return null;
+      const { provider, merchantAccount } = fact.account;
+      const id = 'id' in key ? key.id : `${provider}:${merchantAccount}:${key.suffix}`;
+      const old = prior ?? (await storage.get('reversal', id));
       if (old && old.paymentKey !== paymentKey) {
         await storage.commit([reminder(old, 'reversal_conflict', clock(), 'mismatch:')]);
         return null;
       }
-      const fact = await storage.get('payment', paymentKey);
-      if (!fact?.succeeded || !Number.isSafeInteger(fact.payment.amountMinor) || fact.payment.amountMinor <= 0) return null;
       const decision = await decide({ ...fact, version: fact.version + 1 }, old, id, clock());
       if (!decision) return null;
       if (!decision.writes.length || (await storage.commit(decision.writes))) return decision.record;

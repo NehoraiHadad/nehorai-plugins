@@ -149,9 +149,9 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
       const decision = decideCheckout(checkout, observation, now(), { policy, recordedElsewhere });
       // A held checkout keeps its original observation. A later positive read can prove the money.
-      if (observation.status === 'read') {
+      if (observation.status === 'read' && (checkout.lastReadAtMs === null || observation.readAtMs >= checkout.lastReadAtMs)) {
         for (const seen of checkout.payments) {
-          if (seen.decision !== 'held') continue;
+          if (seen.decision !== 'held' || seen.shown === 'succeeded') continue;
           const rows = observation.payments.filter((row) => row.payment.paymentId === seen.payment.paymentId);
           if (rows.length !== 1 || rows[0].shown !== 'succeeded') continue;
           const fact = await storage.get('payment', paymentKey(checkout.account, seen.payment.paymentId));
@@ -277,7 +277,13 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     }
     if (now() >= deadlineMs) return run;
     if (subscriptions) await worker().run(deadlineMs, limit, run.errors);
-    if (options.refunds && now() < deadlineMs) await remindOperators(options.storage, now(), limit);
+    if (options.refunds && now() < deadlineMs) {
+      try {
+        await remindOperators(options.storage, now(), limit);
+      } catch (error) {
+        run.errors.push({ id: 'reversal reminders', message: messageOf(error) });
+      }
+    }
     for (const effect of await storage.dueEffects(now(), limit)) {
       if (now() >= deadlineMs) break;
       try {

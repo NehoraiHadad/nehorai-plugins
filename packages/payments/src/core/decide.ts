@@ -1,4 +1,3 @@
-import { initialBalance } from './reversals.js';
 /**
  * The one decision of a one-time payment: from a checkout as stored and what the provider lists
  * under its reference now, what to record, what to fulfil and what to hold. Pure.
@@ -15,6 +14,7 @@ import { initialBalance } from './reversals.js';
  *   read well after the page expired.
  * - A decided payment is never decided again.
  */
+import { initialBalance } from './reversals.js';
 import { alertEffect, newEffect } from './effects.js';
 import {
   paymentKey,

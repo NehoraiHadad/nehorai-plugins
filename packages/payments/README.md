@@ -1,0 +1,53 @@
+# Shared payments core
+
+## Manual refunds and chargebacks
+
+Pass `refunds: { reversed }` to `createPayments` and use the returned `refunds` object.
+The built-in storage adapters implement `ReversalStorage`. On Postgres apply
+`0003_payments_reversals.sql` after the subscription migration. Run `runDue` regularly,
+including when sales are disabled.
+
+Only trusted server code should call these methods. Authenticate the operator and supply
+their identity as `by`. Use opaque evidence references. Keep supporting files in restricted
+storage. Amounts are positive integers in the original currency's minor unit.
+
+1. Call `requestRefund({ paymentKey, requestId, by, reason, amountMinor, currency })`.
+   Keep the same request ID for retries. Each partial refund needs its own ID.
+2. Only a **fresh successful** `claimRefund(id, by)` authorizes one dashboard action.
+   A request replay, a stored claim or a timeout never authorizes a send. Cancel an
+   unclaimed instruction with `withdrawRefund(id, by)`.
+3. If uncertain, call `markUnknown(id)` and investigate. A claim left unanswered for an
+   hour becomes unknown on the next sweep. The balance stays reserved.
+4. Call `recordProof(id, 'proven' | 'failed', proof)`. Supply `by`, the external transaction
+   or investigation `reference`, `evidence`, `effectiveAtMs`, `amountMinor` and `currency`.
+   Before recording failure establish that no money moved and the operator cannot still act.
+   A failed request requires fresh authorization under a new ID.
+5. For a separate return already made, use `recordExternalRefund(paymentKey, proof)`.
+   Reconcile outstanding instructions first. Record disputes with
+   `recordChargeback(paymentKey, 'open' | 'won' | 'lost', proof)`, keeping the same case
+   reference and principal. A dispute blocks new voluntary refunds until resolved.
+6. For each proven refund or loss call `recordCreditNote(id, decision)` with
+   `{ by, decision: 'issued', documentId }` or `{ by, decision: 'not_required', reason }`.
+   Open items produce daily reminders. No documents or refunds are issued by these methods.
+
+A refused operation returns `null`. A database exception may follow a successful commit.
+Read `storage.reversalsForPayment(paymentKey)` before acting. Use `refundableBalance(fact)`
+for the amount available for a new request. Full proof closes a matching open hold and
+refund obligation. Partial proof leaves the remainder outstanding.
+
+### Delivery order
+
+In the app's own store, serialize `reversed`, `fulfil` and `periodPaid` by payment key.
+For `fulfil` derive it with `paymentKey(account, payment.paymentId)`. Commit the effect key
+and the business change together. A handler can be called concurrently or again after a crash.
+
+* Record each reversal once and apply the highest `reversalVersion`'s cumulative target.
+  Cap recovery at the original delivery. A reversal may arrive before the grant. Persist
+  that decision so a paused grant cannot restore returned goods. Keep the erasure barrier.
+* Recover unused credits from the original lot, cancel unstarted production or revoke
+  only the unlock sourced from this payment. Report spent or irreversible delivery as
+  `partial` or `irreversible` for an alert. Never debit an unrelated purchase.
+* A partial subscription return leaves access and the period grant intact. A full one
+  recovers that period's remaining grant. The core stops billing and shortens access for
+  a current period. Apply entitlement updates only in increasing subscription and version
+  order. Leave later periods and newer subscriptions alone.
