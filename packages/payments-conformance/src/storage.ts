@@ -9,13 +9,26 @@
  * It takes the test runner's `describe` and `it`, so it has no runner dependency.
  */
 import assert from 'node:assert/strict';
-import { claimEffect, completeEffect, failEffect, type Checkout, type Effect, type PaymentFact, type PaymentsRecord, type PaymentsStorage } from '@nehorai/payments/core';
+import {
+  claimEffect,
+  completeEffect,
+  failEffect,
+  type Checkout,
+  type Effect,
+  type PaymentFact,
+  type PaymentsRecord,
+  type PendingPayment,
+  type Scan,
+  type Subscriber,
+  type Subscription,
+  type SubscriptionStorage,
+} from '@nehorai/payments/core';
 import { DAY, everyInterleaving, HOUR, MINUTE, toEnd, World, type Party } from './storage-world.js';
 
 export interface StorageSuiteTarget {
   name: string;
   /** An empty storage, each time it is called. Called thousands of times, unless `sample` is set. */
-  create: () => Promise<PaymentsStorage> | PaymentsStorage;
+  create: () => Promise<SubscriptionStorage> | SubscriptionStorage;
   /** For a real database: tell each story in this many random orders instead of all of them. */
   sample?: number;
   /** Per test, in milliseconds. Default 120 000. */
@@ -86,6 +99,87 @@ const held = (id: string, heldAtMs: number, over: Partial<PaymentFact> = {}): Pa
   checkoutId: 'a.1',
   disposition: { status: 'held', hold: { reason: 'late', heldAtMs, resolution: null } },
   recordedAtMs: heldAtMs,
+  ...over,
+});
+const subscription = (sequence: number, over: Partial<Subscription> = {}): Subscription => ({
+  sequence,
+  status: 'live',
+  endedReason: null,
+  plan: {
+    planId: 'pro',
+    item: { name: 'Pro', id: 'item-1' },
+    amountMinor: 4900,
+    currency: 'ILS',
+    details: { name: 'מנוי "1"', nested: [[1, null, true], []], empty: {} },
+  },
+  firstCheckoutId: `sub-${sequence}.1`,
+  customerId: 'c1',
+  paymentMethodId: 'pm1',
+  schedule: { anchorDay: 15, period1Start: '2027-01-15' },
+  periods: [{ index: 0, paymentKey: 'sim:test:7', admittedAtMs: T }],
+  paidEndMs: T + 30 * DAY,
+  entitledUntilMs: T + 33 * DAY,
+  order: {
+    terms: {
+      reference: `app:sub-${sequence}`,
+      customerId: 'c1',
+      paymentMethodId: 'pm1',
+      amountMinor: 4900,
+      currency: 'ILS',
+      quantity: 1,
+      dateStart: '2027-02-15',
+    },
+    state: 'exists',
+    attemptKeys: [`create_order:u1:${sequence}:1`],
+    recurringItemId: 'ri-1',
+    status: 'active',
+    providerStatus: 1,
+    statusReadAtMs: T,
+    termsMismatch: false,
+    quietAfterMs: null,
+    nextReadAtMs: T + DAY,
+    retryAtMs: null,
+  },
+  stop: null,
+  ...over,
+});
+const subscriber = (id: string, over: Partial<Subscriber> = {}): Subscriber => ({
+  type: 'subscriber',
+  id,
+  version: 1,
+  account: ACCOUNT,
+  app: 'app',
+  erasedAtMs: null,
+  subscriptions: [subscription(1)],
+  owed: [{ paymentKey: 'sim:test:9', kind: 'refund', reason: 'late', openedAtMs: T, resolution: null }],
+  orderAlerts: ['order_missing:1'],
+  nextCheckAtMs: null,
+  ...over,
+});
+const scan = (id: string, over: Partial<Scan> = {}): Scan => ({
+  type: 'scan',
+  id,
+  version: 1,
+  account: ACCOUNT,
+  startedAtMs: T,
+  completeThroughMs: T - HOUR,
+  historyCursorMs: T - DAY,
+  nextHistoryAtMs: T + HOUR,
+  incompleteSinceMs: null,
+  nextCheckAtMs: T + MINUTE,
+  ...over,
+});
+const pending = (id: string, over: Partial<PendingPayment> = {}): PendingPayment => ({
+  type: 'pending',
+  id,
+  version: 1,
+  account: ACCOUNT,
+  customerId: 'c1',
+  seen: { payment: PAYMENT, shown: 'unsure', shownAtMs: T, everSucceeded: false, decision: null },
+  unattributedAlerted: false,
+  recurringItemIds: ['ri-1', 'ri-2'],
+  firstSeenAtMs: T,
+  nextCheckAtMs: null,
   ...over,
 });
 const next = <R extends PaymentsRecord>(record: R, change: Partial<R> = {}): R => ({ ...record, ...change, version: record.version + 1 });
@@ -289,6 +383,180 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       const resolution = { action: 'refunded' as const, by: 'admin', note: '', atMs: T };
       await storage.commit([next(first, { disposition: { status: 'held', hold: { reason: 'late', heldAtMs: T - 5, resolution } } })]);
       assert.deepEqual(ids(await storage.openHolds(10)), ['sim:test:2']);
+    });
+  });
+
+  describe(`${target.name}: subscriptions`, () => {
+    it('round-trips subscriber, scan and pending with nulls and nested data, without leaking derived fields', async () => {
+      const subRecord = subscriber('u1', {
+        subscriptions: [
+          subscription(1),
+          subscription(2, {
+            status: 'ended',
+            endedReason: 'stopped',
+            customerId: null,
+            paymentMethodId: null,
+            schedule: null,
+            periods: [],
+            paidEndMs: null,
+            entitledUntilMs: null,
+            order: null,
+            stop: { by: 'user', reason: 'done', atMs: T + 5 },
+          }),
+        ],
+        owed: [
+          { paymentKey: 'sim:test:9', kind: 'refund', reason: 'late', openedAtMs: T, resolution: null },
+          { paymentKey: 'sim:test:10', kind: 'late_grant', reason: 'ok', openedAtMs: T, resolution: { by: 'admin', note: 'handled', atMs: T + 1 } },
+        ],
+        nextCheckAtMs: T + HOUR,
+      });
+      const scanNull = scan('sim:test');
+      const scanIncomplete = scan('sim:live', {
+        account: { provider: 'sim', merchantAccount: 'live' },
+        incompleteSinceMs: T - MINUTE,
+      });
+      const pendingDue = pending('sim:test:p1', { nextCheckAtMs: T + MINUTE });
+      const pendingDone = pending('sim:test:p2', {
+        seen: {
+          payment: { paymentId: 'p2', amountMinor: 4900, currency: 'ILS', date: null, customerId: 'c1', paymentMethodId: null, documentId: 'doc-2' },
+          shown: 'succeeded',
+          shownAtMs: T + 2,
+          everSucceeded: true,
+          decision: 'fulfilled',
+        },
+        unattributedAlerted: true,
+        recurringItemIds: [],
+        nextCheckAtMs: null,
+      });
+      const records: PaymentsRecord[] = [subRecord, scanNull, scanIncomplete, pendingDue, pendingDone];
+      const storage = await target.create();
+      assert.equal(await storage.commit(records), true);
+      for (const record of records) assert.deepEqual(await storage.get(record.type, record.id), record);
+      assert.equal(await storage.get('subscriber', 'missing'), null);
+      assert.equal(await storage.get('scan', 'missing'), null);
+      assert.equal(await storage.get('pending', 'missing'), null);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c1'), [subRecord]);
+      assert.deepEqual(await storage.dueSubscribers(T + HOUR, 10), [subRecord]);
+      assert.deepEqual(await storage.duePending(T + MINUTE, 10), [pendingDue]);
+    });
+
+    it('enforces optimistic versioning on subscriber, scan and pending', async () => {
+      const s1 = subscriber('u1', { nextCheckAtMs: T });
+      const sc1 = scan('sim:test');
+      const p1 = pending('sim:test:p1', { nextCheckAtMs: T });
+      const storage = await stored(s1, sc1, p1);
+      for (const first of [s1, sc1, p1] as const) {
+        assert.equal(await storage.commit([first]), false);
+        const updated = next(first);
+        assert.equal(await storage.commit([updated]), true);
+        assert.equal(await storage.commit([updated]), false);
+        assert.equal(await storage.commit([{ ...first, version: 4 }]), false);
+        assert.deepEqual(await storage.get(first.type, first.id), updated);
+      }
+      assert.equal(await storage.commit([subscriber('u2', { version: 2 })]), false);
+      assert.equal(await storage.commit([scan('sim:other', { version: 2 })]), false);
+      assert.equal(await storage.commit([pending('sim:test:p2', { version: 2 })]), false);
+      assert.equal(await storage.get('subscriber', 'u2'), null);
+      assert.equal(await storage.get('scan', 'sim:other'), null);
+      assert.equal(await storage.get('pending', 'sim:test:p2'), null);
+    });
+
+    it('rejects a mixed subscription and checkout commit as a whole on conflict', async () => {
+      const existingScan = scan('sim:test');
+      for (const conflictAt of [0, 2, 4]) {
+        const sub = subscriber('u1', { nextCheckAtMs: T });
+        const chk = checkout('a.1');
+        const storage = await stored(existingScan, sub, chk);
+        const writes: PaymentsRecord[] = [
+          next(sub, { erasedAtMs: T + 1, nextCheckAtMs: T - 1 }),
+          pending('sim:test:p1', { nextCheckAtMs: T }),
+          next(chk, { state: 'paid' }),
+          effect('period_paid:u1:1:0'),
+        ];
+        // Duplicate version 1 for an existing scan forces a conflict at each slot.
+        writes.splice(conflictAt, 0, existingScan);
+        assert.equal(await storage.commit(writes), false);
+        assert.deepEqual(await storage.get('scan', existingScan.id), existingScan);
+        assert.deepEqual(await storage.get('subscriber', 'u1'), sub);
+        assert.deepEqual(await storage.get('checkout', 'a.1'), chk);
+        assert.equal(await storage.get('pending', 'sim:test:p1'), null);
+        assert.equal(await storage.get('effect', 'period_paid:u1:1:0'), null);
+        assert.deepEqual(await storage.duePending(T + DAY, 10), []);
+        assert.deepEqual(await storage.dueEffects(T + DAY, 10), []);
+      }
+    });
+
+    it('lists due subscribers oldest first with id tie-break, limit, and never null', async () => {
+      const early = subscriber('s:early', { nextCheckAtMs: T - 5 });
+      const tieB = subscriber('s:b', { nextCheckAtMs: T });
+      const tieA = subscriber('s:a', { nextCheckAtMs: T });
+      const later = subscriber('s:later', { nextCheckAtMs: T + 1 });
+      const none = subscriber('s:none', { nextCheckAtMs: null });
+      const storage = await stored(tieB, later, none, early, tieA);
+
+      assert.deepEqual(ids(await storage.dueSubscribers(T, 10)), ['s:early', 's:a', 's:b']);
+      assert.deepEqual(ids(await storage.dueSubscribers(T, 2)), ['s:early', 's:a']);
+      assert.deepEqual(await storage.dueSubscribers(T, 1), [early]);
+      assert.deepEqual(await storage.dueSubscribers(T, 0), []);
+      assert.deepEqual(ids(await storage.dueSubscribers(T + DAY, 10)), ['s:early', 's:a', 's:b', 's:later']);
+
+      await storage.commit([next(early, { nextCheckAtMs: null }), next(none, { nextCheckAtMs: T - 1 })]);
+      assert.deepEqual(ids(await storage.dueSubscribers(T + DAY, 10)), ['s:none', 's:a', 's:b', 's:later']);
+    });
+
+    it('lists due pending payments oldest first with id tie-break, limit, and never null', async () => {
+      const early = pending('sim:test:early', { nextCheckAtMs: T - 5 });
+      const tieB = pending('sim:test:b', { nextCheckAtMs: T });
+      const tieA = pending('sim:test:a', { nextCheckAtMs: T });
+      const later = pending('sim:test:later', { nextCheckAtMs: T + 1 });
+      const none = pending('sim:test:none', { nextCheckAtMs: null });
+      const storage = await stored(tieB, later, none, early, tieA);
+
+      assert.deepEqual(ids(await storage.duePending(T, 10)), ['sim:test:early', 'sim:test:a', 'sim:test:b']);
+      assert.deepEqual(ids(await storage.duePending(T, 2)), ['sim:test:early', 'sim:test:a']);
+      assert.deepEqual(await storage.duePending(T, 1), [early]);
+      assert.deepEqual(await storage.duePending(T, 0), []);
+      assert.deepEqual(ids(await storage.duePending(T + DAY, 10)), ['sim:test:early', 'sim:test:a', 'sim:test:b', 'sim:test:later']);
+
+      await storage.commit([next(early, { nextCheckAtMs: null }), next(none, { nextCheckAtMs: T - 1 })]);
+      assert.deepEqual(ids(await storage.duePending(T + DAY, 10)), ['sim:test:none', 'sim:test:a', 'sim:test:b', 'sim:test:later']);
+    });
+
+    it('finds subscribers by customer across accounts and multiple subscriptions', async () => {
+      const otherMerchant = { provider: 'sim', merchantAccount: 'live' };
+      const otherProvider = { provider: 'other', merchantAccount: 'test' };
+      const multi = subscriber('u1', {
+        account: ACCOUNT,
+        subscriptions: [
+          subscription(1, { customerId: 'c1' }),
+          subscription(2, { customerId: null }),
+          subscription(3, { customerId: 'c2' }),
+          subscription(4, { customerId: 'c1' }),
+        ],
+      });
+      const shared = subscriber('u2', { account: ACCOUNT, subscriptions: [subscription(1, { customerId: 'c1' })] });
+      const noCustomer = subscriber('u3', { account: ACCOUNT, subscriptions: [subscription(1, { customerId: null })] });
+      const empty = subscriber('u4', { account: ACCOUNT, subscriptions: [] });
+      const liveAcc = subscriber('u5', { account: otherMerchant, subscriptions: [subscription(1, { customerId: 'c1' })] });
+      const otherProv = subscriber('u6', { account: otherProvider, subscriptions: [subscription(1, { customerId: 'c1' })] });
+      const storage = await stored(multi, shared, noCustomer, empty, liveAcc, otherProv);
+
+      const byId = (list: Subscriber[]) => [...list].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      assert.deepEqual(byId(await storage.subscribersByCustomer(ACCOUNT, 'c1')), [multi, shared]);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c2'), [multi]);
+      assert.deepEqual(await storage.subscribersByCustomer(otherMerchant, 'c1'), [liveAcc]);
+      assert.deepEqual(await storage.subscribersByCustomer(otherProvider, 'c1'), [otherProv]);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'missing'), []);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'C1'), []);
+
+      // Updating subscriptions updates the derived index in the same commit.
+      const updated = next(multi, {
+        subscriptions: [subscription(1, { customerId: 'c1' }), subscription(3, { customerId: 'c3' })],
+      });
+      assert.equal(await storage.commit([updated]), true);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c2'), []);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c3'), [updated]);
+      assert.deepEqual(byId(await storage.subscribersByCustomer(ACCOUNT, 'c1')), [updated, shared]);
     });
   });
 

@@ -3,13 +3,13 @@
  * breaks one promise.
  */
 import { describe, expect, it } from 'vitest';
-import { InMemoryPaymentsStorage, type PaymentsRecord, type PaymentsStorage } from '@nehorai/payments/core';
+import { InMemoryPaymentsStorage, type PaymentsRecord, type SubscriptionStorage } from '@nehorai/payments/core';
 import { runPaymentsStorageSuite } from '../src/storage.js';
 
 runPaymentsStorageSuite({ name: 'in memory', create: () => new InMemoryPaymentsStorage() }, { describe, it });
 
 /** Runs the checks whose name starts with one of `names`; each must fail. */
-async function expectCaught(create: () => PaymentsStorage, names: string[]): Promise<void> {
+async function expectCaught(create: () => SubscriptionStorage, names: string[]): Promise<void> {
   const tests: Array<[string, () => Promise<void>]> = [];
   runPaymentsStorageSuite({ name: 'broken', create }, { describe: (_name, fn) => fn(), it: (name, fn) => void tests.push([name, fn]) });
   for (const start of names) {
@@ -71,7 +71,7 @@ describe('the suite catches', { timeout: 120_000 }, () => {
   });
 
   it('a storage whose queries or ids leave a record out', async () => {
-    const without = (change: (good: InMemoryPaymentsStorage) => Partial<PaymentsStorage>) => () => {
+    const without = (change: (good: InMemoryPaymentsStorage) => Partial<SubscriptionStorage>) => () => {
       const good = new InMemoryPaymentsStorage();
       return Object.assign(good, change(good));
     };
