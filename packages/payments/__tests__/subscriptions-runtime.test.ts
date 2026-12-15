@@ -492,3 +492,15 @@ it('retries a conflicting subscriber check on return', async () => {
   await f.pay();
   expect(f.periods.size).toBe(1);
 });
+
+it('resumes daily checks when a sweep finds money after an unpaid checkout ended', async () => {
+  const f = setup();
+  await f.subscribe();
+  f.clock.ms += 3 * HOUR;
+  await f.sweep();
+  expect((await f.subscriber()).nextCheckAtMs).toBeNull();
+  f.payments.push(row(now, '1'));
+  f.clock.ms += DAY;
+  await f.sweep();
+  expect((await f.subscriber()).nextCheckAtMs).toBe(f.clock.ms + DAY);
+});

@@ -52,11 +52,10 @@ export function openSubscription(
 ) {
   const { subjectId, account, app, nowMs, orderId, plan } = input;
   const before = input.subscriber ?? empty(input);
-  const last = before.subscriptions.at(-1);
   if (
     !input.salesEnabled ||
     before.erasedAtMs !== null ||
-    (last && last.status !== 'ended') ||
+    before.subscriptions.some((sub) => sub.status !== 'ended') ||
     before.subscriptions.some(({ order }) => order?.state === 'unresolved' && nowMs <= order.quietAfterMs!)
   )
     return null;
