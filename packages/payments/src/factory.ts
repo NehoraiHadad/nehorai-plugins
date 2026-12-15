@@ -44,6 +44,7 @@ import {
   type PaymentConfig,
   createPartialConfig,
 } from './config/payment-config.js'
+import { sharedState } from './shared-state.js'
 
 // ============================================================================
 // Types
@@ -181,26 +182,25 @@ export function registerProvider(
 // Singleton Pattern
 // ============================================================================
 
-let servicesInstance: PaymentServices | null = null
-
 /**
  * Get or create singleton PaymentOS services instance
  */
 export function getPaymentServices(config?: PaymentServicesConfig): PaymentServices {
-  if (!servicesInstance) {
+  const state = sharedState()
+  if (!state.services) {
     if (!config) {
       throw new Error('PaymentServices not initialized. Call with config on first use.')
     }
-    servicesInstance = createPaymentServices(config)
+    state.services = createPaymentServices(config)
   }
-  return servicesInstance
+  return state.services
 }
 
 /**
  * Reset singleton instance (useful for testing)
  */
 export function resetPaymentServices(): void {
-  servicesInstance = null
+  sharedState().services = null
   resetCircuitBreaker()
   resetRoutingEngine()
 }

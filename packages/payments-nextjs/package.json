@@ -27,7 +27,9 @@
       "require": "./dist/auth/index.cjs"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
@@ -35,13 +37,14 @@
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {
-    "@nehorai/payments": "workspace:*",
     "zod": "^3.22.0"
   },
   "peerDependencies": {
+    "@nehorai/payments": "workspace:^",
     "next": ">=14.0.0"
   },
   "devDependencies": {
+    "@nehorai/payments": "workspace:*",
     "next": "^16.0.0",
     "@types/react": "^19.0.0",
     "typescript": "^5.7.3",

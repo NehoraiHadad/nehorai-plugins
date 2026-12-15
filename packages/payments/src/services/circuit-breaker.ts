@@ -17,6 +17,7 @@ import type {
 } from './circuit-breaker-storage.interface.js'
 import { createDefaultState } from './circuit-breaker-storage.interface.js'
 import { InMemoryCircuitBreakerStorage } from './in-memory-storage.js'
+import { sharedState } from '../shared-state.js'
 
 // ============================================================================
 // Configuration
@@ -227,7 +228,9 @@ export class CircuitBreaker {
    * Note: This always returns false for database-backed storage
    */
   private isOpenSync(provider: PaymentProvider): boolean {
-    if (this.storage instanceof InMemoryCircuitBreakerStorage) {
+    // By capability, not `instanceof`: the default storage is shared by the ESM and CJS builds
+    // (shared-state.ts), and each build has its own InMemoryCircuitBreakerStorage class.
+    if (hasSyncState(this.storage)) {
       const state = this.storage.getStateSync(provider)
       return state?.state === 'open'
     }
@@ -235,27 +238,29 @@ export class CircuitBreaker {
   }
 }
 
+function hasSyncState(
+  storage: ICircuitBreakerStorage
+): storage is ICircuitBreakerStorage & Pick<InMemoryCircuitBreakerStorage, 'getStateSync'> {
+  return typeof (storage as { getStateSync?: unknown }).getStateSync === 'function'
+}
+
 // ============================================================================
 // Singleton Pattern (Backward Compatible)
 // ============================================================================
-
-let circuitBreakerInstance: CircuitBreaker | null = null
-let defaultStorage: InMemoryCircuitBreakerStorage | null = null
 
 /**
  * Get or create singleton CircuitBreaker instance
  */
 export function getCircuitBreaker(config?: Partial<CircuitBreakerConfig>): CircuitBreaker {
-  if (!circuitBreakerInstance) {
-    if (!defaultStorage) {
-      defaultStorage = new InMemoryCircuitBreakerStorage()
-    }
-    circuitBreakerInstance = new CircuitBreaker({
-      storage: defaultStorage,
+  const state = sharedState()
+  if (!state.circuitBreaker) {
+    state.circuitBreakerStorage ??= new InMemoryCircuitBreakerStorage()
+    state.circuitBreaker = new CircuitBreaker({
+      storage: state.circuitBreakerStorage,
       config,
     })
   }
-  return circuitBreakerInstance
+  return state.circuitBreaker
 }
 
 /**
@@ -269,9 +274,8 @@ export function createCircuitBreaker(deps: CircuitBreakerDeps = {}): CircuitBrea
  * Reset the singleton instance (useful for testing)
  */
 export function resetCircuitBreaker(): void {
-  circuitBreakerInstance = null
-  if (defaultStorage) {
-    defaultStorage.clear()
-  }
-  defaultStorage = null
+  const state = sharedState()
+  state.circuitBreaker = null
+  state.circuitBreakerStorage?.clear()
+  state.circuitBreakerStorage = null
 }

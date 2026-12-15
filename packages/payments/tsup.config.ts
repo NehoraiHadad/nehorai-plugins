@@ -15,5 +15,8 @@ export default defineConfig({
   dts: true,
   sourcemap: true,
   clean: true,
-  splitting: false,
+  // Shared modules go into shared chunks, so the entries (root, /utils, /factory, ...) of one
+  // format share one copy of the code and class identity. Process-wide state lives in
+  // src/shared-state.ts, which the ESM and CJS builds also share. tsup splits cjs too.
+  splitting: true,
 });

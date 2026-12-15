@@ -15,6 +15,7 @@ import type {
   CircuitBreakerStateRecord,
 } from './circuit-breaker-storage.interface.js'
 import { createDefaultState } from './circuit-breaker-storage.interface.js'
+import { sharedState } from '../shared-state.js'
 
 // ============================================================================
 // In-Memory Storage Implementation
@@ -92,26 +93,22 @@ export class InMemoryCircuitBreakerStorage implements ICircuitBreakerStorage {
 // Singleton Factory
 // ============================================================================
 
-let defaultStorage: InMemoryCircuitBreakerStorage | null = null
-
 /**
  * Get or create the default in-memory storage instance
  */
 export function getInMemoryStorage(): InMemoryCircuitBreakerStorage {
-  if (!defaultStorage) {
-    defaultStorage = new InMemoryCircuitBreakerStorage()
-  }
-  return defaultStorage
+  const state = sharedState()
+  state.inMemoryStorage ??= new InMemoryCircuitBreakerStorage()
+  return state.inMemoryStorage
 }
 
 /**
  * Reset the default storage instance (useful for testing)
  */
 export function resetInMemoryStorage(): void {
-  if (defaultStorage) {
-    defaultStorage.clear()
-  }
-  defaultStorage = null
+  const state = sharedState()
+  state.inMemoryStorage?.clear()
+  state.inMemoryStorage = null
 }
 
 // ============================================================================
