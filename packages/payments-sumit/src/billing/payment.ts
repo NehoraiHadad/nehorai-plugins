@@ -93,7 +93,8 @@ export function readPayment(raw: JsonTree | undefined): PaymentRead {
     'Payment.ValidPayment': readBool(p('ValidPayment')),
     'Payment.Status': readString(p('Status')),
     'Payment.StatusDescription': readString(p('StatusDescription')),
-    'Payment.Amount': readAmount(p('Amount')),
+    // A payment's amount: 0 is an amount (a wrong one), not a missing field.
+    'Payment.Amount': readAmount(p('Amount'), 'value'),
     'Payment.Currency': readEnum(p('Currency'), DOCUMENT_CURRENCY),
     'Payment.AuthNumber': readString(p('AuthNumber')),
     'Payment.FirstPaymentAmount': readAmount(p('FirstPaymentAmount')),

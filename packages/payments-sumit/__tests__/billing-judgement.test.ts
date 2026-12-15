@@ -308,7 +308,7 @@ describe('round 2: every variant of a contradiction keeps the outcome open', () 
     const declined = pagePayment({ ID: 1 });
     const { listing, outcome: o } = await outcome(page([declined, validPagePayment({ ID: 2 }), ...filler(10, 998)], true), page([validPagePayment({ ID: 1 })]));
     expect(listing.attempts.filter((p) => p.paymentId === '1').map((p) => p.status)).toEqual(['failed', 'succeeded']);
-    expect(o).toMatchObject({ status: 'unknown', reason: expect.stringContaining('versions differ') });
+    expect(o).toMatchObject({ status: 'unknown', reason: expect.stringContaining('another version of it') });
     expect((o as { candidates: Array<{ paymentId: string }> }).candidates.map((p) => p.paymentId)).toEqual(['2', '1', '1']);
   });
 
@@ -679,5 +679,28 @@ describe('round 6', () => {
       expect(await client({ status: 403, body }).billing.cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' }), body).toMatchObject({ ok: false, error: { kind: 'unauthorized' } });
     }
     expect(await client({ status: 403, body: 'tru' }).billing.cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' })).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+});
+
+describe('round 7', () => {
+  it('an unreadable version of a payment keeps the outcome open', async () => {
+    const a = validPagePayment({ ID: 1, Amount: 2 });
+    const b = { ...a, Amount: 1, DocumentID: null };
+    expect((await outcome(page([a, b]))).outcome.status).toBe('unknown');
+    expect((await outcome(page([a, b, validPagePayment({ ID: 2, DocumentID: 12 })]))).outcome.status).toBe('unknown');
+    const { listing } = await outcome(page([a, b]));
+    expect(listing).toMatchObject({ unreadable: 1, unreadableIds: ['1'] });
+  });
+
+  it('a key that SUMIT echoes as its Status is not in the provider code', async () => {
+    const key = '123456789012345678';
+    const billing = new SumitBilling({ companyId: 7, apiKey: key, fetch: (async (_u: string, init: RequestInit) => { await new Response(init.body).text(); return new Response(`{"Status":${key},"Data":null}`); }) as unknown as typeof fetch });
+    const res = await billing.cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' });
+    expect(res).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+    expect(JSON.stringify(res)).not.toContain(key);
+  });
+
+  it('an amount of 0 is a wrong amount, not a missing one', async () => {
+    expect((await outcome(page([validPagePayment({ Amount: 0 })]))).outcome).toMatchObject({ status: 'paid_wrong_amount' });
   });
 });

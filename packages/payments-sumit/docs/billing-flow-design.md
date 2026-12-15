@@ -87,7 +87,7 @@ Transport and reading (all calls):
   else (Success, cut short, unreadable, data, execution) is `unknown_outcome`, as is a response
   whose status or body cannot be read (its body's evidence is still kept).
 - Error messages are for logs: every form of the API key is removed from the error of every
-  public method (whatever echoed it), and a body that does not parse is described by its length.
+  public method (message, provider code, evidence), and reasons never quote SUMIT's free text, and a body that does not parse is described by its length.
 - `not_sent` only for fetch's own error: a real `TypeError` (made by the constructor, not
   inheriting from it) with undici's message "fetch failed", wrapping one not-sent socket error, or
   a real `AggregateError` (plain, or Node's internal subclass, checked live) whose every index,
@@ -129,7 +129,10 @@ Judgement:
   as a plain copy (`structuredClone`): a Proxy, a function or a class instance cannot be copied
   and is refused. Every listed entry must be a payment fact in form (`factProblem`): a hole, a
   missing or undefined field is never read as "none". An id listed in versions that differ keeps
-  every version in view.
+  every version in view, wherever they sit; a row that could not be read keeps its id
+  (`unreadableIds`) when that much reads, and may be another version of that payment (of any,
+  when its id cannot be read), so no money outcome is decided on it. A payment's amount of 0 is a
+  wrong amount, not a missing one.
 - `not_sent` is decided first, on one reading, before the error is described. Every object in
   the chain is shown plain before any field of it is read: not a Proxy (`util.types.isProxy`),
   with an intrinsic prototype or Node's own subclass of one (checked live). Where the runtime

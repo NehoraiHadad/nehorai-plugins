@@ -75,7 +75,7 @@ function timeOf(d: unknown): number | null {
 
 /** Why an attempt on our page is not what a page payment can be, or undefined. */
 function attemptContradiction(p: SumitBillingPayment, from: number, to: number, customer: string | undefined, differ: Set<string>): string | undefined {
-  if (differ.has(p.paymentId)) return 'it is listed twice, and the versions differ';
+  if (differ.has(p.paymentId)) return 'another version of it is listed, or may be among the rows that could not be read';
   const own = unclearWhy(p);
   if (own) return own;
   // A payment billed for a standing order is SUMIT's, not one made on our page.
@@ -136,6 +136,14 @@ export function checkoutOutcome(given: CheckoutPayments, expected: SumitMoney, o
   if (customers.size > 1) return { status: 'unknown', reason: `attempts on one page name customers ${[...customers].join(', ')}`, candidates: everything };
   // Versions of one id anywhere in the listing: one carrying another reference is still this id.
   const differ = differingIds(facts);
+  // A row that could not be read may be another version of any payment it could be: of the one
+  // its id names, or, when its id could not be read either, of every one.
+  const unreadableIds = listing.unreadableIds;
+  if (!Array.isArray(unreadableIds) || !unreadableIds.every((id) => typeof id === 'string')) return { status: 'unknown', reason: 'the listing does not say which rows could not be read', candidates: everything };
+  const unreadable = typeof listing.unreadable === 'number' ? listing.unreadable : Number.NaN;
+  const idless = !(unreadable >= unreadableIds.length);
+  const shadowed = (id: string) => unreadableIds.includes(id) || (unreadable > unreadableIds.length) || idless;
+  for (const p of facts) if (shadowed(p.paymentId)) differ.add(p.paymentId);
   const why = (p: SumitBillingPayment) => attemptContradiction(p, from, to, customerId, differ);
   const contradicted = listing.attempts.filter((p) => why(p) !== undefined);
   const clean = listing.attempts.filter((p) => why(p) === undefined);

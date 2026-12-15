@@ -108,12 +108,12 @@ export function hundredths(literal: string): bigint | null {
  * what this adapter sells (SUMIT_MAX_AMOUNT_MINOR caps what it sends), only by exactness: past
  * 2^53 hundredths a number is not exact.
  */
-export function readAmount(v: JsonTree | undefined): Read<number> {
+export function readAmount(v: JsonTree | undefined, zero: 'absent' | 'value' = 'absent'): Read<number> {
   if (isNone(v)) return ABSENT;
   if (!(v instanceof JsonNumber)) return UNREADABLE;
   const h = hundredths(v.literal);
   if (h === null || h < 0n) return UNREADABLE;
-  if (h === 0n) return ABSENT;
+  if (h === 0n) return zero === 'value' ? value(0) : ABSENT;
   return h <= BigInt(Number.MAX_SAFE_INTEGER) ? value(Number(h)) : UNREADABLE;
 }
 

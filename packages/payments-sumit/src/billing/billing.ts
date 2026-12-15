@@ -21,7 +21,7 @@ import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
 import { withoutSecret } from './secret.js';
 import { readPayment } from './payment.js';
-import { CURRENCY_CODE } from './read.js';
+import { CURRENCY_CODE, readId } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
 import { RawId, callSumit, type SumitTransportConfig } from './transport.js';
 import {
@@ -276,6 +276,7 @@ export class SumitBilling {
     const payments: SumitBillingPayment[] = [];
     const seen = new Set<string>();
     let unreadable = 0;
+    const unreadableIds: string[] = [];
     let complete = false;
     let offset = 0;
     for (let request = 0; request < maxPages; request++) {
@@ -292,8 +293,13 @@ export class SumitBilling {
       let overlap = false;
       for (const raw of page.rows) {
         const p = readPayment(raw);
-        if (!p.ok) unreadable++;
-        else {
+        if (!p.ok) {
+          unreadable++;
+          // The row's own id, when that much can be read: it may be another version of a payment
+          // read elsewhere, and checkoutOutcome must see that.
+          const id = raw instanceof JsonObject ? readId(field(raw, 'ID')) : undefined;
+          if (id?.state === 'value') unreadableIds.push(id.value);
+        } else {
           if (seen.has(p.payment.paymentId)) overlap = true;
           seen.add(p.payment.paymentId);
           payments.push(p.payment);
@@ -312,7 +318,7 @@ export class SumitBilling {
       if (page.rows.length !== PAGE_ROWS) break;
       offset += PAGE_ROWS;
     }
-    return providerOk({ listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) }, complete, unreadable, ...classifyCheckoutPayments(reference, payments) });
+    return providerOk({ listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) }, complete, unreadable, unreadableIds, ...classifyCheckoutPayments(reference, payments) });
   }
 
   private async subscribeOnSavedMethodUnsafe(params: SubscribeOnSavedMethodParams): Promise<MutationResult<SubscribeOnSavedMethodValue>> {
@@ -417,10 +423,14 @@ export class SumitBilling {
     if (r.ok) return r;
     const clean = (t: string) => withoutSecret(t, this.transport.apiKey);
     const { evidence, ...error } = r.error;
+    // The free-text fields: the message, and a provider code echoed from SUMIT's Status. `kind`
+    // is this adapter's own word and is never touched.
+    const providerCode = 'providerCode' in error && typeof error.providerCode === 'string' ? { providerCode: clean(error.providerCode) } : {};
     return {
       ...r,
       error: {
         ...error,
+        ...providerCode,
         message: clean(r.error.message),
         // Evidence keys are paths of SUMIT's body: its keys may echo anything.
         ...(evidence ? { evidence: Object.fromEntries(Object.entries(evidence).map(([k, v]) => [clean(k), clean(v)])) } : {}),
