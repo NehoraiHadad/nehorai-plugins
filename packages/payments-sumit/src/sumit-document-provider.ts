@@ -52,6 +52,7 @@ import {
   type SumitListDocumentsData,
   type SumitListDocumentsRow,
 } from './sumit-document-types.js';
+import { instantOf } from './billing/read.js';
 
 const DOCUMENT_TYPE_TO_SUMIT: Record<DocumentType, SumitDocumentTypeCode> = {
   receipt: SUMIT_DOCUMENT_TYPE.RECEIPT,
@@ -85,6 +86,36 @@ function toSumitDate(date: Date): string {
     month: '2-digit',
     day: '2-digit',
   }).format(date);
+}
+
+/** How far Israel's clock is ahead of UTC at an instant, in ms. */
+function israelOffset(ms: number): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Jerusalem',
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(ms);
+  const n = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  return Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'), n('second')) - Math.floor(ms / 1000) * 1000;
+}
+
+/**
+ * The instant a SUMIT document date names. The recorded rows carry Israel's offset
+ * (`2026-09-16T00:00:00+03:00`); the swagger also shows a bare day (`2023-11-30`). A date with no
+ * offset is Israel's calendar and clock, never the server's; of an hour that occurs twice when the
+ * clock goes back, the later one. Null when it is not a date (SUMIT's JSON is not checked before).
+ */
+function sumitDateInstant(raw: unknown): Date | null {
+  if (typeof raw !== 'string') return null;
+  const t = instantOf(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00` : raw);
+  if (t === null) return null;
+  // The offset at the instant itself, which near a clock change is not the offset at the wall clock.
+  return new Date(t.zoneless ? t.ms - israelOffset(t.ms - israelOffset(t.ms)) : t.ms);
 }
 
 function minorToMajor(amountMinor: number): number {
@@ -340,12 +371,11 @@ export class SumitDocumentProvider implements IDocumentProvider {
   }
 
   private rowToIssuedDocument(row: SumitListDocumentsRow, fallbackType: DocumentType): IssuedDocument {
-    const issuedAt = row.Date ? new Date(row.Date) : new Date();
     return {
       documentId: String(row.DocumentID),
       documentNumber: row.DocumentNumber != null ? String(row.DocumentNumber) : String(row.DocumentID),
       downloadUrl: row.DocumentDownloadURL ?? undefined,
-      issuedAt: Number.isNaN(issuedAt.getTime()) ? new Date() : issuedAt,
+      issuedAt: sumitDateInstant(row.Date) ?? new Date(),
       type: documentTypeFromSumit(row.Type) ?? fallbackType,
     };
   }

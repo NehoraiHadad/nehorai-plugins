@@ -108,9 +108,17 @@ Judgement:
   "000", and `StatusDescription` absent or ` (קוד <the same code>)`. Any other text is unclear.
 - A payment's `status` is decided in one place (`paymentContradiction`): `succeeded` only for a
   valid payment in the approval form, closed (`Status` "000", an authorization number of
-  printable characters, a description absent or ` (קוד 000)`); `failed` only for a clean
+  printable characters, a description absent, ` (קוד 000)` or `מאושר (קוד 000)`); `failed` only for a clean
   decline; `unknown` for anything else, `getPayment` included. SUMIT's own flag is kept as
-  `validPayment`. UNVERIFIED until the owner's paid page is recorded (checklist section 1).
+  `validPayment`. Recorded on an approved payment on 2026-12-15 (checklist section 1).
+- `payments/list` shows an approved payment with `AuthNumber` null and `DocumentID` 0 (recorded
+  2026-12-15); only `payments/get` states them. So the listing finds the attempts, and each valid
+  one of ours is then read with `payments/get` (one more request each) and judged whole. An id
+  already listed in versions that differ is not read: it is `unknown` whatever `get` says. When
+  the read fails, or differs from the row in any field of `SumitBillingPayment` the row states
+  (fields the adapter does not keep, such as the card mask, are not compared), the outcome is
+  `unknown`. A
+  listed standing-order payment is not called contradictory for the missing number.
 - A checkout attempt that contradicts itself, belongs to a standing order, is dated outside the
   window listed (to the digit, past the millisecond), or names another customer than the other
   attempts or than the one the app expects (`checkoutOutcome(listing, amount, { customerId })`)
@@ -192,13 +200,12 @@ copied time, a bound of 0 valid.
 
 ## Open, from the live probes
 
-- Does the page stay payable after a successful payment (a second charge on one reference)?
-- Does an approved page payment carry our reference in `Payment.ExternalIdentifier`, as the
-  declined ones do? (`checkoutOutcome` relies on it; recorded for declines only.)
-- `payments/get` after a paid page: `ValidPayment`, document, customer, saved card and expiry.
-- `recurring/charge` with `PaymentMethod: { ID }` and `Date_Start` ahead: charged today or
-  not, the item's status, the answer's shape (`Payment` null?), and that it charges the pinned
-  method.
+Answered on 2026-12-15 (checklist section 1): the page closes after a successful payment, and the
+approved payment carries our reference, a document, the customer and the saved card.
+
+- The first scheduled charge of an order with `Date_Start` ahead: which card it takes. (Creating it
+  charges nothing, and a charge at once took the method we named, which was also the customer's active one:
+  2026-12-15, checklist section 2.)
 - After a later decline makes another card the customer's active one, the standing order still
   charges its pinned method.
 - Which test card the test terminal approves (the published list documents none).

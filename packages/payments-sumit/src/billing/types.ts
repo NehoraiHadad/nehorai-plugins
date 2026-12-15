@@ -144,7 +144,11 @@ export interface SumitBillingPayment {
   /** As SUMIT wrote it. */
   date: string | null;
   paymentMethod: SumitBillingPaymentMethod | null;
-  /** The standing orders this payment belongs to (swagger: "Relevant only for payments originating from recurring payments"). */
+  /**
+   * The standing orders this payment belongs to. payments/list and the answer to recurring/charge
+   * state them; payments/get does not (recorded 2026-12-15), so empty on a payment read by
+   * getPayment proves nothing.
+   */
   recurringItemIds: string[];
   /** SUMIT's free-text `Status` / `StatusDescription` (an issuer code such as "003"), for logs only. */
   providerStatus: string | null;
@@ -162,15 +166,20 @@ export interface CheckoutPayments {
    * listed twice. Says nothing of whether each row could be read: see `unreadable`.
    */
   complete: boolean;
-  /** Rows that could not be read as a payment: each may be ours. */
+  /** Rows that could not be read as a payment, and valid attempts payments/get could not read whole. */
   unreadable: number;
   /**
    * The ids of those rows that read as another checkout's (another reference) with a readable id:
-   * each may be a version of the payment it names. Any other unreadable row may be an attempt of
+   * each may be a version of the payment it names. Also the ids of valid attempts of ours that
+   * payments/get could not read whole. Any other unreadable row may be an attempt of
    * ours, of any payment, so `unreadable > unreadableIds.length` decides no money outcome.
    */
   unreadableIds: string[];
-  /** Every payment carrying our reference, valid or not: every attempt on the page. */
+  /**
+   * Every payment carrying our reference, valid or not: every attempt on the page. A valid one is
+   * completed by payments/get (a listing leaves out its authorization number and document); one
+   * that could not be read there, or read differently, proves nothing and keeps the outcome open.
+   */
   attempts: SumitBillingPayment[];
   /**
    * Payments that may be ours though they do not carry our reference: valid ones, and ones that
@@ -238,6 +247,7 @@ export interface SumitStandingOrder {
   /** In minor units, when SUMIT's price is a whole number of them. */
   unitAmountMinor: number | null;
   dateStart: string | null;
+  /** SUMIT keeps this date on a canceled item too (recorded): only `status` says whether it will be charged. */
   dateNextBilling: string | null;
 }
 

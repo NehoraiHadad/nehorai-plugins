@@ -11,6 +11,7 @@ import {
   envelope,
   laterStartData,
   listData,
+  listedForm,
   pagePayment,
   recurringItem,
   recurringListData,
@@ -96,7 +97,9 @@ async function checkoutLookup(f: typeof fetch, maxPages = 2) {
 }
 
 const P = (id: number, changes: Record<string, unknown> = {}) => pagePayment({ ID: id, ...changes });
-const V = (id: number, changes: Record<string, unknown> = {}) => validPagePayment({ ID: id, ...changes });
+/** A valid payment as listed, and the payments/get answer that shows it whole. */
+const V = (id: number, changes: Record<string, unknown> = {}) => listedForm(validPagePayment({ ID: id, ...changes }));
+const whole = (id: number, changes: Record<string, unknown> = {}) => reply(envelope({ Payment: validPagePayment({ ID: id, ...changes }) }));
 const others = (from: number) => Array.from({ length: 1000 }, (_, i) => P(from + i, { ExternalIdentifier: 'sc:other' }));
 
 runConformance(
@@ -134,24 +137,24 @@ runConformance(
         scenarios: [
           { name: 'nothing in the window', replies: [reply(envelope(listData([])))], expect: { status: 'proven_absent', calls: 1 } },
           { name: 'only a declined attempt', replies: [reply(envelope(listData([P(1)])))], expect: { status: 'proven_absent', calls: 1 } },
-          { name: 'one valid attempt of the amount', replies: [reply(envelope(listData([P(1), V(2)])))], expect: { status: 'found', id: '2', calls: 1 } },
+          { name: 'one valid attempt of the amount', replies: [reply(envelope(listData([P(1), V(2)]))), whole(2)], expect: { status: 'found', id: '2', calls: 2 } },
           { name: 'another checkout paid', replies: [reply(envelope(listData([V(2, { ExternalIdentifier: 'sc:other' })])))], expect: { status: 'proven_absent', calls: 1 } },
-          { name: 'a standing order billed', replies: [reply(envelope(listData([standingOrderPayment()])))], expect: { status: 'proven_absent', calls: 1 } },
+          { name: 'a standing order billed', replies: [reply(envelope(listData([listedForm(standingOrderPayment())])))], expect: { status: 'proven_absent', calls: 1 } },
           {
             name: 'a valid payment with no reference may be ours',
             replies: [reply(envelope(listData([V(3, { ExternalIdentifier: null })])))],
             expect: { status: 'unknown', candidateIds: ['3'], calls: 1 },
           },
-          { name: 'two valid attempts', replies: [reply(envelope(listData([V(1), V(2)])))], expect: { status: 'unknown', candidateIds: ['1', '2'], calls: 1 } },
-          { name: 'a valid attempt of another amount', replies: [reply(envelope(listData([V(1, { Amount: 2 })])))], expect: { status: 'unknown', candidateIds: ['1'], calls: 1 } },
-          { name: 'a full page, then the rest', replies: [reply(envelope(listData(others(10), true))), reply(envelope(listData([V(2)])))], expect: { status: 'found', id: '2', calls: 2 } },
+          { name: 'two valid attempts', replies: [reply(envelope(listData([V(1), V(2)]))), whole(1), whole(2)], expect: { status: 'unknown', candidateIds: ['1', '2'], calls: 3 } },
+          { name: 'a valid attempt of another amount', replies: [reply(envelope(listData([V(1, { Amount: 2 })]))), whole(1, { Amount: 2 })], expect: { status: 'unknown', candidateIds: ['1'], calls: 2 } },
+          { name: 'a full page, then the rest', replies: [reply(envelope(listData(others(10), true))), reply(envelope(listData([V(2)]))), whole(2)], expect: { status: 'found', id: '2', calls: 3 } },
           {
             name: 'the request cap is hit',
             replies: [reply(envelope(listData(others(10), true))), reply(envelope(listData(others(2000), true)))],
             expect: { status: 'unknown', candidateIds: [], calls: 2 },
             incomplete: true,
           },
-          { name: 'a short page that promises more', replies: [reply(envelope(listData([V(2)], true)))], expect: { status: 'unknown', candidateIds: ['2'], calls: 1 }, incomplete: true },
+          { name: 'a short page that promises more', replies: [reply(envelope(listData([V(2)], true))), whole(2)], expect: { status: 'unknown', candidateIds: ['2'], calls: 2 }, incomplete: true },
           { name: 'an unreadable row', replies: [reply(envelope(listData([{ ID: 'x' }])))], expect: { status: 'unknown', candidateIds: [], calls: 1 }, incomplete: true },
           {
             name: 'a row with a field the swagger does not have',
@@ -168,9 +171,14 @@ runConformance(
           { name: 'no items', replies: [reply(envelope(recurringListData([])))], expect: { status: 'proven_absent', calls: 1 } },
           { name: 'our item', replies: [reply(envelope(recurringListData([recurringItem(7, 'sc:sub-1')])))], expect: { status: 'found', id: '7', calls: 1 } },
           {
-            name: 'our item and another description: SUMIT is not verified to keep descriptions',
-            replies: [reply(envelope(recurringListData([recurringItem(7, 'sc:sub-1'), recurringItem(8, 'other')])))],
-            expect: { status: 'unknown', candidateIds: ['7', '8'], calls: 1 },
+            name: 'our item among others',
+            replies: [reply(envelope(recurringListData([recurringItem(8, 'other'), recurringItem(7, 'sc:sub-1'), recurringItem(9, null)])))],
+            expect: { status: 'found', id: '7', calls: 1 },
+          },
+          {
+            name: 'only another item: its description may have been edited in SUMIT',
+            replies: [reply(envelope(recurringListData([recurringItem(8, 'other')])))],
+            expect: { status: 'unknown', candidateIds: ['8'], calls: 1 },
           },
           {
             name: 'two items carry our reference',

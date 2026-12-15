@@ -4,7 +4,7 @@
  */
 import { createServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { SumitBilling, checkoutOutcome } from '../src/index.js';
+import { SUMIT_BILLING_ENDPOINTS, SumitBilling, checkoutOutcome } from '../src/index.js';
 import { parseStrict } from '../src/billing/json.js';
 import { provablyNotSent } from '../src/billing/transport.js';
 import {
@@ -16,6 +16,7 @@ import {
   envelope,
   laterStartData,
   listData,
+  listedForm,
   pagePayment,
   recurringItem,
   recurringListData,
@@ -27,12 +28,24 @@ import { liveBeginRedirect } from './fixtures/sumit-live.js';
 
 type Answer = unknown | { status: number; body: string } | { throws: () => unknown };
 
+/**
+ * Answers each call with the next one. Listed payments are given whole: a listing answers with
+ * their listed form, and payments/get then answers with the whole one, as SUMIT does.
+ */
 function client(...answers: Answer[]) {
   const sent: string[] = [];
   let n = 0;
-  const fetch = (async (_url: string, init: RequestInit) => {
-    sent.push(await new Response(init.body).text());
-    const a = answers[n++];
+  type Listing = { Data?: { Payments?: unknown[] } };
+  const rows = answers.flatMap((a) => ((a as Listing | null)?.Data?.Payments as Array<{ ID?: unknown }>) ?? []);
+  const fetch = (async (url: string, init: RequestInit) => {
+    const body = await new Response(init.body).text();
+    sent.push(body);
+    if (rows.length > 0 && url.endsWith(SUMIT_BILLING_ENDPOINTS.GET_PAYMENT)) {
+      return new Response(JSON.stringify(envelope({ Payment: rows.find((r) => r?.ID === JSON.parse(body).PaymentID) })));
+    }
+    const given = answers[n++];
+    const listing = given as Listing | null;
+    const a = Array.isArray(listing?.Data?.Payments) ? { ...listing, Data: { ...listing.Data, Payments: listing.Data.Payments.map(listedForm) } } : given;
     if (a && typeof a === 'object' && 'throws' in a) throw (a as { throws: () => unknown }).throws();
     if (a && typeof a === 'object' && 'status' in a && 'body' in a) return new Response((a as { body: string }).body, { status: (a as { status: number }).status });
     return new Response(typeof a === 'string' ? a : JSON.stringify(a));
@@ -309,7 +322,7 @@ describe('round 2: every variant of a contradiction keeps the outcome open', () 
   it('a payment listed twice keeps both versions, and differing versions keep the outcome open', async () => {
     const declined = pagePayment({ ID: 1 });
     const { listing, outcome: o } = await outcome(page([declined, validPagePayment({ ID: 2 }), ...filler(10, 998)], true), page([validPagePayment({ ID: 1 })]));
-    expect(listing.attempts.filter((p) => p.paymentId === '1').map((p) => p.status)).toEqual(['failed', 'succeeded']);
+    expect(listing.attempts.filter((p) => p.paymentId === '1').map((p) => p.validPayment)).toEqual([false, true]);
     expect(o).toMatchObject({ status: 'unknown', reason: expect.stringContaining('another version of it') });
     expect((o as { candidates: Array<{ paymentId: string }> }).candidates.map((p) => p.paymentId)).toEqual(['1', '2', '1']);
   });
