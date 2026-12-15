@@ -153,7 +153,7 @@ describe('a charge before the stop, judged after the subscription ended', () => 
     const w = new SubscriptionWorld(new InMemoryPaymentsStorage());
     await w.start();
     const read = w.sumit.getPayment;
-    w.sumit.getPayment = async () => providerError('not_sent', 'timeout');
+    w.sumit.getPayment = async () => providerError('unavailable', 'timeout');
     w.advance(february);
     await w.drain();
     expect(await w.storage.get('payment', key(2))).toBeNull();
