@@ -910,14 +910,12 @@ export function mapPaypalError(
   body: PaypalErrorResponse | undefined,
   httpStatus: number
 ): string {
-  if (!body) return `PayPal request failed (HTTP ${httpStatus})`;
-  const detail = body.details?.[0];
-  const detailMsg = detail
-    ? `${detail.issue ?? ''}${detail.description ? `: ${detail.description}` : ''}`.trim()
-    : '';
-  return (
-    body.message ??
-    (detailMsg || body.name) ??
-    `PayPal request failed (HTTP ${httpStatus})`
-  );
+  // The body is parsed JSON from the wire, not a checked PaypalErrorResponse: use only
+  // non-empty string fields, so the message is always a usable string.
+  const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
+  const detail = Array.isArray(body?.details) ? body.details[0] : undefined;
+  const issue = str(detail?.issue);
+  const description = str(detail?.description);
+  const detailMsg = issue && description ? `${issue}: ${description}` : (issue ?? description);
+  return str(body?.message) ?? detailMsg ?? str(body?.name) ?? `PayPal request failed (HTTP ${httpStatus})`;
 }
