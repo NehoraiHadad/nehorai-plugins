@@ -10,6 +10,102 @@ safe under real load.
 npm install @nehorai/credits-drizzle drizzle-orm
 ```
 
+## Purchase lots
+
+Lots are optional. With the default `lotLedger: 'off'`, no lot tables are needed.
+Use the same setting for **every** writer, including jobs and transactions.
+
+### Enable and backfill
+
+1. Run the credits V2 migration first. Run
+   `@nehorai/credits-drizzle/sql/0001_credit_lots.sql` once in one transaction
+   as the migration owner. The file adds four tables in `public` with RLS enabled
+   and no client policies. Use the owner or a trusted server role with table
+   privileges and RLS bypass. Keep the same search path as the credit tables.
+2. Check for negative balances or bonus credits and resolve them before enabling
+   lots. A negative bucket cannot be represented and fails the write. Drain old
+   writers, enable `lotLedger: 'on'` in the common repository factory and resume.
+   Keep existing credit policy callbacks. `supportsLots(repo)` checks the setting.
+3. Backfill existing accounts. Run this loop with a server Drizzle handle.
+   It locks one balance at a time. Restart it from the beginning after a failure.
+
+```ts
+import { sql } from 'drizzle-orm'
+import { createDrizzleCreditRepository } from '@nehorai/credits-drizzle'
+
+const repo = createDrizzleCreditRepository(db, { lotLedger: 'on' })
+for (;;) {
+  const result = await db.execute(sql`select b.user_id
+    from credit_balances b left join credit_lot_ledgers l using (user_id)
+    where l.user_id is null order by b.user_id limit 100`)
+  const batch = 'rows' in result ? result.rows : result // node-postgres or postgres.js
+  if (!batch.length) break
+  for (const { user_id } of batch) await repo.backfillLots(String(user_id))
+}
+```
+
+`getLotLedger(userId)` returns null for a missing account and `{ state: null }`
+for an account awaiting backfill. Its first balance change or reserve also
+backfills it inside the same transaction. Replays do not backfill. Repeating
+`backfillLots` keeps existing lots. Old credits open as `legacy` with unknown
+funding and no payment reference. Historical purchases cannot be reconstructed
+from a balance. Route those refunds to manual review.
+
+The open lots' spendable balance plus hold backing equals `balance`. Bonus lots
+sum to `bonusCredits`. Reservations protect credits until commit, release or expiry.
+A commit draws its old backing first, then balance, then bonus. Within each bucket
+paid lots precede free and unknown lots, oldest first. Read `lotDraws` and
+`lotTotals` on the committed reservation or its journal metadata. A write leaving
+over 100 open lots rolls back. A writer with lots disabled can lose attribution.
+The next enabled write reconciles differences and records events. The optional
+`onLotDrift` hook requires a root database handle because a savepoint can still
+roll back with its caller.
+
+### Grant and reverse a purchase
+
+Use the caller's transaction for both the app decision and the repository work.
+The repository nests each operation in a savepoint. Supply the payment key as
+`paymentRef`. The optional paid valuation is in whole USD micros net of VAT.
+Omit `options.lot` if unknown. The payment reference still identifies that lot.
+
+```ts
+const credits = createDrizzleCreditRepository(tx, { lotLedger: 'on' })
+const grant = await credits.addCreditsV2({
+  userId, amount, paymentRef: paymentKey, description: 'Credit pack',
+  options: { lot: { funding: 'paid', valueMicros, feeMicros } },
+})
+if (grant.outcome === 'conflict') throw new Error('Payment reference conflict')
+```
+
+In the reversal transaction, serialize by the same payment key as delivery.
+Record the reversal even if delivery has not run, so a delayed worker cannot
+grant the pack. Look up the exact purchase, including closed lots.
+
+```ts
+const credits = createDrizzleCreditRepository(tx, { lotLedger: 'on' })
+const lot = await credits.getPurchaseLot(userId, paymentKey)
+if (!lot) throw new Error('Check delivery and pre-ledger purchases')
+const result = await credits.reverseLot({
+  userId, lotId: lot.id, kind: 'refund', reversalKey, refundMicros,
+  credits: creditsToRecover,
+})
+if (result.outcome === 'conflict' || result.outcome === 'not_found') {
+  throw new Error('Review reversal')
+}
+const recovered = result.event.credits // also present on replay
+```
+
+Use a stable reversal key per user and reversal. Retrying the same key, lot and
+kind returns the original event even if amounts change. `refundMicros` records
+money on the same USD basis as the grant. It does **not** scale the credit debit.
+Pass a per-reversal `credits` cap for partial refunds. Omitting it requests all
+remaining spendable credits. A chargeback uses `kind: 'chargeback'` and can
+include `chargebackFeeMicros`. No reversal uncovers a hold or debits another lot.
+Compare the intended recovery with `event.credits` and flag any shortfall.
+`event.reversal.uncollectedCredits` counts everything already gone before this
+reversal, including earlier reversals. `keptCredits` counts what remains.
+A fully consumed purchase still records an event and a zero debit.
+
 ## The V2 boundary
 
 Every V2 transition runs in **one** database transaction. `reserveCredits` is

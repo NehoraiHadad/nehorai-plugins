@@ -57,7 +57,7 @@ export function toUserCredits(row: CreditBalanceRow): PortableUserCredits {
   }
 }
 
-export function toReservation(row: CreditReservationRow): PortableReservation {
+export function toReservation(row: CreditReservationRow & { details?: Pick<PortableReservation, 'lotDraws' | 'lotTotals'> }): PortableReservation {
   return {
     id: row.id,
     userId: row.userId,
@@ -68,6 +68,7 @@ export function toReservation(row: CreditReservationRow): PortableReservation {
     expiresAt: iso(row.expiresAt),
     completedAt: row.completedAt ? iso(row.completedAt) : undefined,
     idempotencyKey: row.idempotencyKey ?? undefined,
+    ...row.details,
     holdPlacedAt: row.holdPlacedAt ? iso(row.holdPlacedAt) : undefined,
   }
 }
