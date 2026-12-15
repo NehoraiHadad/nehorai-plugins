@@ -92,6 +92,8 @@ export function decidePayment(
   const { s, sub: original } = candidates[0];
   const change = edit(s);
   const sub = change.subscriber.subscriptions[original.sequence - 1];
+  // Whether a newer purchase replaces this one is known once its checkout is paid or closed.
+  if (sub.status === 'ended' && s.subscriptions.at(-1)!.status === 'awaiting_first_payment') return writes;
   const evidence: RenewalEvidence = { listed: seen, recurringItemIds, lookup, readAtMs };
   const at = instant(lookup.payment.date);
   const period = at === null ? null : periodAt(sub.schedule!, at);

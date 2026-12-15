@@ -60,11 +60,11 @@ function observe(change: Change, sub: Subscription, read: OrderRead, attempts: P
   const { reference } = order.terms!;
   if (order.statusReadAtMs !== null && read.readAtMs < order.statusReadAtMs) return;
   const matches = read.items.filter((i) => i.description === reference);
-  const known = order.recurringItemId;
-  const listed = read.items.find((i) => i.id === known);
-  if (known && !listed) {
+  const bound = order.recurringItemId;
+  const listed = read.items.find((i) => i.id === bound);
+  if (bound && !listed) {
     const create = [...attempts].reverse().find((a) => a.operation === 'create_order' && order.attemptKeys.includes(a.id));
-    if (create && read.readAtMs > create.sentAtMs + DAY) alertItem(change, 'order_missing', known, now);
+    if (create && read.readAtMs > create.sentAtMs + DAY) alertItem(change, 'order_missing', bound, now);
   }
   if (matches.length > 1 || (listed && listed.description !== reference)) {
     for (const item of matches) alertItem(change, 'order_unresolved', item.id, now);
@@ -90,15 +90,18 @@ function observe(change: Change, sub: Subscription, read: OrderRead, attempts: P
     alert(change, 'terms_mismatch', reference, now);
   }
   order.state = recurringMayBill(item.status) ? 'exists' : 'ended';
-  // An order found after the end may bill nothing, even if the stop came later than the end.
-  if (binding && sub.status === 'ended' && sub.stop) sub.stop.atMs = Math.min(sub.stop.atMs, sub.paidEndMs!);
-  const stoppedAtMs = sub.status === 'ended' ? sub.paidEndMs! : now;
+  // An order we never knew by the end of the paid time may bill nothing after it, whenever a worker noticed the end.
+  // One that was known and became ambiguous keeps its stop.
+  const known = attempts.some((a) => order.attemptKeys.includes(a.id) && a.providerIds.recurringItemId === item.id);
+  const foundLate = binding && !known && now >= sub.paidEndMs!;
+  const stoppedAtMs = foundLate ? sub.paidEndMs! : now;
+  if (foundLate && sub.stop) sub.stop.atMs = Math.min(sub.stop.atMs, stoppedAtMs);
   resolveAttempts(change, order, attempts, now);
   if (order.state === 'ended') {
     order.retryAtMs = null;
     order.nextReadAtMs = null;
     if (!sub.stop) stop(sub, { by: item.providerStatus === 13 ? 'customer_at_sumit' : 'system', reason: 'order ended', atMs: stoppedAtMs });
-  } else if (binding && (sub.stop || sub.status === 'ended')) {
+  } else if (foundLate || (binding && (sub.stop || sub.status === 'ended'))) {
     stop(sub, { by: 'system', reason: 'late order', atMs: stoppedAtMs });
   }
 }

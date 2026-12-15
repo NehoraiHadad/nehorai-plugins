@@ -1,7 +1,7 @@
 import { it, expect, describe, beforeAll } from 'vitest';
 import { InMemoryPaymentsStorage, type EffectTask } from '@nehorai/payments/core';
 import { subscriptions } from '../src/subscription-stories.js';
-import { DAY, HOUR } from '../src/storage-world.js';
+import { DAY, HOUR, MINUTE } from '../src/storage-world.js';
 import { checkLedger } from '../src/subscription-check.js';
 import { SubscriptionWorld, key, purchase, review } from '../src/subscription-world.js';
 import { february, march } from '../src/sumit-world.js';
@@ -133,6 +133,53 @@ describe('a charge before the stop, judged after the subscription ended', () => 
     await w.drain();
     expect((await w.first()).periods).toHaveLength(2);
     expect((await w.runtime().subscribe({ ...purchase, orderId: 'third' })).status).toBe('already_subscribed');
+    await checkLedger(w);
+  });
+  it('waits for an open second checkout before judging the charge', async () => {
+    const w = await ended();
+    w.advance(february + 2 * DAY - 10 * MINUTE);
+    await w.runtime().subscribe({ ...purchase, orderId: 'second' });
+    w.advance(february + 2 * DAY);
+    await w.drain();
+    expect((await w.buyer()).subscriptions[1].status).toBe('awaiting_first_payment');
+    expect(await w.storage.get('payment', key(2))).toBeNull();
+    w.advance(february + 2 * DAY + 5 * HOUR);
+    await w.drain();
+    expect((await w.first()).periods).toHaveLength(2);
+    await checkLedger(w);
+  });
+  it('keeps the stop when a known order was ambiguous for a while', async () => {
+    const w = new SubscriptionWorld(new InMemoryPaymentsStorage());
+    await w.start();
+    w.visibleAfter = 3 * DAY;
+    w.advance(february);
+    await w.runtime().requestCancel('buyer', 1, 'user', 'stop');
+    w.apply(w.creates[0], false);
+    await w.drain();
+    expect((await w.first()).order?.state).toBe('unresolved');
+    w.items.pop();
+    w.advance(february + 2 * DAY);
+    await w.drain();
+    w.advance(february + 5 * DAY);
+    await w.drain();
+    expect((await w.first()).periods).toHaveLength(2);
+    await checkLedger(w);
+  });
+  it.each([true, false])('refunds an order found after the paid time (a worker saw the end: %s)', async (sawEnd) => {
+    const w = new SubscriptionWorld(new InMemoryPaymentsStorage());
+    w.createAnswer = 'late';
+    await w.start();
+    w.advance(february - 9 * HOUR);
+    if (sawEnd) await w.drain();
+    w.visibleAfter = DAY;
+    w.apply(w.delayed[0]);
+    w.advance(february);
+    Object.assign(w.items[0], { status: 'canceled', providerStatus: 13 });
+    await w.drain();
+    w.advance(february + 2 * DAY);
+    await w.drain();
+    await w.held(2, 'late');
+    expect((await w.first()).periods).toHaveLength(1);
     await checkLedger(w);
   });
   it('refunds the charge of an order found after the end, even when the stop came after the charge', async () => {
