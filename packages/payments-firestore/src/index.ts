@@ -1,0 +1,200 @@
+/**
+ * @nehorai/payments-firestore: Firestore {@link PaymentsStorage} for `@nehorai/payments/core`.
+ *
+ * Each record type lives in its own top-level collection under a configurable prefix. Every
+ * document stores the full record as a JSON string (the only source of truth) plus the few
+ * top-level fields the indexed queries need, omitting fields whose value is null/none.
+ */
+import { FieldPath, type CollectionReference, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
+import type { Checkout, Effect, PaymentFact, PaymentsRecord, PaymentsStorage, RecordOf, RecordType } from '@nehorai/payments/core';
+import { encodeDocId } from './doc-id.js';
+
+export interface FirestorePaymentsStorageOptions {
+  /** Prefix for the four collections (`<prefix>_checkouts`, etc.). Default: `'payments_core'`. */
+  collection?: string;
+}
+
+const DEFAULT_COLLECTION = 'payments_core';
+/** Firestore caps a single transaction commit at 500 writes. */
+const MAX_TRANSACTION_WRITES = 500;
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+function checkCollectionPrefix(prefix: string): void {
+  if (
+    typeof prefix !== 'string' ||
+    prefix.length === 0 ||
+    prefix.includes('/') ||
+    prefix === '.' ||
+    prefix === '..' ||
+    /^__.*__$/.test(prefix) ||
+    Buffer.byteLength(prefix, 'utf8') > 1400
+  ) {
+    throw new TypeError(`Invalid collection prefix: ${JSON.stringify(prefix)}`);
+  }
+}
+
+function checkTime(nowMs: number): void {
+  if (typeof nowMs !== 'number' || Number.isNaN(nowMs)) {
+    throw new TypeError(`nowMs must be a number, got ${String(nowMs)}`);
+  }
+}
+
+/** Returns false when the caller asked for 0 rows so Firestore never receives `.limit(0)`. */
+function checkLimit(limit: number): boolean {
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new TypeError(`limit must be a non-negative integer, got ${String(limit)}`);
+  }
+  return limit > 0;
+}
+
+function toDocument(record: PaymentsRecord): Record<string, unknown> {
+  // Store the whole record as JSON so nested arrays (e.g. inside `order.details`) and exact JSON
+  // shapes round-trip despite Firestore rejecting nested arrays.
+  const doc: Record<string, unknown> = { record: JSON.stringify(record) };
+  if (record.type === 'checkout') {
+    doc.orderId = record.order.id;
+    doc.sequence = record.sequence;
+    if (record.nextCheckAtMs !== null) doc.nextCheckAtMs = record.nextCheckAtMs;
+  } else if (record.type === 'effect') {
+    if (record.dueAtMs !== null) doc.dueAtMs = record.dueAtMs;
+  } else if (record.type === 'payment') {
+    if (record.disposition.status === 'held' && record.disposition.hold.resolution === null) {
+      doc.openHoldAtMs = record.disposition.hold.heldAtMs;
+    }
+  }
+  return doc;
+}
+
+function fromSnapshot<T extends PaymentsRecord>(snap: DocumentSnapshot): T {
+  const raw = snap.get('record');
+  if (typeof raw !== 'string') {
+    throw new Error(`Corrupt payments record at ${snap.ref.path}: missing JSON record`);
+  }
+  return JSON.parse(raw) as T;
+}
+
+/** Create a {@link PaymentsStorage} backed by Cloud Firestore via `firebase-admin/firestore`. */
+export function createFirestorePaymentsStorage(
+  db: Firestore,
+  options: FirestorePaymentsStorageOptions = {}
+): PaymentsStorage {
+  const prefix = options.collection ?? DEFAULT_COLLECTION;
+  checkCollectionPrefix(prefix);
+
+  const collections: Record<RecordType, CollectionReference> = {
+    checkout: db.collection(`${prefix}_checkouts`),
+    attempt: db.collection(`${prefix}_attempts`),
+    payment: db.collection(`${prefix}_payments`),
+    effect: db.collection(`${prefix}_effects`),
+  };
+
+  function collectionFor(type: RecordType): CollectionReference {
+    if (!Object.prototype.hasOwnProperty.call(collections, type)) {
+      throw new TypeError(`Unknown record type: ${String(type)}`);
+    }
+    return collections[type];
+  }
+
+  return {
+    async commit(records: readonly PaymentsRecord[]): Promise<boolean> {
+      if (records.length === 0) return true;
+      if (records.length > MAX_TRANSACTION_WRITES) {
+        throw new RangeError(
+          `commit cannot write ${records.length} records: Firestore transactions hold at most ${MAX_TRANSACTION_WRITES}`
+        );
+      }
+
+      const seen = new Set<string>();
+      const prepared = records.map((record) => {
+        const col = collectionFor(record.type);
+        const docId = encodeDocId(record.id);
+        const key = `${record.type}/${record.id}`;
+        if (seen.has(key)) throw new TypeError(`commit writes ${key} twice`);
+        seen.add(key);
+        if (!Number.isSafeInteger(record.version) || record.version < 1) {
+          throw new TypeError(`${key} has version ${record.version}`);
+        }
+        return {
+          type: record.type,
+          id: record.id,
+          version: record.version,
+          ref: col.doc(docId),
+          doc: toDocument(record),
+        };
+      });
+
+      // Read and write in one deterministic order (type, then id) so overlapping commits never deadlock.
+      prepared.sort((a, b) => byText(a.type, b.type) || byText(a.id, b.id));
+      const refs = prepared.map((item) => item.ref);
+
+      return db.runTransaction(async (tx) => {
+        const snapshots = await tx.getAll(...refs);
+        for (let i = 0; i < prepared.length; i++) {
+          const snap = snapshots[i]!;
+          let currentVersion = 0;
+          if (snap.exists) {
+            const stored = fromSnapshot(snap);
+            if (!Number.isSafeInteger(stored.version) || stored.version < 1) {
+              throw new Error(`Corrupt payments record at ${snap.ref.path}: invalid version`);
+            }
+            currentVersion = stored.version;
+          }
+          if (currentVersion !== prepared[i]!.version - 1) return false;
+        }
+        for (const item of prepared) {
+          tx.set(item.ref, item.doc);
+        }
+        return true;
+      });
+    },
+
+    async get<T extends RecordType>(type: T, id: string): Promise<RecordOf<T> | null> {
+      const snap = await collectionFor(type).doc(encodeDocId(id)).get();
+      return snap.exists ? fromSnapshot<RecordOf<T>>(snap) : null;
+    },
+
+    async latestCheckout(orderId: string): Promise<Checkout | null> {
+      const snap = await collections.checkout
+        .where('orderId', '==', orderId)
+        .orderBy('sequence', 'desc')
+        .limit(1)
+        .get();
+      const doc = snap.docs[0];
+      return doc ? fromSnapshot<Checkout>(doc) : null;
+    },
+
+    async dueCheckouts(nowMs: number, limit: number): Promise<Checkout[]> {
+      checkTime(nowMs);
+      if (!checkLimit(limit)) return [];
+      const snap = await collections.checkout
+        .where('nextCheckAtMs', '<=', nowMs)
+        .orderBy('nextCheckAtMs', 'asc')
+        .orderBy(FieldPath.documentId(), 'asc')
+        .limit(limit)
+        .get();
+      return snap.docs.map((doc) => fromSnapshot<Checkout>(doc));
+    },
+
+    async dueEffects(nowMs: number, limit: number): Promise<Effect[]> {
+      checkTime(nowMs);
+      if (!checkLimit(limit)) return [];
+      const snap = await collections.effect
+        .where('dueAtMs', '<=', nowMs)
+        .orderBy('dueAtMs', 'asc')
+        .orderBy(FieldPath.documentId(), 'asc')
+        .limit(limit)
+        .get();
+      return snap.docs.map((doc) => fromSnapshot<Effect>(doc));
+    },
+
+    async openHolds(limit: number): Promise<PaymentFact[]> {
+      if (!checkLimit(limit)) return [];
+      const snap = await collections.payment
+        .orderBy('openHoldAtMs', 'asc')
+        .orderBy(FieldPath.documentId(), 'asc')
+        .limit(limit)
+        .get();
+      return snap.docs.map((doc) => fromSnapshot<PaymentFact>(doc));
+    },
+  };
+}

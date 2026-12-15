@@ -1,0 +1,48 @@
+{
+  "name": "@nehorai/payments-firestore",
+  "version": "0.0.0",
+  "description": "Firestore PaymentsStorage adapter for @nehorai/payments/core",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "license": "MIT",
+  "author": "Nehorai Hadad",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NehoraiHadad/nehorai-plugins",
+    "directory": "packages/payments-firestore"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepublishOnly": "pnpm build",
+    "test:emulator": "firebase emulators:exec --only firestore --project payments-firestore-test \"vitest run emulator --no-file-parallelism\""
+  },
+  "peerDependencies": {
+    "@nehorai/payments": "workspace:^",
+    "firebase-admin": ">=12.0.0"
+  },
+  "devDependencies": {
+    "@nehorai/payments": "workspace:*",
+    "@nehorai/payments-conformance": "workspace:*",
+    "@types/node": "^22.13.4",
+    "firebase-admin": "^13.0.2",
+    "tsup": "^8.0.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}
