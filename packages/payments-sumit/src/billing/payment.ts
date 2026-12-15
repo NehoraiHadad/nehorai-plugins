@@ -232,6 +232,14 @@ export function judgedStatus(p: SumitBillingPayment): SumitBillingPayment['statu
   return derived === p.status ? derived : 'unknown';
 }
 
+/**
+ * SUMIT's free text is never quoted in a reason: a reason reaches logs, and the text may carry
+ * anything SUMIT echoes (the key we sent included). A three-digit issuer code is shown; anything
+ * else is named by its form.
+ */
+const shown = (v: unknown) => (typeof v === 'string' && /^\d{3}$/.test(v) ? v : v === null ? 'absent' : 'not an issuer code');
+const code = shown;
+
 /** An authorization number: printable ASCII, no spaces. */
 const AUTH_NUMBER = /^[\x21-\x7e]+$/;
 
@@ -248,10 +256,10 @@ const AUTH_NUMBER = /^[\x21-\x7e]+$/;
  */
 export function paymentContradiction(p: SumitBillingPayment): string | undefined {
   if (!p.validPayment) return declineContradiction(p);
-  if (p.providerStatus !== '000') return `it is valid, but its status is ${p.providerStatus ?? 'absent'}, not 000 (approved)`;
+  if (p.providerStatus !== '000') return `it is valid, but its status is ${code(p.providerStatus)}, not 000 (approved)`;
   if (typeof p.authNumber !== 'string' || !AUTH_NUMBER.test(p.authNumber)) return 'it is valid, but has no authorization number';
   const d = p.providerStatusDescription;
-  if (d !== null && (typeof d !== 'string' || DECLINE_DESCRIPTION.exec(d)?.[1] !== '000')) return `it is valid, but its description "${d}" is not the approval form`;
+  if (d !== null && (typeof d !== 'string' || DECLINE_DESCRIPTION.exec(d)?.[1] !== '000')) return 'it is valid, but its description is not the approval form';
   return undefined;
 }
 
@@ -261,13 +269,16 @@ export function paymentContradiction(p: SumitBillingPayment): string | undefined
  * description outside the recorded decline form.
  */
 function declineContradiction(p: SumitBillingPayment): string | undefined {
+  // This flow pays only by card (the page and the pinned saved card): the recorded declines state
+  // a credit card (Type 1). A decline of another method, or of none stated, is not the card's.
+  if (p.paymentMethod?.type !== 'credit_card') return 'a payment method that is not a card';
   if (p.authNumber !== null) return 'an authorization number';
   if (p.documentId !== null) return 'a document';
   if (p.recurringItemIds.length > 0) return 'a standing order';
   const code = p.providerStatus;
-  if (code === null || !/^\d{3}$/.test(code)) return `status ${code ?? 'absent'}, not an issuer code`;
+  if (code === null || !/^\d{3}$/.test(code)) return `status ${shown(code)}, not an issuer code`;
   if (code === '000') return 'issuer status 000 (approved)';
   const d = p.providerStatusDescription;
-  if (d !== null && DECLINE_DESCRIPTION.exec(d)?.[1] !== code) return `the description "${d}" is not the recorded decline form`;
+  if (d !== null && DECLINE_DESCRIPTION.exec(d)?.[1] !== code) return 'a description that is not the recorded decline form';
   return undefined;
 }

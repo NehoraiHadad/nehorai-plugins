@@ -80,7 +80,7 @@ function attemptContradiction(p: SumitBillingPayment, from: number, to: number, 
   if (own) return own;
   // A payment billed for a standing order is SUMIT's, not one made on our page.
   if (p.recurringItemIds.length > 0) return `it belongs to standing order(s) ${p.recurringItemIds.join(', ')}`;
-  if (!datedWithin(p.date, from, to)) return `its date ${p.date ?? '(none)'} is outside the window listed`;
+  if (!datedWithin(p.date, from, to)) return p.date === null ? 'it has no date' : 'its date is not inside the window listed';
   if (customer !== undefined && p.customerId !== customer) return `it is for customer ${p.customerId ?? '(none)'}, not ${customer}`;
   return undefined;
 }
@@ -134,7 +134,8 @@ export function checkoutOutcome(given: CheckoutPayments, expected: SumitMoney, o
   if (from === null || to === null || listedFrom === null) return { status: 'unknown', reason: 'the listing has no valid times', candidates: everything };
   const customers = new Set(listing.attempts.map((p) => p.customerId));
   if (customers.size > 1) return { status: 'unknown', reason: `attempts on one page name customers ${[...customers].join(', ')}`, candidates: everything };
-  const differ = differingIds(listing.attempts);
+  // Versions of one id anywhere in the listing: one carrying another reference is still this id.
+  const differ = differingIds(facts);
   const why = (p: SumitBillingPayment) => attemptContradiction(p, from, to, customerId, differ);
   const contradicted = listing.attempts.filter((p) => why(p) !== undefined);
   const clean = listing.attempts.filter((p) => why(p) === undefined);

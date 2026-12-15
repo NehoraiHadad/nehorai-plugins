@@ -413,8 +413,19 @@ export class SumitBilling {
   }
 
   /** Every error message leaves without the key: SUMIT's text, or any value echoed from its body, may carry it. */
-  private hide<R extends { ok: true } | { ok: false; error: { message: string } }>(r: R): R {
-    return r.ok ? r : { ...r, error: { ...r.error, message: withoutSecret(r.error.message, this.transport.apiKey) } };
+  private hide<R extends { ok: true } | { ok: false; error: { message: string; evidence?: Record<string, string> } }>(r: R): R {
+    if (r.ok) return r;
+    const clean = (t: string) => withoutSecret(t, this.transport.apiKey);
+    const { evidence, ...error } = r.error;
+    return {
+      ...r,
+      error: {
+        ...error,
+        message: clean(r.error.message),
+        // Evidence keys are paths of SUMIT's body: its keys may echo anything.
+        ...(evidence ? { evidence: Object.fromEntries(Object.entries(evidence).map(([k, v]) => [clean(k), clean(v)])) } : {}),
+      },
+    };
   }
 
   /**

@@ -649,3 +649,35 @@ describe('round 5: one reading, plain facts, no key', () => {
     expect(JSON.stringify(res)).not.toContain(key);
   });
 });
+
+describe('round 6', () => {
+  it('a payment listed again under another reference keeps the outcome open, whatever its amount', async () => {
+    const p = validPagePayment({ ID: 1, Amount: 2 });
+    expect((await outcome(page([p, { ...p, ExternalIdentifier: 'sc:other' }]))).outcome.status).toBe('unknown');
+    expect((await outcome(page([p, { ...p, ExternalIdentifier: 'sc:other' }, validPagePayment({ ID: 2 })]))).outcome.status).toBe('unknown');
+  });
+
+  it('the key is not in the evidence, nor in a reason', async () => {
+    const key = 'demo-secret';
+    const billing = (body: unknown) => new SumitBilling({ companyId: 7, apiKey: key, fetch: (async (_u: string, init: RequestInit) => { await new Response(init.body).text(); return new Response(JSON.stringify(body)); }) as unknown as typeof fetch });
+    const res = await billing({ Status: 0, Data: { [key]: { ID: 7 } } }).cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' });
+    expect(res.ok).toBe(false);
+    expect(JSON.stringify(res)).not.toContain(key);
+    const listed = await billing(envelope(listData([validPagePayment({ StatusDescription: key })]))).findPaymentsByReference(REFERENCE, window);
+    expect(listed.ok && checkoutOutcome(listed.value, AMOUNT)).toMatchObject({ status: 'unknown' });
+    expect(JSON.stringify(listed.ok && checkoutOutcome(listed.value, AMOUNT).status === 'unknown' ? (checkoutOutcome(listed.value, AMOUNT) as { reason: string }).reason : '')).not.toContain(key);
+  });
+
+  it('a decline of a method that is not a card is not a clean decline', async () => {
+    const data = declinedTodayData();
+    (data.Payment as Record<string, unknown>).PaymentMethod = { ...((data.Payment as Record<string, unknown>).PaymentMethod as object), Type: 2 };
+    expect(await client(envelope(data)).billing.subscribeOnSavedMethod(subscription())).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+
+  it('a 403 with a plain-text body is a refusal, whatever its first letter', async () => {
+    for (const body of ['forbidden', '403 Forbidden', 'nope']) {
+      expect(await client({ status: 403, body }).billing.cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' }), body).toMatchObject({ ok: false, error: { kind: 'unauthorized' } });
+    }
+    expect(await client({ status: 403, body: 'tru' }).billing.cancelRecurring({ customerId: CUSTOMER_ID, recurringItemId: '1' })).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
+  });
+});

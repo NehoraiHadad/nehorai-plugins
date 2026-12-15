@@ -121,6 +121,18 @@ const isFetchError = (p: unknown) => p === TypeError.prototype;
 const isSocketError = (p: unknown) => p === Error.prototype || isNodeSubclassProto(p, Error.prototype, false);
 const isAggregateError = (p: unknown) => p === AggregateError.prototype || isNodeSubclassProto(p, AggregateError.prototype, true);
 
+/**
+ * Whether a body that did not parse could still be JSON cut short: it opens an array or a string, is
+ * a number (and is nothing but number), or it is the start of `true`, `false` or `null`.
+ * "forbidden" or "403 Forbidden" cannot.
+ */
+function couldBeJson(text: string): boolean {
+  const t = text.trim();
+  // A number cut short is all number (nothing may follow a top-level number but whitespace).
+  const number = /^-?\d*(?:\.\d*)?(?:[eE][+-]?\d*)?$/.test(t) && /\d|^-$/.test(t);
+  return /^[["]/.test(t) || number || ['true', 'false', 'null'].some((w) => t.length > 0 && w.startsWith(t));
+}
+
 /** The message undici's fetch gives the TypeError it wraps a network failure in (Node 22.19). */
 const FETCH_FAILED = 'fetch failed';
 
@@ -304,7 +316,7 @@ async function call<C extends CallKind>(
     // - a whole envelope, every field present and in its form, stating an error with `Data` null.
     // A body that cannot be read, JSON cut short (it starts like JSON), any other JSON value, or an
     // envelope saying Success or carrying data contradicts it.
-    const notJson = text !== undefined && parsed === undefined && !/^\s*[-["0-9tfn]/.test(text) && !text.includes('{');
+    const notJson = text !== undefined && parsed === undefined && !couldBeJson(text) && !text.includes('{');
     const env = parsed && !parsed.duplicateKey && parsed.tree instanceof JsonObject && unknownKeys(parsed.tree, ENVELOPE).length === 0 ? parsed.tree : undefined;
     const said = env ? statusOf(field(env, 'Status')) : undefined;
     const data = env ? field(env, 'Data') : undefined;
