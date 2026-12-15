@@ -35,11 +35,13 @@ import {
 } from "./shared.js";
 import {
   applyCallerDocUpdate,
+  assertGrantNotBlocked,
   deterministicDocId,
   readStoredCredits,
   toPortableCredits,
   type CallerDocUpdate,
   type FirestoreUserCredits,
+  type GrantGuardOptions,
 } from "./credits-doc.js";
 import { planHoldBacking } from "./hold-backing.js";
 import { createJournalEntryInTransaction, getUserJournalCollection } from "./journal.js";
@@ -456,7 +458,7 @@ export async function checkAndHandleSubscriptionExpiry(
 /**
  * One paid subscription allotment: a renewal or an upgrade.
  */
-export interface SubscriptionCycleGrantInput {
+export interface SubscriptionCycleGrantInput extends GrantGuardOptions {
   userId: string;
   /** The cycle or upgrade id. A repeat of this key changes nothing. */
   grantKey: string;
@@ -534,6 +536,7 @@ export async function grantSubscriptionCycle(
         : { outcome: "replayed", journalEntryId: entryRef.id };
     }
 
+    await assertGrantNotBlocked(transaction, input);
     if (!balanceDoc.exists) {
       throw new CreditError(
         `User credits not found for user ${userId}`,

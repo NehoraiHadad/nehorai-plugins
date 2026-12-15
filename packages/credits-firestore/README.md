@@ -137,6 +137,35 @@ await repo.grantSubscriptionCycle({
 });
 ```
 
+#### Refusing a grant: `unlessExists`
+
+Pass `unlessExists: DocumentReference` to refuse a grant while a document of yours exists,
+for example a record that the account's deletion has begun. The grant's transaction reads
+it before it writes, so a document created at the same moment either commits after the
+grant or refuses it. A refusal throws `GrantBlockedError` (`guardPath` is the document's
+path) and writes nothing.
+
+```typescript
+try {
+  await repo.addCreditsIdempotent({ userId, amount, description, paymentRef, unlessExists: erasedRef });
+} catch (error) {
+  if (!(error instanceof GrantBlockedError)) throw error;
+  // Final while the document exists: refund the payment, do not retry.
+}
+```
+
+The paths that pay out credits or can create the account take it: `addCreditsIdempotent`
+and `grantSubscriptionCycle` (on the input), `addCreditsAtomic` and `initializeUserCredits`
+(on the options). A repeat of a grant that already landed, and `initializeUserCredits` on
+an existing account, return as before without reading the document. A missing account
+throws `GrantBlockedError`, not `USER_NOT_FOUND`, when the document exists.
+
+`updateUserTier`, `updateUserCredits` and the monthly reset do not take it: they only
+change an existing account. The reserve calls do not either, so set
+`seedMissingAccounts: false` if a reserve must not recreate an account.
+`@nehorai/credits-drizzle` has no equivalent: PostgreSQL does not lock a row that is
+missing, so it would need a lock shared with whoever writes the guard row.
+
 **Pass a signup gift as `signupBonus`, not as `initialBalance`.** Passing it as
 `initialBalance` (the 3.1.0 call, still supported and unchanged) puts the gift in
 `balance`, and `grantSubscriptionCycle`, the expiry cap and a paid `updateUserTier` all

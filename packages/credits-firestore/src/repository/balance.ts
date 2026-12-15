@@ -29,7 +29,13 @@ import {
   sumAmounts,
   tierChangeJournalInput,
 } from "@nehorai/credits";
-import { readStoredCredits, toPortableCredits, type FirestoreUserCredits } from "./credits-doc.js";
+import {
+  assertGrantNotBlocked,
+  readStoredCredits,
+  toPortableCredits,
+  type FirestoreUserCredits,
+  type GrantGuardOptions,
+} from "./credits-doc.js";
 import { planHoldBacking } from "./hold-backing.js";
 import { createJournalEntryInTransaction } from "./journal.js";
 import { assertValidBalanceUpdate } from "./validation.js";
@@ -61,9 +67,11 @@ export async function getUserCredits(
 
 /**
  * Options for `initializeUserCredits`: the core `signupBonus` and the Firestore-only
- * `signupGrantClaim`.
+ * `signupGrantClaim` and `unlessExists`.
  */
-export interface InitializeUserCreditsOptions extends CoreInitializeUserCreditsOptions {
+export interface InitializeUserCreditsOptions
+  extends CoreInitializeUserCreditsOptions,
+    GrantGuardOptions {
   /**
    * The document that records a signup grant was already given, computed by the
    * app (for example from a keyed email hash). It decides the signup grant when this
@@ -117,6 +125,7 @@ export async function initializeUserCredits(
       return toPortableCredits(balanceDoc.data() as FirestoreUserCredits);
     }
 
+    await assertGrantNotBlocked(transaction, options);
     const claimTaken = claimRef ? (await transaction.get(claimRef)).exists : false;
     // The grant the claim guards: the bonus when there is one, else the legacy balance.
     const balance = signupBonus === undefined && claimTaken ? 0 : initialBalance;

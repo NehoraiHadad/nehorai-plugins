@@ -1,0 +1,67 @@
+# @nehorai/payments-postgres
+
+Postgres storage for `@nehorai/payments/core`. Run the exported
+`@nehorai/payments-postgres/sql/0001_payments_core.sql` once, in one transaction,
+as the migration owner. Keep `payments_core` outside PostgREST's exposed schemas.
+Only the six `public.payments_core_*` functions need to be reachable.
+
+The functions use `SECURITY DEFINER` so the server can call them without access
+to the table. They run as its owner with an empty search path. RLS is enabled
+without policies. On plain Postgres, create `service_role` before migrating
+and use that role for the app. If it is absent, only the owner and privileged
+administrators can call the functions by default.
+
+```ts
+import { createPostgresPaymentsStorage } from '@nehorai/payments-postgres'
+```
+
+Supply `call(fn: string, args: Record<string, unknown>): Promise<unknown>`.
+Return the decoded result and throw on database errors. A commit returning
+`false` means a version conflict. Read again and recompute the writes.
+
+## Supabase JS
+
+Use a server-only service role client. Pass the records array as JSON directly.
+PostgREST returns an array for each set-returning function.
+
+```ts
+const storage = createPostgresPaymentsStorage(async (fn, args) => {
+  const { data } = await supabase.rpc(fn, args).throwOnError()
+  return data
+})
+```
+
+## Drizzle with node-postgres
+
+Bind the records array as a single JSON string cast to `jsonb` so the driver
+doesn't encode it as a Postgres array. The three list functions return
+`SETOF jsonb`. Collect all their rows, including zero rows for an empty list.
+
+```ts
+import { sql } from 'drizzle-orm'
+
+const lists = new Set(['payments_core_due_checkouts', 'payments_core_due_effects', 'payments_core_open_holds'])
+const bind = (args: Record<string, unknown>) => sql.join(
+  Object.entries(args).map(([key, value]) => {
+    const param = key === 'records' ? sql`${JSON.stringify(value)}::jsonb` : sql`${value}`
+    return sql`${sql.identifier(key)} => ${param}`
+  }), sql`, `
+)
+
+const storage = createPostgresPaymentsStorage(async (fn, args) => {
+  const { rows } = await db.execute(sql`select public.${sql.identifier(fn)}(${bind(args)}) as value`)
+  return lists.has(fn) ? rows.map(row => row.value) : rows[0]!.value
+})
+```
+
+## Tests
+
+After building the workspace dependencies, run `pnpm --filter @nehorai/payments-postgres test`.
+Set `PAYMENTS_TEST_DATABASE_URL` to a disposable Postgres database with a test
+administrator who can create and assume roles. The suite creates its schema,
+the RPCs and any missing test roles, and removes them afterwards. It samples
+25 orders per story and also races commits on two connections.
+
+With the URL unset the storage suite uses in-memory PGlite without Supabase roles.
+Its single session cannot test cross-connection locking or deadlocks. The role
+checks run on Postgres. Neither target runs PostgREST.
