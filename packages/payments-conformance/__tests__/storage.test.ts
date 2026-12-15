@@ -85,6 +85,16 @@ describe('the suite catches', { timeout: 120_000 }, () => {
       return { dueCheckouts: async (now, limit) => (await due(now, limit)).filter((c) => c.nextCheckAtMs! < c.page.expiresAtMs + 2 * 86_400_000) };
     });
     await expectCaught(noLateWatch, ['lists due checkouts', 'return page, webhook and sweep']);
+    const sticky = without((good) => {
+      const commit = good.commit.bind(good);
+      return {
+        commit: async (records) => {
+          const before = await Promise.all(records.map((r) => good.get(r.type, r.id)));
+          return commit(records.map((r, i) => (r.type === 'checkout' ? { ...r, lastReadComplete: r.lastReadComplete || (before[i] as typeof r | null)?.lastReadComplete === true } : r)));
+        },
+      };
+    });
+    await expectCaught(sticky, ['a change replaces every field']);
     const lowerCase = without((good) => {
       const [commit, get] = [good.commit.bind(good), good.get.bind(good)];
       return { commit: (records) => commit(records.map((r) => ({ ...r, id: r.id.toLowerCase() }))), get: (type, id) => get(type, id.toLowerCase()) };

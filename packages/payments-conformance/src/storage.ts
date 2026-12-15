@@ -123,6 +123,45 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       assert.equal(await storage.latestCheckout('b'), null);
     });
 
+    it('a change replaces every field, whatever was there before', async () => {
+      const other = { provider: 'sim2', merchantAccount: 'test2' };
+      const payment = { paymentId: '8', amountMinor: 1, currency: 'USD', date: null, customerId: '5', paymentMethodId: null, documentId: '9' };
+      const changed = checkout('a.1', {
+        account: other,
+        reference: 'app2:a.1',
+        order: { id: 'a', kind: 'unlock', subjectId: 'other', amountMinor: 1_234_567_891, currency: 'USD', latePayment: 'hold', details: { b: 2 } },
+        page: { url: 'https://pay.example/?a=1&b=%20', openedAtMs: T + 1, expiresAtMs: T + DAY },
+        state: 'paid',
+        payments: [{ payment, shown: 'succeeded', shownAtMs: T + 2, everSucceeded: true, decision: 'fulfilled' }],
+        winningPaymentId: '8',
+        customerIds: ['5'],
+        lastReadAtMs: T + 2,
+        lastReadComplete: true,
+        incompleteSinceMs: T + 3,
+        incompleteAlerted: true,
+        nextCheckAtMs: T + 4,
+        createdAtMs: T + 5,
+        updatedAtMs: T + 6,
+      });
+      const open = held('sim:test:7', T);
+      const resolved = held('sim:test:7', T + 1, {
+        account: other,
+        payment,
+        checkoutId: null,
+        disposition: { status: 'held', hold: { reason: 'duplicate', heldAtMs: T + 1, resolution: { action: 'refunded', by: 'admin', note: 'n', atMs: T + 2 } } },
+      });
+      const waiting = effect('alert:x');
+      const done = effect('alert:x', { dueAtMs: null, tries: 3, lastError: 'down', doneAtMs: T + 1, createdAtMs: T + 1 });
+      const storage = await stored(checkout('a.1'), open, waiting);
+      // There and back again: a field that only ever grows or is only set once shows on the way back.
+      const writes: PaymentsRecord[] = [changed, checkout('a.1'), resolved, open, done, waiting];
+      for (const record of writes) {
+        const version = (await storage.get(record.type, record.id))!.version + 1;
+        assert.equal(await storage.commit([{ ...record, version }]), true);
+        assert.deepEqual(await storage.get(record.type, record.id), { ...record, version });
+      }
+    });
+
     it('keeps every kind of effect', async () => {
       const reasons = ['payment_held', 'payment_recorded_elsewhere', 'listing_incomplete', 'wrong_page', 'effect_failing'] as const;
       const { order } = checkout('a.1');

@@ -122,7 +122,8 @@ const sameFacts = (a: ProviderPayment, b: ProviderPayment) => JSON.stringify(fac
 function seeAgain(before: SeenPayment | undefined, payment: ProviderPayment, shown: Shown, atMs: number): SeenPayment {
   const now: SeenPayment = { payment, shown, shownAtMs: atMs, everSucceeded: shown === 'succeeded', decision: null };
   if (before === undefined) return now;
-  if (before.decision !== null) return before;
+  // Decided: the facts it was decided on stay. Only that it did succeed is still news.
+  if (before.decision !== null) return { ...before, everSucceeded: before.everSucceeded || shown === 'succeeded' };
   const everSucceeded = before.everSucceeded || now.everSucceeded;
   if (atMs > before.shownAtMs) return { ...now, everSucceeded };
   if (atMs < before.shownAtMs) return { ...before, everSucceeded };
@@ -221,6 +222,14 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
     if (seen.decision !== null || !options.recordedElsewhere?.includes(paymentId)) continue;
     seen.decision = 'elsewhere';
     tellPerson(`elsewhere:${before.id}:${paymentId}`, 'payment_recorded_elsewhere', paymentId, 'this payment is already recorded for another checkout');
+  }
+
+  for (const seen of next.payments) {
+    const earlier = before.payments.find((b) => b.payment.paymentId === seen.payment.paymentId);
+    if (earlier?.decision !== 'held' || earlier.everSucceeded || !seen.everSucceeded) continue;
+    // It was held without proof that it moved money, and a person may have dismissed it as none.
+    const { paymentId } = seen.payment;
+    tellPerson(`confirmed:${paymentKey(before.account, paymentId)}`, 'payment_held', paymentId, 'a payment held as unclear is now listed as succeeded');
   }
 
   const judged = next.payments.filter((seen) => seen.decision === null).sort(earliestFirst);

@@ -150,6 +150,13 @@ describe('an open checkout', () => {
     expect(result).toMatchObject({ fulfilled: [], held: { 7: 'unclear' }, checkout: { closedReason: 'held' } });
   });
 
+  it('tells a person once when a payment held as unclear turns out to have succeeded', () => {
+    const { checkout } = run(opened(), [partial(T0 + 1, [pay('7')]), list(CLOSES)]);
+    const later = run(checkout, [list(CLOSES + DAY, [pay('7')]), list(CLOSES + 2 * DAY, [pay('7')])]);
+    expect(later).toMatchObject({ fulfilled: [], held: {}, checkout: { closedReason: 'held' } });
+    expect(later.effects).toEqual(['alert:confirmed:sumit:test:7']);
+  });
+
   it('treats a listing called complete that is unsure of a payment as incomplete', () => {
     expect(run(opened(), [list(CLOSES, [[pay('7'), 'unsure']])]).checkout).toMatchObject({ state: 'open', lastReadComplete: false });
   });
