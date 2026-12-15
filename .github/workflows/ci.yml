@@ -83,6 +83,7 @@ jobs:
           distribution: temurin
           java-version: "21"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter "@nehorai/credits-firestore..." build
+      - run: pnpm --filter "@nehorai/credits-firestore..." --filter "@nehorai/payments-firestore..." build
       - run: npm install -g firebase-tools@15.39.0
       - run: pnpm --filter @nehorai/credits-firestore test:emulator
+      - run: pnpm --filter @nehorai/payments-firestore test:emulator
