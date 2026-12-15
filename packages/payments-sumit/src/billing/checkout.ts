@@ -142,7 +142,10 @@ export function checkoutOutcome(given: CheckoutPayments, expected: SumitMoney, o
   if (!Array.isArray(unreadableIds) || !unreadableIds.every((id) => typeof id === 'string')) return { status: 'unknown', reason: 'the listing does not say which rows could not be read', candidates: everything };
   const unreadable = typeof listing.unreadable === 'number' ? listing.unreadable : Number.NaN;
   const idless = !(unreadable >= unreadableIds.length);
-  const shadowed = (id: string) => unreadableIds.includes(id) || (unreadable > unreadableIds.length) || idless;
+  // Rows never read (a listing cut short) are rows whose ids are unknown: they may be versions of
+  // any payment read, exactly as an unreadable row without an id.
+  const unseen = listing.complete !== true;
+  const shadowed = (id: string) => unreadableIds.includes(id) || unreadable > unreadableIds.length || idless || unseen;
   for (const p of facts) if (shadowed(p.paymentId)) differ.add(p.paymentId);
   const why = (p: SumitBillingPayment) => attemptContradiction(p, from, to, customerId, differ);
   const contradicted = listing.attempts.filter((p) => why(p) !== undefined);
@@ -150,7 +153,8 @@ export function checkoutOutcome(given: CheckoutPayments, expected: SumitMoney, o
   // A payment listed twice is one payment: judged once.
   const valid = byId(clean.filter((p) => judgedStatus(p) === 'succeeded'));
   const declined = byId(clean.filter((p) => judgedStatus(p) === 'failed'));
-  // Valid attempts are facts whatever else the listing could not read.
+  // Valid attempts are decided only when no row left unread may be another version of them (see
+  // shadowed); otherwise they stay candidates of an `unknown` outcome.
   if (valid.length > 1) return { status: 'paid_more_than_once', payments: valid };
   const wrong = valid.filter((p) => !sameMoney(p.amount, expected));
   if (wrong.length > 0) return { status: 'paid_wrong_amount', payments: wrong };

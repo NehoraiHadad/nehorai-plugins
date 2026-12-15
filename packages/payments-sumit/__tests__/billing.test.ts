@@ -221,13 +221,13 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
     expect(JSON.parse(r.sent[0]!.body)).toMatchObject({ Date_From: '2026-12-14T00:00:00.000Z', Date_To: '2026-12-16T00:00:00.000Z', StartIndex: 0 });
   });
 
-  it('a valid attempt is a fact even in an incomplete listing: two are a double charge', () => {
+  it('valid attempts are decided only when no unread row may be another version of them', () => {
     const listing = {
       listedFrom: new Date(),
       window,
       // The unreadable row's id was read, and it is neither attempt.
       unreadableIds: ['9'],
-      complete: false,
+      complete: true,
       unreadable: 1,
       attempts: [
         { ...validFact('1') },
@@ -239,6 +239,8 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
     // An unreadable row whose id is one of them, or unknown, may be another version of it.
     expect(checkoutOutcome({ ...listing, unreadableIds: ['2'] }, AMOUNT).status).toBe('unknown');
     expect(checkoutOutcome({ ...listing, unreadableIds: [] }, AMOUNT).status).toBe('unknown');
+    // A listing cut short: the rows never read may be versions of either.
+    expect(checkoutOutcome({ ...listing, complete: false }, AMOUNT).status).toBe('unknown');
     expect(checkoutOutcome({ ...listing, attempts: [validFact('1')] }, AMOUNT).status).toBe('unknown');
     expect(checkoutOutcome({ ...listing, complete: true, unreadable: 0, unreadableIds: [], attempts: [validFact('1')] }, AMOUNT).status).toBe('paid');
     expect(checkoutOutcome({ ...listing, complete: true, unreadable: 0, unreadableIds: [], attempts: [validFact('1')] }, { amountMinor: 100, currency: 'USD' }).status).toBe('paid_wrong_amount');

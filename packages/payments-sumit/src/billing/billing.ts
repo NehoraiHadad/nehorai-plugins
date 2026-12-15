@@ -284,7 +284,7 @@ export class SumitBilling {
       const page = r.ok ? listPage(r.value) : null;
       if (!page) {
         // Nothing read yet: the read failed. Otherwise what was read stays, as an incomplete
-        // listing: a valid attempt already seen is a fact checkoutOutcome must not lose.
+        // listing: a valid attempt already seen stays a candidate checkoutOutcome must not lose.
         if (request === 0) return r.ok ? providerError('unavailable', 'SUMIT payments/list: Data is not { Payments, HasNextPage }') : r;
         break;
       }

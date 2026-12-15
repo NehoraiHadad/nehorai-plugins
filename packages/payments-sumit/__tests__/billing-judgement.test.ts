@@ -162,11 +162,13 @@ describe('checkoutOutcome', () => {
     expect((await outcome(page([validPagePayment({ ExternalIdentifier: 'sc:other' })]))).outcome.status).toBe('not_paid');
   });
 
-  it('what a later page failure leaves is kept: two valid attempts read are still a double charge', async () => {
+  it('what a later page failure leaves is kept: two valid attempts read stay candidates, undecided', async () => {
+    // The page never read may hold another version of either: no money outcome on them.
     const two = [validPagePayment({ ID: 1 }), validPagePayment({ ID: 2 })];
     const { listing, outcome: o } = await outcome(page([...two, ...filler(10, 998)], true), { status: 500, body: 'down' });
     expect(listing.complete).toBe(false);
-    expect(o.status).toBe('paid_more_than_once');
+    expect(o).toMatchObject({ status: 'unknown' });
+    expect((o as { candidates: Array<{ paymentId: string }> }).candidates.map((p) => p.paymentId)).toEqual(['1', '2']);
   });
 
   it('a payment in a currency we do not sell in is read, and is a wrong amount', async () => {
@@ -309,7 +311,7 @@ describe('round 2: every variant of a contradiction keeps the outcome open', () 
     const { listing, outcome: o } = await outcome(page([declined, validPagePayment({ ID: 2 }), ...filler(10, 998)], true), page([validPagePayment({ ID: 1 })]));
     expect(listing.attempts.filter((p) => p.paymentId === '1').map((p) => p.status)).toEqual(['failed', 'succeeded']);
     expect(o).toMatchObject({ status: 'unknown', reason: expect.stringContaining('another version of it') });
-    expect((o as { candidates: Array<{ paymentId: string }> }).candidates.map((p) => p.paymentId)).toEqual(['2', '1', '1']);
+    expect((o as { candidates: Array<{ paymentId: string }> }).candidates.map((p) => p.paymentId)).toEqual(['1', '2', '1']);
   });
 
   it('a window Date whose getTime is overridden is read by its real time', async () => {
@@ -459,7 +461,9 @@ describe('round 3: dates, customers and references', () => {
   });
 
   it('a double charge lists each payment once', async () => {
-    const { outcome: o } = await outcome(page([validPagePayment({ ID: 1 }), validPagePayment({ ID: 2 }), ...filler(10, 998)], true), page([validPagePayment({ ID: 2 })]));
+    // A complete listing holding one payment twice, in the same version.
+    const { listing } = await outcome(page([validPagePayment({ ID: 1 }), validPagePayment({ ID: 2 })]));
+    const o = checkoutOutcome({ ...listing, attempts: [...listing.attempts, listing.attempts[1]!] }, AMOUNT);
     expect(o).toMatchObject({ status: 'paid_more_than_once' });
     expect((o as { payments: Array<{ paymentId: string }> }).payments.map((p) => p.paymentId)).toEqual(['1', '2']);
   });

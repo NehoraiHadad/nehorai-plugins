@@ -59,8 +59,10 @@ charged today (no payment, no document) and exactly one standing order was creat
 
 `checkoutOutcome` judges the listing, not one payment: two valid attempts are
 `paid_more_than_once` and a valid attempt of another amount or currency is
-`paid_wrong_amount`, even in an incomplete listing (each is a fact); `paid` and `not_paid`
-need a complete, readable listing with no valid payment that has no reference. `not_paid` is
+`paid_wrong_amount`. Every money outcome needs a listing read to its end in which no row left
+unread could be another version of the payments decided on (an unreadable row whose id is
+another); otherwise the valid attempts stay candidates of `unknown`, never lost. `paid` and
+`not_paid` also need a readable listing with no payment that may be ours without our reference. `not_paid` is
 stamped `listedFrom` (when reading began); SUMIT documents no visibility bound
 (`SUMIT_BILLING_CAPABILITIES`), so the app closes a checkout only after its page has expired,
 plus a margin (below).
