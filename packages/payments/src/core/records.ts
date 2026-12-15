@@ -172,6 +172,8 @@ export type HoldReason =
 /** A payment kept and not fulfilled: a person refunds it or decides otherwise. */
 export interface Hold {
   reason: HoldReason;
+  /** Last refused delivery, shared by all leases of that attempt. */
+  attempt?: number;
   /** The app's reason for blocking delivery. */
   detail?: string;
   heldAtMs: number;
@@ -209,6 +211,7 @@ export interface Alert {
   owedKind?: Owed['kind'];
   reason:
     | 'owed'
+    | 'delivery_conflict'
     | 'recovery_incomplete'
     | 'reversal_due'
     | 'reversal_conflict'
@@ -239,7 +242,7 @@ export interface Alert {
 export type EffectTask =
   | ReversedTask
   | SubscriptionTask
-  | { kind: 'fulfil'; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }
+  | { kind: 'fulfil'; attempt?: number; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }
   | { kind: 'close'; checkoutId: string; order: Order; reason: ClosedReason }
   | { kind: 'alert'; alert: Alert };
 

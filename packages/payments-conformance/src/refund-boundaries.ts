@@ -37,9 +37,9 @@ export function refundBoundaries(target: StorageSuiteTarget, { describe, it }: S
         const balance = refundableBalance((await w.storage.get('payment', f.id))!);
         assert.equal(balance, f === returned ? 0 : 4900);
       }
-      assert.equal(await w.refund(3, 1), null);
+      assert.equal((await w.refund(3, 1)).ok, false);
       for (const id of [1, 2]) {
-        assert.equal((await w.refund(id, 1))?.state, 'proven');
+        assert((await w.refund(id, 1)).ok);
         assert.equal(refundableBalance((await w.storage.get('payment', key(id)))!), 4899);
       }
     });
@@ -57,7 +57,7 @@ export function refundBoundaries(target: StorageSuiteTarget, { describe, it }: S
             parties: [refund],
             killable: [refund],
             check: async () => {
-              assert(await w.runtime().refunds.recordExternalRefund(key(1), { ...money, effectiveAtMs: w.nowMs }));
+              assert((await w.runtime().refunds.recordExternalRefund(key(1), { ...money, effectiveAtMs: w.nowMs })).ok);
               await w.recover();
               assert.equal((await w.first()).endedReason, 'reversed');
               assert.equal(w.creates.length, 0);
@@ -82,8 +82,10 @@ export function refundBoundaries(target: StorageSuiteTarget, { describe, it }: S
           await w.held(2, 'wrong_amount');
           const paymentKey = key(2);
           const api = w.runtime().refunds;
-          const r = (await api.requestRefund({ paymentKey, requestId: 'a', reason: 'return', by: 'admin', amountMinor: 1, currency: 'ILS' }))!;
-          assert(await api.claimRefund(r.id, 'staff'));
+          const result = await api.requestRefund({ paymentKey, requestId: 'a', reason: 'return', by: 'admin', amountMinor: 1, currency: 'ILS' });
+          assert(result.ok);
+          const r = result.reversal;
+          assert((await api.claimRefund(r.id, 'staff')).ok);
           const [reserved] = await w.runtime().openHolds(1);
           assert.deepEqual(reserved.actions, ['requestRefund']);
           assert.equal(reserved.refundableMinor, 4900);
@@ -102,10 +104,10 @@ export function refundBoundaries(target: StorageSuiteTarget, { describe, it }: S
             parties,
             killable: [...parties],
             check: async () => {
-              assert(await api.recordProof(r.id, 'proven', proof));
+              assert((await api.recordProof(r.id, 'proven', proof)).ok);
               assert.equal((await w.storage.openHolds(5)).length, 1);
               assert.deepEqual((await w.runtime().openHolds(1))[0].actions, ['requestRefund', 'recordExternalRefund']);
-              assert(await api.recordExternalRefund(paymentKey, { ...money, reference: 'rest' }));
+              assert((await api.recordExternalRefund(paymentKey, { ...money, reference: 'rest' })).ok);
               assert.equal((await w.storage.openHolds(5)).length, 0);
               assert.equal((await w.first()).periods.length, 1);
               assert.equal((await w.first()).stop, null);
@@ -139,7 +141,7 @@ export function refundBoundaries(target: StorageSuiteTarget, { describe, it }: S
             killable: [grant, refund],
             check: async () => {
               if ((await w.buyer()).erasedAtMs === null) await w.runtime().requestErasure('buyer');
-              assert(await w.runtime().refunds.recordExternalRefund(key(2), money));
+              assert((await w.runtime().refunds.recordExternalRefund(key(2), money)).ok);
               await w.recover();
               w.advance(w.nowMs + DAY + HOUR);
               await w.drain();

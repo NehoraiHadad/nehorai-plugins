@@ -33,19 +33,27 @@ before acting because a proof may have settled the obligation in the meantime.
 
 For ordinary checkouts, return nothing from `fulfil` after delivery. Throw for a
 transient failure. For a final refusal return, for example,
-`{ status: 'blocked', reason: 'stock lock expired' }`. Save the answer by effect
-key with the business decision and replay it on retries. Use a short reason safe
+`{ status: 'blocked', reason: 'stock lock expired' }`. Use a short reason safe
 for operators. The payment stays paid. Settlement reports `fulfilled: false`.
 The core opens a hold with reason `blocked` and the app's reason in `detail`.
 
+In one transaction per `paymentKey`, read the saved answer for this `attempt`
+before inspecting stock or order state. Replay it even if the business state changed.
+Refuse an older attempt, a recovered payment or a second delivery. Persist the
+attempt and its answer with the refusal or the delivery. A worker whose lease
+expired can still resume. Lease retries share the same attempt and effect key.
+Investigate a `delivery_conflict` alert immediately. The app reported delivery
+after a saved refusal, possibly after a refund.
+
 An operator can authorize another attempt with `resolveHold` and action
-`fulfilled`. It has a fresh effect key. Another refusal opens the hold again.
+`fulfilled`. It has a higher attempt and a fresh effect key. Another refusal opens the hold again.
 For a return already made use `refunds.recordExternalRefund`.
 
 Implement `close` to release a waiting order once per key. A checkout closed
 on holds waits for the last eligible hold to be dismissed or fully reversed.
 For a blocked winner only that payment decides closure. Both use reason `held`.
-A duplicate payment cannot close a delivered order. A handler can run again
+If delivery succeeded but completion was lost before a refund, both `close` and
+`reversed` may arrive in either order. Never move a delivered order in `close`. A handler can run again
 after a crash, so commit the key and the release together.
 
 ## Manual refunds and chargebacks
@@ -55,9 +63,10 @@ migration before upgrading. Run `runDue` regularly, including when sales are dis
 
 Switch the admin “refunded” action for holds and owed refunds to
 `payments.refunds.recordExternalRefund(paymentKey, proof)`. This is always available.
-Check for `state === 'proven'`. If delivery is possible, the app must supply
+Check `result.ok` on every refund operation. Success carries `result.reversal`.
+Both outcomes are objects, so a truthiness check is unsafe. If delivery is possible, the app must supply
 `refunds: { reversed }` to `createPayments`. Otherwise a new request or external
-record returns `state: 'reversed_handler_required'` without reserving money.
+record returns `{ ok: false, reason: 'reversed_handler_required' }` without reserving money.
 Open holds and blocked grants need no recovery handler.
 
 Only trusted server code should call these methods. Authenticate the operator and supply
@@ -79,12 +88,13 @@ storage. Amounts are positive integers in the original currency's minor unit.
 5. For a separate return already made, use `recordExternalRefund(paymentKey, proof)`.
    Reconcile outstanding instructions first. Record disputes with
    `recordChargeback(paymentKey, 'open' | 'won' | 'lost', proof)`, keeping the same case
-   reference. A smaller final principal releases the difference. A dispute blocks new voluntary refunds until resolved.
+   reference. Disputes and refunds each have their own cap at the original principal.
+   A smaller final principal releases the difference. A dispute blocks new voluntary refunds until resolved.
 6. For each proven refund or loss call `recordCreditNote(id, decision)` with
    `{ by, decision: 'issued', documentId }` or `{ by, decision: 'not_required', reason }`.
    Open items produce daily reminders. No documents or refunds are issued by these methods.
 
-Other refusals return `null`. A database exception may follow a successful commit.
+Other refusals return `{ ok: false, reason: 'refused' }`. A database exception may follow a successful commit.
 Read `storage.reversalsForPayment(paymentKey)` before acting. Use `refundableBalance(fact)`
 for the amount available for a new request. Full proof closes a matching open hold and
 refund obligation. Partial proof leaves the remainder outstanding.
@@ -92,7 +102,7 @@ refund obligation. Partial proof leaves the remainder outstanding.
 ### Delivery order
 
 In the app's own store, serialize `reversed`, `fulfil` and `periodPaid` by payment key.
-For `fulfil` derive it with `paymentKey(account, payment.paymentId)`. Commit the effect key
+Use the supplied `paymentKey`. Commit the effect key
 and the business change together. A handler can be called concurrently or again after a crash.
 
 * Record each reversal once and apply the highest `reversalVersion`'s cumulative target.

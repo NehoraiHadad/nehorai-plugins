@@ -38,8 +38,26 @@ export async function finishBlocked(db: PaymentsStorage, effect: Effect, detail:
     {
       ...fact,
       version: fact.version + 1,
-      disposition: { status: 'held', hold: { reason: 'blocked', detail, heldAtMs: now, resolution: null } },
+      disposition: { status: 'held', hold: { reason: 'blocked', attempt: task.attempt ?? 1, detail, heldAtMs: now, resolution: null } },
     },
     alertEffect('blocked:' + effect.id, { ...orderIds(task.order), reason: 'payment_held', checkoutId: task.checkoutId, paymentId, detail }, now)
   );
+}
+
+/** A stale success cannot replace a saved refusal. Report the disagreement once per attempt. */
+export async function reportLateDelivery(db: PaymentsStorage, effect: Effect, now: number) {
+  const { task } = effect;
+  if (task.kind !== 'fulfil' || (await db.get('effect', effect.id))?.result !== 'blocked') return;
+  const alert = alertEffect(
+    'delivery-conflict:' + effect.id,
+    {
+      ...orderIds(task.order),
+      reason: 'delivery_conflict',
+      checkoutId: task.checkoutId,
+      paymentId: task.payment.paymentId,
+      detail: 'Delivery reported after refusal of attempt ' + (task.attempt ?? 1),
+    },
+    now
+  );
+  await db.commit([alert]);
 }

@@ -87,7 +87,7 @@ export function attentionStories(target: StorageSuiteTarget, { describe, it }: S
               assert.equal(entry.refundableMinor, 4900);
               assert.deepEqual(entry.actions, ['requestRefund', 'recordExternalRefund']);
               assert.equal([...w.alerts.values()].filter((a) => a.owedKind === 'refund' && a.paymentKey === key(2)).length, 1);
-              assert.equal((await w.refund(2, 4900))?.state, 'proven');
+              assert((await w.refund(2, 4900)).ok);
               assert.deepEqual(await api.openOwed(5), []);
             },
           };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { StorageSuiteTarget, StorageTestApi } from './storage.js';
-import { ACCOUNT, everyInterleaving, HOUR } from './storage-world.js';
+import { ACCOUNT, everyInterleaving, HOUR, toEnd } from './storage-world.js';
 import { SubscriptionWorld, key, review, type Job } from './subscription-world.js';
 
 const pauses = ['beforeCommit', 'commit', 'fulfil', 'close'];
@@ -8,6 +8,33 @@ const paymentKey = key(1);
 const checkoutId = 'first.1';
 const retry: Job = (r) => r.resolveHold({ paymentKey, ...review, action: 'fulfilled' });
 const dismiss: Job = (r) => r.resolveHold({ paymentKey, ...review, action: 'dismissed' });
+
+export async function pausedDelivery(w: SubscriptionWorld, decision: 'retry' | 'refund') {
+  const runtime = w.runtime();
+  await runtime.startCheckout({ account: ACCOUNT, order: w.order('first'), validForMs: HOUR, page: { saveCard: true } });
+  w.pay();
+  const paused = w.run((r) => r.settle(checkoutId), ['beforeFulfil']);
+  assert.equal((await paused.next()).done, false);
+  w.blockDelivery = true;
+  await w.recover();
+  assert.equal((await w.storage.openHolds(1))[0].id, paymentKey);
+  w.blockDelivery = false;
+  if (decision === 'retry') await retry(runtime);
+  else assert((await w.refund(1, 4900)).ok);
+  await w.drain();
+  const expected = decision === 'retry' ? 1 : 0;
+  assert.equal(w.fulfilled.size, expected);
+  await toEnd(paused);
+  await w.drain();
+  const attempts = decision === 'retry' ? [1, 2, 1] : [1, 1];
+  assert.deepEqual(
+    w.deliveryCalls,
+    attempts.map((attempt) => ({ paymentKey, attempt }))
+  );
+  assert.equal(w.fulfilled.size, expected, 'stale delivery after ' + decision);
+  assert.equal(w.alertsFor('delivery_conflict').length, 0);
+  assert.equal((await w.storage.openHolds(1)).length, 0);
+}
 
 export function deliveryStories(target: StorageSuiteTarget, { describe, it }: StorageTestApi) {
   async function order(amountMinor = 4900) {
@@ -34,6 +61,9 @@ export function deliveryStories(target: StorageSuiteTarget, { describe, it }: St
     assert.equal((await w.runtime().settle(checkoutId))?.fulfilled, false);
   }
   describe(target.name + ' delivery', () => {
+    for (const decision of ['retry', 'refund'] as const) {
+      it('a worker inside fulfil resumes after ' + decision, async () => pausedDelivery(new SubscriptionWorld(await target.create()), decision));
+    }
     it(
       'blocked delivery survives a crash at each commit',
       () =>
@@ -94,7 +124,7 @@ export function deliveryStories(target: StorageSuiteTarget, { describe, it }: St
           await checkBlocked(w);
           const proof = { by: 'admin', amountMinor: 4900, currency: 'ILS', reference: 'return', evidence: 'receipt', effectiveAtMs: w.nowMs };
           const refund: Job = async (r) => {
-            assert.equal((await r.refunds.recordExternalRefund(paymentKey, proof))?.state, 'proven');
+            assert((await r.refunds.recordExternalRefund(paymentKey, proof)).ok);
             await w.runDueJob(r);
           };
           const worker = w.run(refund, pauses);
