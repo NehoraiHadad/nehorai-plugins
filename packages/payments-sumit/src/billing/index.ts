@@ -1,5 +1,10 @@
 export { SumitBilling, SUMIT_BILLING_ENDPOINTS } from './billing.js';
 export { checkoutOutcome, isWellFormedReference } from './checkout.js';
+export {
+  createSumitCheckoutProvider,
+  type SumitCheckoutProviderOptions,
+  type SumitPage,
+} from './core-provider.js';
 export { mapRecurringStatus } from './recurring.js';
 export { SUMIT_BILLING_CAPABILITIES, SUMIT_MAX_AMOUNT_MINOR } from './types.js';
 export type {
