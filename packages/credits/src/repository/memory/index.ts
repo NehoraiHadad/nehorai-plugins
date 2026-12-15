@@ -70,6 +70,7 @@ import {
   tierChangeJournalInput,
 } from "../utils.js";
 import { copyRecord, copyRecords, detach } from "./snapshot.js";
+import { newestFirst } from "./newest-first.js";
 import {
   assertRepresentableAmount,
   assertRepresentableFields,
@@ -1061,11 +1062,7 @@ export class InMemoryCreditRepository implements ICreditRepository {
   ): Promise<PortableTransaction[]> {
     const userTransactions = this.store.transactions.get(userId) ?? [];
     // Sort by createdAt descending (most recent first)
-    const sorted = [...userTransactions].sort((a, b) => {
-      const aDate = toDate(a.createdAt).getTime();
-      const bDate = toDate(b.createdAt).getTime();
-      return bDate - aDate;
-    });
+    const sorted = newestFirst(userTransactions);
     return copyRecords(sorted.slice(offset, offset + limit));
   }
 
@@ -1120,9 +1117,7 @@ export class InMemoryCreditRepository implements ICreditRepository {
     }
 
     // Sort by createdAt descending
-    results.sort((a, b) => {
-      return toDate(b.createdAt).getTime() - toDate(a.createdAt).getTime();
-    });
+    results = newestFirst(results);
 
     // Apply pagination
     const offset = query.offset ?? 0;
@@ -1235,9 +1230,7 @@ export class InMemoryCreditRepository implements ICreditRepository {
     }
 
     // Sort by createdAt descending
-    results = [...results].sort((a, b) => {
-      return toDate(b.createdAt).getTime() - toDate(a.createdAt).getTime();
-    });
+    results = newestFirst(results);
 
     // Apply pagination
     const offset = query.offset ?? 0;
