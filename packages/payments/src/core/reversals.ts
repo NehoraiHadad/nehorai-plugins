@@ -1,3 +1,4 @@
+import type { PaymentsStorage } from './storage.js';
 import type { Order, PaymentFact, ProviderAccount } from './records.js';
 
 export interface PaymentBalance {
@@ -32,6 +33,13 @@ export function normalizePayment(f: PaymentFact, everSucceeded = false): Payment
     chargedBackMinor: f.chargedBackMinor ?? 0,
     reversalVersion: f.reversalVersion ?? 0,
   };
+}
+
+export async function readPayment(storage: PaymentsStorage, id: string) {
+  const stored = await storage.get('payment', id);
+  if (!stored) return null;
+  const checkout = stored.succeeded === undefined && stored.checkoutId ? await storage.get('checkout', stored.checkoutId) : null;
+  return normalizePayment(stored, checkout?.payments.find((p) => p.payment.paymentId === stored.payment.paymentId)?.everSucceeded);
 }
 
 export function reversedMinor(payment: PaymentFact) {
