@@ -1,3 +1,4 @@
+import { balanceFields } from '../backing.js'
 import { and, eq, lte } from 'drizzle-orm'
 import {
   getOperationLabel,
@@ -5,6 +6,7 @@ import {
   type ExpireOutcome,
   type ExpireReservationV2Options,
   type ReleaseOutcome,
+  type PortableReservation,
   type ReservationTransitionOptions,
 } from '@nehorai/credits'
 import { creditBalances, creditReservations } from '../../schema/index.js'
@@ -72,6 +74,7 @@ export async function releaseReservationV2(
       userId,
       reservationId,
       amount: locked.amount,
+      hold: locked,
       operationType: locked.operationType,
       source: 'operation_release',
       transition: 'release',
@@ -154,6 +157,7 @@ export async function expireReservationV2(
       userId,
       reservationId,
       amount: locked.amount,
+      hold: locked,
       operationType: locked.operationType,
       source: 'reservation_expired',
       transition: 'expire',
@@ -189,6 +193,7 @@ async function terminalFallback(
 }
 
 interface UnspentTransition {
+  hold: PortableReservation
   userId: string
   reservationId: string
   amount: number
@@ -202,15 +207,14 @@ interface UnspentTransition {
 /**
  * Drop the hold and journal it.
  *
- * The journal `amount` is 0 because no credits changed hands — the reserved
- * amount only moves back into "available". The original hold size is kept in
- * metadata, matching the legacy release entry's shape.
+ * The journal amount is zero because the hold was never spent. Its expired
+ * backing leaves the balance and the original hold size stays in metadata.
  */
 async function finishUnspentTransition(
   tx: DrizzleLikeDB,
   input: UnspentTransition
 ): Promise<string> {
-  const after = await releaseHold(tx, input.userId, input.amount)
+  const after = await releaseHold(tx, input.hold)
   if (!after) {
     // `releaseHold` refuses when `reserved` does not cover the hold, so that
     // handing this one back cannot manufacture availability other holds never
@@ -247,7 +251,7 @@ async function explainFailedRelease(
   amount: number
 ): Promise<Error> {
   const rows = await tx
-    .select()
+    .select(balanceFields)
     .from(creditBalances)
     .where(eq(creditBalances.userId, userId))
     .limit(1)

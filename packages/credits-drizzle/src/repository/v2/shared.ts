@@ -1,3 +1,5 @@
+import { lockUserCreditsIfPresent } from '../ensure-user.js'
+import { balanceFields, remainingBacking } from '../backing.js'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import {
   assertHoldPlaced,
@@ -9,6 +11,8 @@ import {
   CreditError,
   CreditErrorCode,
   getSqlState,
+  holdExpiredBacking,
+  settleExpiredHoldBacking,
   sameAmount,
   terminalStatusOf as narrowTerminalStatus,
   type CreditSource,
@@ -213,17 +217,26 @@ export function invariantViolation(
  */
 export async function releaseHold(
   tx: DrizzleLikeDB,
-  userId: string,
-  amount: number
+  hold: PortableReservation
 ): Promise<BalanceAfter | null> {
+  const { userId, amount } = hold
+  const current = await lockUserCreditsIfPresent(tx, userId)
+  if (!current) return null
+  const { used, remaining } = settleExpiredHoldBacking(
+    current.balance,
+    current.expiredHoldBacking ?? 0,
+    holdExpiredBacking(hold, current.expiredBackingFrontier)
+  )
   const rows = await tx
     .update(creditBalances)
     .set({
+      balance: used ? String(sumAmounts(current.balance, -used)) : undefined,
+      expiredBacking: remainingBacking(current, remaining),
       reserved: sql`${creditBalances.reserved} - ${num(amount)}`,
       updatedAt: new Date(),
     })
     .where(and(eq(creditBalances.userId, userId), reservedCoversHold(amount)))
-    .returning()
+    .returning(balanceFields)
   return rows[0] ? balanceAfter(rows[0]) : null
 }
 
