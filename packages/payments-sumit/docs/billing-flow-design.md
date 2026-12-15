@@ -59,7 +59,8 @@ charged today (no payment, no document) and exactly one standing order was creat
 
 `checkoutOutcome` judges the listing, not one payment: two valid attempts are
 `paid_more_than_once` and a valid attempt of another amount or currency is
-`paid_wrong_amount`. Every money outcome needs a listing read to its end in which no row left
+`paid_wrong_amount`. An attempt of ours that contradicts itself leaves no money outcome beside it
+(any of them may be the real one). Every money outcome needs a listing read to its end in which no row left
 unread could be another version of the payments decided on (an unreadable row whose id is
 another); otherwise the valid attempts stay candidates of `unknown`, never lost. `paid` and
 `not_paid` also need a readable listing with no payment that may be ours without our reference. `not_paid` is
@@ -133,7 +134,8 @@ Judgement:
   and is refused. Every listed entry must be a payment fact in form (`factProblem`): a hole, a
   missing or undefined field is never read as "none". An id listed in versions that differ keeps
   every version in view, wherever they sit; a row that could not be read keeps its id
-  (`unreadableIds`) when that much reads and its reference is another checkout's, and may be another version of that payment (of any,
+  (`unreadableIds`) when that much reads and its reference is certainly another checkout's (as
+  `isOtherReference` judges it: well formed, and ours in no case), and may be another version of that payment (of any,
   when its id cannot be read), so no money outcome is decided on it. A payment's amount of 0 is a
   wrong amount, not a missing one.
 - `not_sent` is decided first, on one reading, before the error is described. Every object in

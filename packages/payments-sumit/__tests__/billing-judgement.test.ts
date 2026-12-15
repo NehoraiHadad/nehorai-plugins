@@ -759,3 +759,20 @@ describe('round 12', () => {
     expect(listing).toMatchObject({ unreadable: 1, unreadableIds: ['9'] });
   });
 });
+
+describe('round 13', () => {
+  it('an unreadable row whose reference may be ours in another case or form shadows every payment', async () => {
+    for (const ref of [REFERENCE.toUpperCase(), '', `${REFERENCE} `]) {
+      const other = { ...validPagePayment({ ID: 2, CustomerID: 8, DocumentID: 12, ExternalIdentifier: ref }), Amount: 1.005 };
+      const { listing, outcome: o } = await outcome(page([validPagePayment({ ID: 1, Amount: 2 }), other]));
+      expect(listing).toMatchObject({ unreadable: 1, unreadableIds: [] });
+      expect(o.status).toBe('unknown');
+    }
+  });
+
+  it('an attempt of ours that contradicts itself leaves no money outcome beside it', async () => {
+    const self = validPagePayment({ ID: 2, Status: '003', AuthNumber: null, DocumentID: 12 });
+    expect((await outcome(page([validPagePayment({ ID: 1, Amount: 2 }), self]))).outcome.status).toBe('unknown');
+    expect((await outcome(page([validPagePayment({ ID: 1 }), validPagePayment({ ID: 3, DocumentID: 13 }), self]))).outcome.status).toBe('unknown');
+  });
+});

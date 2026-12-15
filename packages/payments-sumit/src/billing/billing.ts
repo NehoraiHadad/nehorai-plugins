@@ -15,7 +15,7 @@
  */
 import { providerError, providerOk, type Lookup, type MutationResult, type ReadResult } from '@nehorai/payments';
 import { SUMIT_API_BASE } from '../sumit-types.js';
-import { classifyCheckoutPayments, isWellFormedReference } from './checkout.js';
+import { classifyCheckoutPayments, isWellFormedReference, isOtherReference } from './checkout.js';
 import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
@@ -303,7 +303,7 @@ export class SumitBilling {
           // attempt read. Its id is then not listed, so checkoutOutcome treats it as a row that
           // may be a version of any payment, and decides no money outcome.
           const ref = raw instanceof JsonObject ? field(raw, 'ExternalIdentifier') : undefined;
-          const another = typeof ref === 'string' && ref !== reference;
+          const another = typeof ref === 'string' && isOtherReference(ref, reference);
           // It answers the window too: a row not shown inside it contradicts the listing.
           const date = raw instanceof JsonObject ? field(raw, 'Date') : undefined;
           if (!(typeof date === 'string' && datedWithin(date, fromMs, toMs))) overlap = true;

@@ -35,7 +35,8 @@ export function isWellFormedReference(v: unknown): v is string {
 }
 
 /** Another checkout's reference: well formed, and not ours even ignoring case. */
-const isOtherReference = (r: string | null, ours: string) => r !== null && isWellFormedReference(r) && r.toLowerCase() !== ours.toLowerCase();
+/** A reference that is certainly another checkout's: well formed, and ours in no case. */
+export const isOtherReference = (r: string | null, ours: string) => r !== null && isWellFormedReference(r) && r.toLowerCase() !== ours.toLowerCase();
 
 /** Why a payment proves nothing either way, or undefined. Checked on SUMIT's own fields, whoever built the fact. */
 const unclearWhy = (p: SumitBillingPayment) => paymentContradiction(p) ?? (judgedStatus(p) === 'unknown' ? `its status ${p.status} is not what its fields prove` : undefined);
@@ -153,16 +154,17 @@ export function checkoutOutcome(given: CheckoutPayments, expected: SumitMoney, o
   // A payment listed twice is one payment: judged once.
   const valid = byId(clean.filter((p) => judgedStatus(p) === 'succeeded'));
   const declined = byId(clean.filter((p) => judgedStatus(p) === 'failed'));
-  // Valid attempts are decided only when no row left unread may be another version of them (see
-  // shadowed); otherwise they stay candidates of an `unknown` outcome.
-  if (valid.length > 1) return { status: 'paid_more_than_once', payments: valid };
-  const wrong = valid.filter((p) => !sameMoney(p.amount, expected));
-  if (wrong.length > 0) return { status: 'paid_wrong_amount', payments: wrong };
+  // An attempt of ours that contradicts itself may be any of them: no money outcome is decided
+  // beside it. Valid attempts are decided only when no row left unread may be another version of
+  // them (see shadowed); otherwise they stay candidates of an `unknown` outcome.
   const candidates = [...valid, ...contradicted, ...listing.unattributed];
   if (contradicted.length > 0) {
     const p = contradicted[0]!;
     return { status: 'unknown', reason: `payment ${p.paymentId} carries our reference, but ${why(p)}`, candidates };
   }
+  if (valid.length > 1) return { status: 'paid_more_than_once', payments: valid };
+  const wrong = valid.filter((p) => !sameMoney(p.amount, expected));
+  if (wrong.length > 0) return { status: 'paid_wrong_amount', payments: wrong };
   if (listing.unattributed.length > 0) {
     return { status: 'unknown', reason: `${listing.unattributed.length} payment(s) without our reference may be ours`, candidates };
   }
