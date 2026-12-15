@@ -1,3 +1,4 @@
+import { closeUndelivered } from './delivery.js';
 import { newEffect } from './effects.js';
 import { due, edit, publish, stop } from './lifecycle.js';
 import type { PaymentFact, PaymentsRecord } from './records.js';
@@ -52,6 +53,7 @@ export async function applyReversal(
   const resolution = { by: r.proof!.by, note: r.id, atMs: now };
   if (disposition.status === 'held' && !disposition.hold.resolution) {
     disposition.hold.resolution = { ...resolution, action: r.kind === 'refund' ? 'refunded' : 'charged_back' };
+    await closeUndelivered(db, fact, writes, now);
   }
   // Activation also writes the fact. If it loses this race it sees the reversal before granting.
   if (!link) return;

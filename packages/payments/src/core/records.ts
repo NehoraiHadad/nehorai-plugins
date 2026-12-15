@@ -79,7 +79,7 @@ export interface SeenPayment {
   /** Some listing showed it succeeded. It sticks: a later "declined" is then a contradiction. */
   everSucceeded: boolean;
   /**
-   * Set once and final: it fulfilled the checkout, it is held, or it is already recorded under
+   * Set once and final: it won the checkout, it is held, or it is already recorded under
    * another checkout (`elsewhere`). The payment then keeps the facts it was decided on.
    */
   decision: null | 'fulfilled' | 'held' | 'elsewhere';
@@ -88,8 +88,8 @@ export interface SeenPayment {
 /**
  * - `opening`: recorded before the provider is asked for a page. Nobody has a link yet.
  * - `open`: the buyer may have the link.
- * - `paid`: one payment fulfilled it. Final.
- * - `closed`: over without one, see `closedReason`. Only `unpaid` can still become `paid`.
+ * - `paid`: one payment won. Delivery can still be blocked.
+ * - `closed`: over without one, see `closedReason`. Late or manually accepted payments can still win.
  */
 export type CheckoutState = 'opening' | 'open' | 'paid' | 'closed';
 
@@ -101,7 +101,7 @@ export type ClosedReason =
   /** A newer checkout of the same order replaced it. */
   | 'superseded'
   | 'canceled'
-  /** Its payment needs a person: wrong amount, or evidence that contradicts itself. */
+  /** A payment needed review. The close effect waits for the final decision. */
   | 'held';
 
 /** One hosted payment page for one order. */
@@ -121,6 +121,8 @@ export interface Checkout {
   closedReason: ClosedReason | null;
   payments: SeenPayment[];
   winningPaymentId: string | null;
+  /** Present after an operator authorizes another attempt at a blocked delivery. */
+  fulfilKey?: string;
   /** Every customer any listing named on a payment here. More than one: nothing is granted. */
   customerIds: Array<string | null>;
   /** When the newest listing applied was read, and whether it was complete. */
@@ -158,6 +160,7 @@ export interface ProviderAttempt {
 }
 
 export type HoldReason =
+  | 'blocked'
   /** The checkout already has its payment. */
   | 'duplicate'
   | 'wrong_amount'
@@ -169,6 +172,10 @@ export type HoldReason =
 /** A payment kept and not fulfilled: a person refunds it or decides otherwise. */
 export interface Hold {
   reason: HoldReason;
+  /** Last refused delivery, shared by all leases of that attempt. */
+  attempt?: number;
+  /** The app's reason for blocking delivery. */
+  detail?: string;
   heldAtMs: number;
   resolution: null | { action: 'refunded' | 'charged_back' | 'fulfilled' | 'dismissed'; by: string; note: string; atMs: number };
 }
@@ -197,6 +204,7 @@ export interface PaymentFact extends PaymentBalance {
 
 export interface Alert {
   reason:
+    | 'delivery_conflict'
     | 'recovery_incomplete'
     | 'reversal_due'
     | 'reversal_conflict'
@@ -227,7 +235,7 @@ export interface Alert {
 export type EffectTask =
   | ReversedTask
   | SubscriptionTask
-  | { kind: 'fulfil'; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }
+  | { kind: 'fulfil'; attempt?: number; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }
   | { kind: 'close'; checkoutId: string; order: Order; reason: ClosedReason }
   | { kind: 'alert'; alert: Alert };
 

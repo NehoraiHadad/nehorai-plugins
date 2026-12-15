@@ -296,7 +296,7 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
   return { checkout: next, writes: [next, ...records] };
 }
 
-/** Tells the app its order ended without a payment. At most one per checkout: it closes once. */
+/** Tells the app its order ended without delivery. At most one per checkout: it closes once. */
 export function closeEffect(checkout: Checkout, nowMs: number) {
   const { id, order, closedReason } = checkout;
   return newEffect(`close:${id}`, { kind: 'close', checkoutId: id, order, reason: closedReason! }, nowMs);

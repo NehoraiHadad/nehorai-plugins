@@ -11,15 +11,27 @@ import type { GrantResult } from './subscriptions.js';
  */
 export interface EffectHandlers {
   /**
-   * With refunds enabled, serialize with reversed on paymentKey(account, payment.paymentId)
-   * and honour any recovery already recorded. A worker may have paused before this call.
-   * Give what was paid for. It applies whatever state the app's order is in, also after `close`:
-   * a late payment of a `latePayment: 'grant'` order fulfils an order that was already closed.
+   * Serialize fulfil and reversed by paymentKey in the app's transaction. Deliver at most
+   * once per paymentKey across all attempts. Read the saved answer for (paymentKey, attempt)
+   * before checking business state. Save a refusal with its attempt in the same transaction
+   * as the decision. Commit delivery and its answer together. Reject older attempts and
+   * honour recovery already recorded. A paused worker can outlive a refund.
+   *
+   * Lease retries keep the attempt. Only an operator can authorize a higher attempt.
+   * A late payment of a latePayment: 'grant' order may fulfil an order after close.
    */
-  fulfil(paid: { key: string; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }): Promise<void>;
+  fulfil(paid: {
+    key: string;
+    paymentKey: string;
+    attempt: number;
+    checkoutId: string;
+    order: Order;
+    account: ProviderAccount;
+    payment: ProviderPayment;
+  }): Promise<void | { status: 'blocked'; reason?: string }>;
   /**
-   * The order ended without a payment: release what it reserved. It must only ever move an order
-   * that still waits for payment, never one `fulfil` already moved. Optional.
+   * Release only a waiting order. If completion was lost, close and reversed can both arrive
+   * in either order. Never move an order that was delivered, even after recovery.
    */
   close?(closed: { key: string; checkoutId: string; order: Order; reason: ClosedReason }): Promise<void>;
   /** Tell a person. Resolve only once the alert is known to be delivered. */

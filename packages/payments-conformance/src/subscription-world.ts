@@ -20,6 +20,11 @@ export type Job = (runtime: Runtime) => Promise<unknown>;
 type Pause = (name: string, writes?: PaymentsRecord[]) => Promise<void>;
 
 export class SubscriptionWorld extends Sumit {
+  blockDelivery = false;
+  deliveryAnswers = new Map<string, { attempt: number; blocked: boolean }>();
+  deliveryCalls: Array<{ paymentKey: string; attempt: number }> = [];
+  refusals = new Set<string>();
+  closed = new Set<string>();
   provider = this.sumit;
   reversed: import('@nehorai/payments/core').RefundHandlers['reversed'] = async () => {};
   async refund(id: number, amountMinor: number) {
@@ -115,14 +120,32 @@ export class SubscriptionWorld extends Sumit {
         },
       }),
       subscriptions: { account: ACCOUNT, policy: this.policy, salesEnabled: true, provider: wrap(this.provider) },
-      handlers: {
+      handlers: wrap<import('@nehorai/payments/core').EffectHandlers>({
+        close: async (t) => {
+          this.closed.add(t.key);
+        },
         fulfil: async (t) => {
+          await pause?.('beforeFulfil');
+          // The app transaction runs without another await, including the saved refusal.
+          const { paymentKey, attempt } = t;
+          this.deliveryCalls.push({ paymentKey, attempt });
+          const previous = this.deliveryAnswers.get(paymentKey);
+          if (previous) {
+            if (previous.attempt > attempt) return { status: 'blocked', reason: 'older attempt' };
+            if (previous.attempt === attempt) return previous.blocked ? { status: 'blocked', reason: 'out of stock' } : undefined;
+            if (!previous.blocked) return { status: 'blocked', reason: 'already delivered' };
+          }
+          this.deliveryAnswers.set(paymentKey, { attempt, blocked: this.blockDelivery });
+          if (this.blockDelivery) {
+            this.refusals.add(t.key);
+            return { status: 'blocked', reason: 'out of stock' };
+          }
           this.fulfilled.set(t.key, { orderId: t.order.id, paymentId: t.payment.paymentId });
         },
         alert: async (a) => {
           this.alerts.set(a.key, a);
         },
-      },
+      }),
       refunds: wrap({ reversed: this.reversed }),
       subscriptionHandlers: wrap(handlers),
     });
