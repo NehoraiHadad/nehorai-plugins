@@ -1,0 +1,245 @@
+import { cancelCheckout, openCheckout, type OpenCheckoutInput } from './checkout.js';
+import { alertEffect, newEffect } from './effects.js';
+import { DAY, HOUR, instant, periodEnd, scheduleFor } from './periods.js';
+import { paymentKey, type Alert, type Checkout, type PaymentFact, type PaymentsRecord, type ProviderAccount } from './records.js';
+import type { Owed, Plan, Stop, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
+
+interface Subject {
+  app: string;
+  account: ProviderAccount;
+  subjectId: string;
+  subscriber: Subscriber | null;
+  nowMs: number;
+}
+
+function empty({ app, account, subjectId }: Subject): Subscriber {
+  return { type: 'subscriber', id: subjectId, app, account, version: 0, subscriptions: [], erasedAtMs: null, owed: [], nextCheckAtMs: null };
+}
+
+export function edit(before: Subscriber) {
+  const subscriber = structuredClone(before);
+  subscriber.version++;
+  return { subscriber, writes: [subscriber] as PaymentsRecord[] };
+}
+
+export type Change = ReturnType<typeof edit>;
+
+export function due(s: Subscriber, at: number | null) {
+  if (at !== null) s.nextCheckAtMs = Math.min(s.nextCheckAtMs ?? at, at);
+}
+
+export function alert(change: Change, reason: Alert['reason'], detail: string, now: number, paymentId: string | null = null) {
+  const { subscriber: s, writes } = change;
+  writes.push(alertEffect(`sub:${s.id}:${s.version}:${writes.length}`, { reason, detail, checkoutId: null, paymentId }, now));
+}
+
+export function owe(s: Subscriber, paymentKey: string, kind: Owed['kind'], reason: string, openedAtMs: number) {
+  s.owed.push({ paymentKey, kind, reason, openedAtMs, resolution: null });
+  due(s, openedAtMs + DAY);
+}
+
+export function resolveOwed(before: Subscriber, paymentKey: string, kind: Owed['kind'], resolution: NonNullable<Owed['resolution']>) {
+  const change = edit(before);
+  const entry = change.subscriber.owed.find((o) => o.paymentKey === paymentKey && o.kind === kind && !o.resolution);
+  if (!entry) return null;
+  entry.resolution = resolution;
+  due(change.subscriber, resolution.atMs);
+  return change;
+}
+
+export function openSubscription(
+  input: Subject & Pick<OpenCheckoutInput, 'validForMs' | 'policy'> & { plan: Plan; orderId: string; salesEnabled: boolean }
+) {
+  const { subjectId, account, app, nowMs, orderId, plan } = input;
+  const before = input.subscriber ?? empty(input);
+  const last = before.subscriptions.at(-1);
+  if (
+    !input.salesEnabled ||
+    before.erasedAtMs !== null ||
+    (last && last.status !== 'ended') ||
+    before.subscriptions.some(({ order }) => order?.state === 'unresolved' && nowMs <= order.quietAfterMs!)
+  )
+    return null;
+  const { amountMinor, currency, details } = plan;
+  const opened = openCheckout({
+    app,
+    account,
+    nowMs,
+    validForMs: input.validForMs,
+    policy: input.policy,
+    latest: null,
+    order: { id: orderId, kind: 'subscription_first', subjectId, amountMinor, currency, details, latePayment: 'hold' },
+  });
+  if (opened.status !== 'open') return null;
+  const { subscriber } = edit(before);
+  subscriber.subscriptions.push({
+    sequence: subscriber.subscriptions.length + 1,
+    status: 'awaiting_first_payment',
+    endedReason: null,
+    plan,
+    firstCheckoutId: opened.checkout.id,
+    customerId: null,
+    paymentMethodId: null,
+    schedule: null,
+    periods: [],
+    paidEndMs: null,
+    entitledUntilMs: null,
+    order: null,
+    stop: null,
+  });
+  due(subscriber, Math.min(nowMs + HOUR, opened.checkout.nextCheckAtMs!));
+  return { ...opened, subscriber, writes: [subscriber, ...opened.writes] };
+}
+
+export function publish(change: Change, sub: Subscription, now: number, policy: SubscriptionPolicy) {
+  const { subscriber: s, writes } = change;
+  const order = sub.order;
+  if (!order || sub.status !== 'live') return;
+  const expected = order.state === 'exists' && !order.termsMismatch && !sub.stop;
+  const until = sub.paidEndMs! + (expected ? policy.graceDays * DAY : 0);
+  if (sub.entitledUntilMs !== until) {
+    sub.entitledUntilMs = until;
+    writes.push(
+      newEffect(
+        `entitlement:${s.id}:${sub.sequence}:${s.version}`,
+        { kind: 'entitlement', subjectId: s.id, sequence: sub.sequence, version: s.version, entitledUntilMs: until },
+        now
+      )
+    );
+  }
+  if (['never', 'not_created', 'unresolved', 'ended'].includes(order.state)) {
+    if (now < until) due(s, until);
+    else {
+      sub.status = 'ended';
+      sub.endedReason = s.erasedAtMs !== null ? 'erased' : sub.stop?.reason === 'unpaid' ? 'unpaid' : 'stopped';
+    }
+  }
+}
+
+export function grant(change: Change, sub: Subscription, key: string, index: number, now: number) {
+  const { subscriber: s, writes } = change;
+  if (sub.entitledUntilMs !== null && now >= sub.entitledUntilMs) {
+    owe(s, key, 'late_grant', 'entitlement lapsed', now);
+    alert(change, 'late_grant', key, now);
+  }
+  sub.periods.push({ index, paymentKey: key, admittedAtMs: now });
+  sub.paidEndMs = periodEnd(sub.schedule!, index);
+  writes.push(
+    newEffect(
+      `period_paid:${key}`,
+      { kind: 'period_paid', subjectId: s.id, sequence: sub.sequence, period: index, paymentKey: key, plan: sub.plan },
+      now
+    )
+  );
+}
+
+export function stop(sub: Subscription, reason: Stop) {
+  sub.stop ??= reason;
+  const order = sub.order;
+  if (!order) return;
+  if (order.state === 'wanted' || order.state === 'not_created') {
+    order.state = 'never';
+    order.retryAtMs = null;
+  }
+  if (order.state === 'exists' && order.retryAtMs === null) order.retryAtMs = reason.atMs;
+}
+
+function stopAndPublish(change: Change, sub: Subscription, reason: Stop, policy: SubscriptionPolicy) {
+  if (!sub.stop) stop(sub, reason);
+  due(change.subscriber, reason.atMs);
+  publish(change, sub, reason.atMs, policy);
+}
+
+export function requestCancel(before: Subscriber, sequence: number, by: 'user' | 'admin', reason: string, now: number, policy: SubscriptionPolicy) {
+  const change = edit(before);
+  const sub = change.subscriber.subscriptions[sequence - 1];
+  if (!sub || sub.stop || sub.status === 'ended') return null;
+  stopAndPublish(change, sub, { by, reason, atMs: now }, policy);
+  return change;
+}
+
+/** Call only after the durable grant barrier is in place. */
+export function requestErasure(input: Subject, policy: SubscriptionPolicy) {
+  const change = edit(input.subscriber ?? empty(input));
+  const s = change.subscriber;
+  if (s.erasedAtMs !== null) return null;
+  s.erasedAtMs = input.nowMs;
+  due(s, input.nowMs);
+  for (const sub of s.subscriptions) stopAndPublish(change, sub, { by: 'erasure', reason: 'erased', atMs: input.nowMs }, policy);
+  return change;
+}
+
+export function firstPayment(change: Change, sub: Subscription, checkout: Checkout, facts: PaymentFact[], now: number) {
+  const { subscriber: s, writes } = change;
+  if (
+    checkout.payments.some(
+      (p) =>
+        p.decision === 'held' &&
+        facts.some((f) => f.payment.paymentId === p.payment.paymentId && f.disposition.status === 'held' && !f.disposition.hold.resolution)
+    )
+  )
+    due(s, now + DAY);
+  if (sub.status !== 'awaiting_first_payment') return;
+  if (checkout.state === 'open' || checkout.state === 'opening') {
+    if (sub.stop) {
+      const cancel = cancelCheckout(checkout, now);
+      if (cancel.status === 'canceled') {
+        writes.push(...cancel.writes);
+        checkout = cancel.checkout;
+      }
+    }
+    if (checkout.state !== 'closed') {
+      due(s, Math.min(checkout.nextCheckAtMs ?? now + HOUR, now + HOUR));
+      return;
+    }
+  }
+  if (checkout.state === 'closed') {
+    sub.status = 'ended';
+    sub.endedReason = 'not_paid';
+    return;
+  }
+  const key = paymentKey(s.account, checkout.winningPaymentId!);
+  const fact = facts.find((f) => f.id === key)!;
+  writes.push({ ...fact, version: fact.version + 1, subscription: { subjectId: s.id, sequence: sub.sequence, period: 0 } });
+  const { customerId, paymentMethodId, date } = fact.payment;
+  sub.customerId = customerId;
+  sub.paymentMethodId = paymentMethodId;
+  if (s.erasedAtMs !== null) {
+    sub.status = 'ended';
+    sub.endedReason = 'erased';
+    owe(s, key, 'refund', 'erased before activation', now);
+    return;
+  }
+  const paidAt = instant(date);
+  if (paidAt === null) throw new TypeError(`Missing first payment instant for ${key}`);
+  sub.status = 'live';
+  sub.schedule = scheduleFor(paidAt);
+  grant(change, sub, key, 0, now);
+  const { amountMinor, currency } = sub.plan;
+  const terms =
+    customerId && paymentMethodId && !sub.stop
+      ? {
+          reference: `${s.app}:sub:${s.id}.${sub.sequence}`,
+          customerId,
+          paymentMethodId,
+          amountMinor,
+          currency,
+          quantity: 1,
+          dateStart: sub.schedule.period1Start,
+        }
+      : null;
+  if (!customerId || !paymentMethodId) alert(change, 'order_failed', `No saved method or customer for ${key}`, now);
+  sub.order = {
+    terms,
+    state: terms ? 'wanted' : 'never',
+    attemptKeys: [],
+    recurringItemId: null,
+    status: 'unknown',
+    providerStatus: null,
+    statusReadAtMs: null,
+    termsMismatch: false,
+    quietAfterMs: null,
+    nextReadAtMs: null,
+    retryAtMs: terms ? now : null,
+  };
+}
