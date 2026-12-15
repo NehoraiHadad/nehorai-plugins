@@ -1,9 +1,7 @@
-import { v4 as uuid } from 'uuid';
-import { providerError, type ReadResult } from '../types/provider-result.js';
-import type { CheckoutObservation } from './decide.js';
+import { providerError } from '../types/provider-result.js';
 import { canSendCreate, checkSubscriber, orderAnswer, type OrderRead } from './orders.js';
 import { decidePayment } from './renewal.js';
-import { paymentKey, type Checkout, type JsonObject, type ProviderAccount, type ProviderAttempt } from './records.js';
+import { paymentKey, type Checkout, type ProviderAccount, type ProviderAttempt } from './records.js';
 import { scanPayments, scanWindows, startScan } from './scan.js';
 import type { PendingPayment, RenewalRow, Subscriber, SubscriptionPolicy, SubscriptionProvider, SubscriptionStorage } from './subscriptions.js';
 
@@ -14,34 +12,6 @@ export interface SubscriptionOptions {
   salesEnabled: boolean;
 }
 
-export async function readProvider<T extends ReadResult<unknown> | CheckoutObservation>(
-  storage: SubscriptionStorage,
-  account: ProviderAccount,
-  now: () => number,
-  operation: string,
-  terms: JsonObject,
-  read: () => Promise<T>
-) {
-  const attempt: ProviderAttempt = {
-    type: 'attempt',
-    account,
-    id: `${operation}:${uuid()}`,
-    version: 1,
-    operation,
-    terms,
-    state: 'sent',
-    sentAtMs: now(),
-    answeredAtMs: null,
-    error: null,
-    providerIds: {},
-  };
-  if (!(await storage.commit([attempt]))) throw new Error(`Could not record ${operation}`);
-  const result = await read();
-  const ok = 'ok' in result ? result.ok : result.status === 'read';
-  await storage.commit([{ ...attempt, version: 2, state: ok ? 'succeeded' : 'failed', answeredAtMs: now() }]);
-  return result;
-}
-
 export function subscriptionWorker(
   storage: SubscriptionStorage,
   { provider, policy, account }: SubscriptionOptions,
@@ -49,8 +19,6 @@ export function subscriptionWorker(
   reconcile: (c: Checkout) => Promise<{ checkout: Checkout }>
 ) {
   const scanId = startScan(account, now()).id;
-  const read = <T extends ReadResult<unknown>>(op: string, terms: JsonObject, run: () => Promise<T>) =>
-    readProvider(storage, account, now, op, terms, run);
 
   async function scanAccount() {
     const scan = await storage.get('scan', scanId);
@@ -59,7 +27,7 @@ export function subscriptionWorker(
     const items: RenewalRow[] = [];
     let complete = true;
     for (const window of scanWindows(scan, at)) {
-      const result = await read('list_payments', window, () => provider.listPayments(window.fromMs, window.throughMs));
+      const result = await provider.listPayments(window.fromMs, window.throughMs);
       if (result.ok) items.push(...result.value.items);
       if (!result.ok || !result.value.complete) complete = false;
     }
@@ -121,7 +89,7 @@ export function subscriptionWorker(
     }
     for (const customerId of customers) {
       const readAtMs = now();
-      const result = await read('list_orders', { customerId }, () => provider.listOrders(customerId));
+      const result = await provider.listOrders(customerId);
       if (result.ok) orders.push({ customerId, readAtMs, items: result.value });
     }
     const quietEmitted = !!(await storage.get('effect', `provider_quiet:${s.id}`));
@@ -140,14 +108,13 @@ export function subscriptionWorker(
 
   async function decide(p: PendingPayment) {
     const { customerId } = p;
-    const { paymentId } = p.seen.payment;
     let customers = await storage.subscribersByCustomer(account, customerId);
     if (p.recurringItemIds.some((id) => !customers.some((s) => s.subscriptions.some((sub) => sub.order?.recurringItemId === id)))) {
       for (const s of customers) await check(s, customerId);
       customers = await storage.subscribersByCustomer(account, customerId);
     }
     const at = now();
-    const result = await read('get_payment', { paymentId }, () => provider.getPayment(p));
+    const result = await provider.getPayment(p);
     const previous = await storage.get('payment', p.id);
     const writes = decidePayment(p, customers, result.ok ? result.value : null, previous, now(), policy, at);
     await storage.commit(writes);

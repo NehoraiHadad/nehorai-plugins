@@ -1,7 +1,7 @@
 import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOwed } from './lifecycle.js';
 import { admitHeld, type Override } from './renewal.js';
 import { startScan } from './scan.js';
-import { readProvider, subscriptionWorker, type SubscriptionOptions } from './worker.js';
+import { subscriptionWorker, type SubscriptionOptions } from './worker.js';
 import type { GrantResult, Plan, SubscriptionHandlers, SubscriptionStorage } from './subscriptions.js';
 import { cancelCheckout, openCheckout, recordPage, type OpenCheckoutDecision, type OpenCheckoutInput } from './checkout.js';
 import { claimCheckout, decideCheckout, hasUndecidedPayment, type CheckoutPolicy } from './decide.js';
@@ -107,10 +107,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
   }
 
   async function reconcile(checkout: Checkout) {
-    const observation =
-      options.subscriptions && checkout.order.kind === 'subscription_first'
-        ? await readProvider(options.storage, checkout.account, now, 'observe', { checkoutId: checkout.id }, () => provider.observe(checkout))
-        : await provider.observe(checkout);
+    const observation = await provider.observe(checkout);
     const recordedElsewhere: string[] = [];
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
       const decision = decideCheckout(checkout, observation, now(), { policy, recordedElsewhere });
