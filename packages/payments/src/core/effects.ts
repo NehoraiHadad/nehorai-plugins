@@ -1,0 +1,67 @@
+/**
+ * The outbox: creating, leasing and finishing effects. Pure; the caller commits what they return.
+ */
+import type { Alert, ClosedReason, Effect, EffectTask, Order, ProviderAccount, ProviderPayment } from './records.js';
+
+/**
+ * What an app supplies: what its orders mean. Each handler may run more than once for one `key`,
+ * also at the same time, so it must be idempotent on `key` in its own store. A handler that throws
+ * is run again later.
+ */
+export interface EffectHandlers {
+  /**
+   * Give what was paid for. It applies whatever state the app's order is in, also after `close`:
+   * a late payment of a `latePayment: 'grant'` order fulfils an order that was already closed.
+   */
+  fulfil(paid: { key: string; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }): Promise<void>;
+  /**
+   * The order ended without a payment: release what it reserved. It must only ever move an order
+   * that still waits for payment, never one `fulfil` already moved. Optional.
+   */
+  close?(closed: { key: string; checkoutId: string; order: Order; reason: ClosedReason }): Promise<void>;
+  /** Tell a person. Resolve only once the alert is known to be delivered. */
+  alert(alert: Alert & { key: string }): Promise<void>;
+}
+
+/** An effect started this often without finishing raises an alert. */
+export const EFFECT_ALERT_TRIES = 5;
+const MINUTE_MS = 60_000;
+const MAX_BACKOFF_MS = 60 * MINUTE_MS;
+
+export function newEffect(id: string, task: EffectTask, nowMs: number): Effect {
+  return { type: 'effect', id, version: 1, task, dueAtMs: nowMs, tries: 0, lastError: null, createdAtMs: nowMs, doneAtMs: null };
+}
+
+export function alertEffect(key: string, alert: Alert, nowMs: number): Effect {
+  return newEffect(`alert:${key}`, { kind: 'alert', alert }, nowMs);
+}
+
+/**
+ * Take an effect for `leaseMs`, which must outlast the handler. Null when it is done or not due.
+ * Commit the writes before running the handler. A worker that dies is replaced once its lease ends.
+ * Starting it for the fifth time also alerts: counted here, so a handler that kills its
+ * process is noticed too.
+ */
+export function claimEffect(effect: Effect, nowMs: number, leaseMs: number): { effect: Effect; writes: Effect[] } | null {
+  if (effect.dueAtMs === null || effect.dueAtMs > nowMs) return null;
+  const { task } = effect;
+  const claimed: Effect = { ...effect, version: effect.version + 1, tries: effect.tries + 1, dueAtMs: nowMs + leaseMs };
+  const writes = [claimed];
+  if (claimed.tries === EFFECT_ALERT_TRIES && task.kind !== 'alert') {
+    const paymentId = task.kind === 'fulfil' ? task.payment.paymentId : null;
+    const detail = `${effect.id} was started ${claimed.tries} times: ${effect.lastError ?? 'no error recorded'}`;
+    writes.push(alertEffect(effect.id, { reason: 'effect_failing', checkoutId: task.checkoutId, paymentId, detail }, nowMs));
+  }
+  return { effect: claimed, writes };
+}
+
+/** The handler succeeded. A conflict on this commit means another worker took the effect over: fine. */
+export function completeEffect(claimed: Effect, nowMs: number): Effect {
+  return { ...claimed, version: claimed.version + 1, dueAtMs: null, lastError: null, doneAtMs: nowMs };
+}
+
+/** The handler threw: run it again later, for as long as it takes. */
+export function failEffect(claimed: Effect, error: string, nowMs: number): Effect {
+  const backoff = Math.min(MINUTE_MS * 2 ** Math.min(claimed.tries - 1, 10), MAX_BACKOFF_MS);
+  return { ...claimed, version: claimed.version + 1, dueAtMs: nowMs + backoff, lastError: error.slice(0, 1000) };
+}

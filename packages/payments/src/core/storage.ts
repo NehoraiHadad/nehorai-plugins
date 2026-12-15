@@ -1,0 +1,53 @@
+import type { Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordType } from './records.js';
+
+/**
+ * Where the core keeps its records. Small on purpose: every guarantee of the core rests on
+ * `commit`, and it fits in one Firestore transaction, one Postgres transaction or one SQL function.
+ *
+ * `version` is optimistic locking. A record is read, a pure function computes the next one with
+ * `version + 1`, and `commit` writes it only if nobody wrote it in between. So no lock is held
+ * and no callback runs inside a transaction: a provider is never called from within one.
+ *
+ * An adapter is done when it passes the storage suite in @nehorai/payments-conformance.
+ */
+export interface PaymentsStorage {
+  /**
+   * Write every record or none. A record with version 1 must not exist yet; any other must be
+   * stored with exactly `version - 1`. True when written. False when one is not as required, and
+   * then nothing is written: the caller reads again and decides again.
+   *
+   * Throws only when the database fails. Whether it wrote is then unknown, and the caller again
+   * reads and decides again: the versions tell.
+   *
+   * Two commits writing the same records must not deadlock: write in one order (type, then id).
+   */
+  commit(records: readonly PaymentsRecord[]): Promise<boolean>;
+
+  get<T extends RecordType>(type: T, id: string): Promise<RecordOf<T> | null>;
+
+  /** The order's checkout with the highest `sequence`. */
+  latestCheckout(orderId: string): Promise<Checkout | null>;
+
+  /** Checkouts with `nextCheckAtMs <= nowMs`, the longest due first. An indexed query. */
+  dueCheckouts(nowMs: number, limit: number): Promise<Checkout[]>;
+
+  /** Effects with `dueAtMs <= nowMs`, the longest due first. An indexed query. */
+  dueEffects(nowMs: number, limit: number): Promise<Effect[]>;
+
+  /** Held payments nobody resolved yet, the longest held first. An indexed query. */
+  openHolds(limit: number): Promise<PaymentFact[]>;
+}
+
+/**
+ * After a commit of `decideCheckout`'s writes was refused: which of its payments are recorded for
+ * another checkout. Add them to `recordedElsewhere` before deciding again, or it is refused forever.
+ */
+export async function paymentsRecordedElsewhere(storage: PaymentsStorage, { checkout, writes }: { checkout: Checkout; writes: readonly PaymentsRecord[] }): Promise<string[]> {
+  const found: string[] = [];
+  for (const record of writes) {
+    if (record.type !== 'payment') continue;
+    const fact = await storage.get('payment', record.id);
+    if (fact !== null && fact.checkoutId !== checkout.id) found.push(fact.payment.paymentId);
+  }
+  return found;
+}
