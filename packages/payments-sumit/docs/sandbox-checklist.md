@@ -60,7 +60,8 @@ Rules for the run:
       recorded yet (section 2).
 - [x] The approval form of a valid payment: `Status` "000", `StatusDescription` ` (קוד 000)` and
       an `AuthNumber`, in `payments/get` (2026-12-15). `recurring/charge` words it `מאושר (קוד 000)` (section 2).
-      The adapter grants only on these two.
+      The adapter grants only on these two, or when the description is absent beside the
+      other two.
 - [x] The `Date` of a payment carries its offset (`+02:00`, Israel), to the second; the approved one
       is 2 seconds before its return reached us (2026-12-15).
 - [x] The page closes after a successful payment: opened again 13 minutes later, with days left to
