@@ -20,7 +20,7 @@
  * valid attempts are a double charge, reported as such. Granting, holding and refunding are the
  * app's policy, not this adapter's.
  */
-import { factProblem, judgedStatus, paymentContradiction } from './payment.js';
+import { completesRow, factProblem, judgedStatus, paymentContradiction } from './payment.js';
 import { snapshot } from './plain.js';
 import { datedWithin } from './read.js';
 import type { CheckoutOutcome, CheckoutPayments, SumitMoney, SumitBillingPayment, SumitReportedMoney } from './types.js';
@@ -59,10 +59,8 @@ export function attemptsToRead(reference: string, payments: readonly SumitBillin
  * replaces the row. Otherwise both stay, as versions that differ.
  */
 export function withWholePayment(payments: readonly SumitBillingPayment[], whole: SumitBillingPayment): SumitBillingPayment[] {
-  const same = (row: SumitBillingPayment) =>
-    JSON.stringify({ ...row, status: whole.status, authNumber: row.authNumber ?? whole.authNumber, documentId: row.documentId ?? whole.documentId }) === JSON.stringify(whole);
   const rows = payments.filter((p) => p.paymentId === whole.paymentId);
-  return rows.every(same) ? payments.map((p) => (p.paymentId === whole.paymentId ? whole : p)) : [...payments, whole];
+  return rows.every((row) => completesRow(row, whole)) ? payments.map((p) => (p.paymentId === whole.paymentId ? whole : p)) : [...payments, whole];
 }
 
 /** Sorts listed payments by what they say about the checkout `reference` (well formed: the caller checks). */

@@ -13,6 +13,8 @@ import {
   liveBeginRedirect,
   liveBillingApproval,
   liveBillingApprovalListed,
+  liveBillingDecline,
+  liveTokenDecline,
   livePaidPaymentsList,
   livePaymentsList,
   liveRecurringPaymentListed,
@@ -118,6 +120,23 @@ describe('observe with recorded SUMIT responses', () => {
     expect(await provider.observe(checkout(DECLINED_PAGE_REFERENCE))).toMatchObject({
       complete: false, payments: [{ shown: 'declined' }, { shown: 'unsure', payment: { paymentId: '2757603165' } }],
     });
+  });
+
+  it('closes another customer’s checkout unpaid beside a renewal decline (not recorded)', async () => {
+    const renewal = { ...liveTokenDecline, RecurringCustomerItemIDs: [77] };
+    const { provider } = recorded(envelope(listData([liveBillingDecline, renewal])));
+    const before = checkout(DECLINED_PAGE_REFERENCE);
+    const obs = await provider.observe(before);
+    expect(obs).toMatchObject({
+      complete: true, payments: [{ shown: 'declined', payment: { customerId: String(liveBillingDecline.CustomerID) } }],
+    });
+    expect(decideCheckout(before, obs, OBSERVE_AT_MS).checkout.closedReason).toBe('unpaid');
+  });
+
+  it('keeps a renewal decline with an authorization unattributed (not recorded)', async () => {
+    const renewal = { ...liveTokenDecline, RecurringCustomerItemIDs: [77], AuthNumber: '123' };
+    const { provider } = recorded(envelope(listData([renewal])));
+    expect(await provider.observe(checkout())).toMatchObject({ complete: false, payments: [] });
   });
 
   it('excludes standing order payments', async () => {

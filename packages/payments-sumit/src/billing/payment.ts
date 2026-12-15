@@ -274,7 +274,7 @@ export function paymentContradiction(p: SumitBillingPayment, { listed = false } 
 
 /**
  * Why a declined payment is not a clean decline, or undefined when it is: an authorization, a
- * document or a standing order contradicts `ValidPayment: false`, and so does any status or
+ * document contradicts `ValidPayment: false`, and so does any status or
  * description outside the recorded decline form.
  */
 function declineContradiction(p: SumitBillingPayment): string | undefined {
@@ -283,11 +283,21 @@ function declineContradiction(p: SumitBillingPayment): string | undefined {
   if (p.paymentMethod?.type !== 'credit_card') return 'a payment method that is not a card';
   if (p.authNumber !== null) return 'an authorization number';
   if (p.documentId !== null) return 'a document';
-  if (p.recurringItemIds.length > 0) return 'a standing order';
   const code = p.providerStatus;
   if (code === null || !/^\d{3}$/.test(code)) return `status ${shown(code)}, not an issuer code`;
   if (code === '000') return 'issuer status 000 (approved)';
   const d = p.providerStatusDescription;
   if (d !== null && DECLINE_DESCRIPTION.exec(d)?.[1] !== code) return 'a description that is not the recorded decline form';
   return undefined;
+}
+
+/** Only fill gaps in the listing and take the status derived from the whole payment. */
+export function completesRow(row: SumitBillingPayment, whole: SumitBillingPayment): boolean {
+  const completed = {
+    ...row,
+    status: whole.status,
+    authNumber: row.authNumber ?? whole.authNumber,
+    documentId: row.documentId ?? whole.documentId,
+  };
+  return JSON.stringify(completed) === JSON.stringify(whole);
 }

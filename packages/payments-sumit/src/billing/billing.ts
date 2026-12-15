@@ -25,6 +25,7 @@ import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
 import { RawId, callSumit, type SumitTransportConfig } from './transport.js';
 import {
   SUMIT_MAX_AMOUNT_MINOR,
+  type AccountPayments,
   type BeginCheckoutParams,
   type BeginCheckoutValue,
   type CheckoutPayments,
@@ -38,6 +39,7 @@ import {
   type SumitMoney,
   type SumitBillingPayment,
   type SumitStandingOrder,
+  type SumitStandingOrders,
 } from './types.js';
 
 export const SUMIT_BILLING_ENDPOINTS = Object.freeze({
@@ -261,8 +263,7 @@ export class SumitBilling {
     return providerOk(p.payment);
   }
 
-  private async findPaymentsByReferenceUnsafe(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
-    if (!isWellFormedReference(reference)) return invalid('reference must be a well-formed reference');
+  private async listPaymentsUnsafe(window: ListWindow, reference?: string): Promise<ReadResult<AccountPayments>> {
     if (!window || typeof window !== 'object') return invalid('the window is required');
     const { from, to, maxPages = 20 } = window;
     const fromMs = timeOf(from);
@@ -272,7 +273,7 @@ export class SumitBilling {
     const range = { Date_From: new Date(fromMs).toISOString(), Date_To: new Date(toMs).toISOString() };
 
     const listedFrom = new Date();
-    let payments: SumitBillingPayment[] = [];
+    const payments: SumitBillingPayment[] = [];
     const seen = new Set<string>();
     let unreadable = 0;
     const unreadableIds: string[] = [];
@@ -302,7 +303,7 @@ export class SumitBilling {
           // attempt read. Its id is then not listed, so checkoutOutcome treats it as a row that
           // may be a version of any payment, and decides no money outcome.
           const ref = raw instanceof JsonObject ? field(raw, 'ExternalIdentifier') : undefined;
-          const another = typeof ref === 'string' && isOtherReference(ref, reference);
+          const keepId = reference === undefined || (typeof ref === 'string' && isOtherReference(ref, reference));
           // It answers the window too: a row not shown inside it contradicts the listing.
           const date = raw instanceof JsonObject ? field(raw, 'Date') : undefined;
           if (!(typeof date === 'string' && datedWithin(date, fromMs, toMs))) overlap = true;
@@ -310,7 +311,7 @@ export class SumitBilling {
             // An id seen before, read or not, is a listing that overlaps.
             if (seen.has(id.value)) overlap = true;
             seen.add(id.value);
-            if (another) unreadableIds.push(id.value);
+            if (keepId) unreadableIds.push(id.value);
           }
         } else {
           // Every row answers the window asked for: one dated outside it (or not placed in time)
@@ -334,6 +335,14 @@ export class SumitBilling {
       if (page.rows.length !== PAGE_ROWS) break;
       offset += PAGE_ROWS;
     }
+    return providerOk({ listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) }, complete, unreadable, unreadableIds, payments });
+  }
+
+  private async findPaymentsByReferenceUnsafe(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
+    if (!isWellFormedReference(reference)) return invalid('reference must be a well-formed reference');
+    const result = await this.listPaymentsUnsafe(window, reference);
+    if (!result.ok) return result;
+    let { payments, ...listing } = result.value;
     // A listing leaves out the authorization number, which is what proves an approval. A payment
     // that cannot be read whole stays as listed, and counts as an unreadable version of itself:
     // checkoutOutcome then says unknown.
@@ -341,11 +350,11 @@ export class SumitBilling {
       const whole = await this.getPaymentUnsafe(id);
       if (whole.ok) payments = withWholePayment(payments, whole.value);
       else {
-        unreadable++;
-        unreadableIds.push(id);
+        listing.unreadable++;
+        listing.unreadableIds.push(id);
       }
     }
-    return providerOk({ listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) }, complete, unreadable, unreadableIds, ...classifyCheckoutPayments(reference, payments) });
+    return providerOk({ ...listing, ...classifyCheckoutPayments(reference, payments) });
   }
 
   private async subscribeOnSavedMethodUnsafe(params: SubscribeOnSavedMethodParams): Promise<MutationResult<SubscribeOnSavedMethodValue>> {
@@ -418,8 +427,7 @@ export class SumitBilling {
     return lostAnswer('recurring/cancel', 'Success with data the swagger does not have', 'findRecurringByReference', answerEvidence(data, 'Data').ids);
   }
 
-  private async findRecurringByReferenceUnsafe(reference: string, customer: SumitCustomerRef): Promise<ReadResult<Lookup<SumitStandingOrder>>> {
-    if (!isText(reference)) return invalid('reference is required');
+  private async listRecurringForCustomerUnsafe(customer: SumitCustomerRef): Promise<ReadResult<SumitStandingOrders>> {
     const ref = customerRefBody(customer);
     if (!ref) return invalid('customer needs a positive integer id (as a string) or an externalIdentifier');
     const listedFrom = new Date();
@@ -435,6 +443,14 @@ export class SumitBilling {
       if (item) items.push(item);
       else unreadable++;
     }
+    return providerOk({ listedFrom, items, unreadable });
+  }
+
+  private async findRecurringByReferenceUnsafe(reference: string, customer: SumitCustomerRef): Promise<ReadResult<Lookup<SumitStandingOrder>>> {
+    if (!isText(reference)) return invalid('reference is required');
+    const result = await this.listRecurringForCustomerUnsafe(customer);
+    if (!result.ok) return result;
+    const { listedFrom, items, unreadable } = result.value;
     const proven = items.filter((i) => i.description === reference);
     const others = items.filter((i) => i.description !== reference);
     const candidates = [...proven, ...others];
@@ -482,6 +498,11 @@ export class SumitBilling {
     return this.hide(await this.getPaymentUnsafe(paymentId));
   }
 
+  /** All customers and references. A full read requires complete and zero unreadable rows. */
+  async listPayments(window: ListWindow): Promise<ReadResult<AccountPayments>> {
+    return this.hide(await this.listPaymentsUnsafe(window));
+  }
+
   /**
    * Every payment in the window that bears on the checkout `reference`
    * (`/billing/payments/list/`, at most `maxPages` requests). Judge it with checkoutOutcome.
@@ -508,6 +529,11 @@ export class SumitBilling {
    */
   async cancelRecurring(params: { customerId: string; recurringItemId: string }): Promise<MutationResult<void>> {
     return this.hide(await this.cancelRecurringUnsafe(params));
+  }
+
+  /** All standing orders, including inactive ones and repeated descriptions. */
+  async listRecurringForCustomer(customer: SumitCustomerRef): Promise<ReadResult<SumitStandingOrders>> {
+    return this.hide(await this.listRecurringForCustomerUnsafe(customer));
   }
 
   /**

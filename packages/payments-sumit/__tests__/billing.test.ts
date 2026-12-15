@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { lookupPermitsCreate } from '@nehorai/payments';
-import { SUMIT_BILLING_CAPABILITIES, SUMIT_BILLING_ENDPOINTS, SumitBilling, checkoutOutcome } from '../src/index.js';
+import { SUMIT_BILLING_CAPABILITIES, SUMIT_BILLING_ENDPOINTS, SumitBilling, checkoutOutcome, renewalOutcome, type SumitBillingPayment } from '../src/index.js';
 import { parseStrict, JsonNumber, JsonObject } from '../src/billing/json.js';
 import { hundredths, readAmount, readDate, readId } from '../src/billing/read.js';
 import { provablyNotSent, requestJson, RawId } from '../src/billing/transport.js';
@@ -26,14 +26,18 @@ import {
   liveCheckoutReturn,
   livePaidPaymentsList,
   livePaymentsGet,
+  liveTokenDecline,
   livePaymentsList,
   LATER_ORDER_REFERENCE,
   TODAY_ORDER_REFERENCE,
   liveOrdersAfterCancel,
   liveOrdersListed,
+  liveTodayOrder,
+  liveLaterOrder,
   liveRecurringEmpty,
   liveRecurringLater,
   liveRecurringPaymentListed,
+  liveRecurringPaymentWhole,
   liveRecurringToday,
 } from './fixtures/sumit-live.js';
 
@@ -201,6 +205,68 @@ describe('getPayment', () => {
   });
 });
 
+describe('renewalOutcome', () => {
+  async function pair(listed = liveRecurringPaymentListed, detail: typeof liveRecurringPaymentWhole | typeof liveTokenDecline = liveRecurringPaymentWhole) {
+    const { client } = recorder(envelope(listData([listed])), envelope({ Payment: detail }));
+    const list = await client.listPayments(window);
+    const get = await client.getPayment(String(detail.ID));
+    if (!list.ok || !list.value.payments[0] || !get.ok) throw new Error('unreadable payment fixture');
+    return { row: list.value.payments[0], whole: get.value };
+  }
+
+  it('completes the recorded renewal and keeps the listed order', async () => {
+    const { row, whole } = await pair();
+    expect(row).toMatchObject({ authNumber: null, documentId: null, status: 'unknown' });
+    expect(whole.recurringItemIds).toEqual([]);
+    expect(renewalOutcome(row, whole)).toEqual({
+      status: 'succeeded', payment: { ...whole, recurringItemIds: ['2758875796'] },
+    });
+  });
+
+  it('synthetic clean renewal decline', async () => {
+    const { row, whole } = await pair({ ...liveTokenDecline, RecurringCustomerItemIDs: [77] }, liveTokenDecline);
+    expect(renewalOutcome(row, whole)).toEqual({ status: 'declined', payment: { ...whole, recurringItemIds: ['77'] } });
+  });
+
+  it('synthetic decline with a document is unclear even when both reads agree', async () => {
+    const decline = { ...liveTokenDecline, DocumentID: 42 };
+    const { row, whole } = await pair({ ...decline, RecurringCustomerItemIDs: [77] }, decline);
+    expect(renewalOutcome(row, whole).status).toBe('unclear');
+  });
+
+  it('synthetic completion preserves an authorization or document already listed', async () => {
+    const { row, whole } = await pair();
+    expect(renewalOutcome({ ...row, authNumber: 'other' }, whole).status).toBe('unclear');
+    expect(renewalOutcome({ ...row, documentId: '9' }, whole).status).toBe('unclear');
+  });
+
+  it.each<[string, Partial<SumitBillingPayment>]>([
+    ['id', { paymentId: '9' }],
+    ['amount', { amount: { amountMinor: 101, currency: 'ILS' } }],
+    ['currency', { amount: { amountMinor: 100, currency: 'USD' } }],
+    ['customer', { customerId: '9' }],
+    ['date', { date: '2026-12-15T10:40:55+02:00' }],
+    ['reference', { reference: REFERENCE }],
+    ['order ids', { recurringItemIds: ['9'] }],
+    ['missing authorization despite claimed success', { authNumber: null }],
+    ['unsupported status', { status: 'unknown' }],
+  ])('synthetic disagreement on %s is unclear', async (_, change) => {
+    const { row, whole } = await pair();
+    expect(renewalOutcome(row, { ...whole, ...change })).toMatchObject({ status: 'unclear', reason: expect.any(String) });
+  });
+
+  it('synthetic rows leave attribution to the caller and compare stated ids as a set', async () => {
+    const { row, whole } = await pair();
+    for (const recurringItemIds of [[], ['1', '2']]) {
+      const listed = { ...row, recurringItemIds };
+      const expected = { status: 'succeeded', payment: { ...whole, recurringItemIds } };
+      expect(renewalOutcome(listed, whole)).toEqual(expected);
+      expect(renewalOutcome(listed, { ...whole, recurringItemIds: [...recurringItemIds].reverse() })).toEqual(expected);
+      expect(renewalOutcome(listed, { ...whole, recurringItemIds: ['1'] }).status).toBe('unclear');
+    }
+  });
+});
+
 describe('findPaymentsByReference and checkoutOutcome, on the recorded listing', () => {
   it('a declined attempt on the page carries our reference; the page that hung and was rate-limited added nothing', async () => {
     const res = await recorder(livePaymentsList).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
@@ -264,6 +330,54 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
     const both = envelope(listData([liveBillingApprovalListed, liveRecurringPaymentListed]));
     const paid = await recorder(both, envelope({ Payment: liveBillingApproval })).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
     expect(paid.ok && checkoutOutcome(paid.value, AMOUNT).status).toBe('paid');
+  });
+
+  it('reads a decline naming a standing order as failed unless it also names a document (not recorded)', async () => {
+    const decline = { ...liveTokenDecline, RecurringCustomerItemIDs: [77] };
+    const { client } = recorder(envelope({ Payment: decline }), envelope({ Payment: { ...decline, DocumentID: 42 } }));
+    expect(await client.getPayment(String(decline.ID))).toMatchObject({ value: { status: 'failed', recurringItemIds: ['77'] } });
+    expect(await client.getPayment(String(decline.ID))).toMatchObject({ value: { status: 'unknown' } });
+  });
+
+  it('lists recorded account rows with their customers, references and order ids without fetching details', async () => {
+    const { client, sent } = recorder(envelope(listData([liveBillingApprovalListed, liveRecurringPaymentListed])));
+    expect(await client.listPayments(window)).toMatchObject({ ok: true, value: {
+      complete: true, unreadable: 0, unreadableIds: [], payments: [
+        { customerId: String(liveBillingApprovalListed.CustomerID), reference: DECLINED_PAGE_REFERENCE, recurringItemIds: [] },
+        { customerId: String(liveRecurringPaymentListed.CustomerID), reference: null, recurringItemIds: ['2758875796'] },
+      ],
+    } });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('counts unreadable rows separately from missing pages (not recorded)', async () => {
+    const rows = [liveRecurringPaymentListed, { ...liveBillingApprovalListed, Amount: 'bad' }];
+    const { client } = recorder(envelope(listData(rows)), envelope(listData(rows, true)));
+    expect(await client.listPayments(window)).toMatchObject({ value: {
+      complete: true, unreadable: 1, unreadableIds: [String(liveBillingApprovalListed.ID)], payments: [{ recurringItemIds: ['2758875796'] }],
+    } });
+    expect(await client.listPayments(window)).toMatchObject({ value: { complete: false, unreadable: 1 } });
+  });
+
+  it('lists the recorded canceled and waiting orders with their terms', async () => {
+    const result = await recorder(liveOrdersAfterCancel).client.listRecurringForCustomer({ id: CUSTOMER_ID });
+    expect(result).toMatchObject({ ok: true, value: { unreadable: 0, items: [
+      { status: 'canceled', description: TODAY_ORDER_REFERENCE, quantity: 1, currency: null, unitAmountMinor: 100, dateStart: liveTodayOrder.Date_Start },
+      { status: 'pending_first_payment', description: LATER_ORDER_REFERENCE, dateStart: liveLaterOrder.Date_Start },
+    ] } });
+  });
+
+  it('keeps both orders with one description and reads root quantity and item currency (not recorded)', async () => {
+    const other = { ...liveLaterOrder, Description: TODAY_ORDER_REFERENCE, Quantity: 2, UnitPrice: 0, Item: { Currency: 1 } };
+    const answer = envelope({ RecurringItems: [liveTodayOrder, other] });
+    const { client } = recorder(answer, answer);
+    expect(await client.listRecurringForCustomer({ id: CUSTOMER_ID })).toMatchObject({ value: { items: [
+      { recurringItemId: String(liveTodayOrder.ID) },
+      { recurringItemId: String(other.ID), quantity: 2, unitAmountMinor: 0, currency: 'USD' },
+    ] } });
+    expect(await client.findRecurringByReference(TODAY_ORDER_REFERENCE, { id: CUSTOMER_ID })).toMatchObject({
+      value: { status: 'unknown', candidates: [{}, {}] },
+    });
   });
 
   it('a standing order is found by our reference beside another, charged, waiting or canceled (recorded)', async () => {
