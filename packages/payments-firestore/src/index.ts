@@ -81,7 +81,8 @@ export function createFirestorePaymentsStorage(
   const prefix = options.collection ?? DEFAULT_COLLECTION;
   checkCollectionPrefix(prefix);
 
-  const collections: Record<RecordType, CollectionReference> = {
+  // Subscription records are unsupported until their indexed queries ship.
+  const collections = {
     checkout: db.collection(`${prefix}_checkouts`),
     attempt: db.collection(`${prefix}_attempts`),
     payment: db.collection(`${prefix}_payments`),
@@ -92,7 +93,7 @@ export function createFirestorePaymentsStorage(
     if (!Object.prototype.hasOwnProperty.call(collections, type)) {
       throw new TypeError(`Unknown record type: ${String(type)}`);
     }
-    return collections[type];
+    return collections[type as keyof typeof collections];
   }
 
   return {

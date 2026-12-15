@@ -119,7 +119,7 @@ const factsOf = (p: ProviderPayment): ProviderPayment => ({
 const sameFacts = (a: ProviderPayment, b: ProviderPayment) => JSON.stringify(factsOf(a)) === JSON.stringify(factsOf(b));
 
 /** Add what one listing shows of a payment. The result does not depend on the order listings come in. */
-function seeAgain(before: SeenPayment | undefined, payment: ProviderPayment, shown: Shown, atMs: number): SeenPayment {
+export function seeAgain(before: SeenPayment | undefined, payment: ProviderPayment, shown: Shown, atMs: number): SeenPayment {
   const now: SeenPayment = { payment, shown, shownAtMs: atMs, everSucceeded: shown === 'succeeded', decision: null };
   if (before === undefined) return now;
   // Decided: the facts it was decided on stay. Only that it did succeed is still news.
@@ -193,6 +193,7 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
       version: 1,
       account: before.account,
       payment: seen.payment,
+      subscription: null,
       checkoutId: before.id,
       disposition:
         disposition === 'fulfilled' ? { status: 'fulfilled' } : { status: 'held', hold: { reason: disposition, heldAtMs: nowMs, resolution: null } },

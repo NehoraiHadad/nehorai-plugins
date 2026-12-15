@@ -3,7 +3,7 @@
  *
  * The contract every app's payments follow: the records, the storage they live in, and the pure
  * functions that decide. No provider, database or framework is named here, and nothing here
- * grants anything: what a paid order gives is the app's `fulfil` handler.
+ * grants anything: handlers deliver the effects a decision records.
  */
 export * from './records.js';
 export * from './storage.js';
@@ -31,3 +31,10 @@ export { EFFECT_ALERT_TRIES, claimEffect, completeEffect, failEffect, type Effec
 export type { CheckoutProvider } from './provider.js';
 export * from './runtime.js';
 export { InMemoryPaymentsStorage } from './memory.js';
+export type * from './subscriptions.js';
+export { israelDate, israelTime, periodAt, periodEnd, scheduleFor } from './periods.js';
+export { openSubscription, requestCancel, requestErasure, resolveOwed } from './lifecycle.js';
+export * from './orders.js';
+export * from './scan.js';
+export * from './renewal.js';
+export type { SubscriptionOptions } from './worker.js';

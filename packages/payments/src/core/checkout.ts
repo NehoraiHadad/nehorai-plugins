@@ -2,6 +2,7 @@
  * Opening and canceling a checkout. Pure; the caller commits the writes they return, and on a
  * conflict reads again and calls again.
  */
+import type { Plan } from './subscriptions.js';
 import type { MutationResult } from '../types/provider-result.js';
 import { closeEffect, DEFAULT_CHECKOUT_POLICY, hasUndecidedPayment, type CheckoutPolicy } from './decide.js';
 import { alertEffect } from './effects.js';
@@ -187,7 +188,7 @@ export function cancelCheckout(checkout: Checkout, nowMs: number): CancelDecisio
 }
 
 /** JSON with sorted keys: a database may return an object's keys in another order. */
-function canonical(value: Json | Order): string {
+export function canonical(value: Json | Order | Plan): string {
   return JSON.stringify(value, (_key, v: unknown) =>
     v !== null && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v
   );

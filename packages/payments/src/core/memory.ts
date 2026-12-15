@@ -1,13 +1,13 @@
-import type { Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordType } from './records.js';
-import type { PaymentsStorage } from './storage.js';
+import type { Checkout, Effect, PaymentFact, PaymentsRecord, ProviderAccount, RecordOf, RecordType } from './records.js';
+import type { SubscriptionStorage } from './subscriptions.js';
 
 const key = (type: RecordType, id: string) => `${type}/${id}`;
 /** Records are plain JSON: what JSON would not carry, a database would not either. */
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-/** {@link PaymentsStorage} in memory, for tests. Records are copied in and out, as a database does. */
-export class InMemoryPaymentsStorage implements PaymentsStorage {
+/** {@link SubscriptionStorage} in memory, for tests. Records are copied in and out, as a database does. */
+export class InMemoryPaymentsStorage implements SubscriptionStorage {
   private readonly records = new Map<string, PaymentsRecord>();
 
   async commit(records: readonly PaymentsRecord[]): Promise<boolean> {
@@ -34,6 +34,25 @@ export class InMemoryPaymentsStorage implements PaymentsStorage {
 
   async dueCheckouts(nowMs: number, limit: number): Promise<Checkout[]> {
     return this.oldest('checkout', (c) => c.nextCheckAtMs, nowMs, limit);
+  }
+
+  async dueSubscribers(nowMs: number, limit: number) {
+    return this.oldest('subscriber', (s) => s.nextCheckAtMs, nowMs, limit);
+  }
+
+  async duePending(nowMs: number, limit: number) {
+    return this.oldest('pending', (p) => p.nextCheckAtMs, nowMs, limit);
+  }
+
+  async subscribersByCustomer({ provider, merchantAccount }: ProviderAccount, customerId: string) {
+    return copy(
+      this.all('subscriber').filter(
+        (s) =>
+          s.account.provider === provider &&
+          s.account.merchantAccount === merchantAccount &&
+          s.subscriptions.some((sub) => sub.customerId === customerId)
+      )
+    );
   }
 
   async dueEffects(nowMs: number, limit: number): Promise<Effect[]> {

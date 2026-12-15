@@ -192,7 +192,7 @@ export class World {
     else if (task.kind === 'fulfil') {
       this.fulfilled.set(id, { orderId: task.order.id, paymentId: task.payment.paymentId });
       this.orders.set(task.order.id, 'fulfilled');
-    } else if (this.orders.get(task.order.id) === 'waiting') this.orders.set(task.order.id, 'closed');
+    } else if (task.kind === 'close' && this.orders.get(task.order.id) === 'waiting') this.orders.set(task.order.id, 'closed');
   }
 
   // ------------------------------------------------------------------ the end of the story
