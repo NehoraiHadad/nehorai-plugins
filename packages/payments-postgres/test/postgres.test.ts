@@ -5,6 +5,25 @@ import { effect, exerciseStorage, migrations, storageFor } from './storage.js';
 const connectionString = process.env.PAYMENTS_TEST_DATABASE_URL;
 const storage = (client: pg.Client) => storageFor((sql, params) => client.query<{ value: unknown }>(sql, params));
 
+it.skipIf(!connectionString)('upgrades checkout-only apps from 0001 to 0003 without 0002', async () => {
+  const client = new pg.Client({ connectionString });
+  await client.connect();
+  try {
+    await client.query('begin');
+    await client.query(migrations[0]);
+    const db = storage(client);
+    expect(await db.commit([effect('before')])).toBe(true);
+    await client.query(migrations[2]);
+    expect(await db.get('effect', 'before')).toEqual(effect('before'));
+    expect(await db.dueReversals(1, 1)).toEqual([]);
+    expect(await db.reversalsForPayment('payment')).toEqual([]);
+    expect(await db.subscribersWithOpenOwed(1)).toEqual([]);
+  } finally {
+    await client.query('rollback');
+    await client.end();
+  }
+});
+
 describe.skipIf(!connectionString)('Postgres', () => {
   const owner = new pg.Client({ connectionString });
   const other = new pg.Client({ connectionString });

@@ -4,13 +4,13 @@ Postgres storage (`SubscriptionStorage` and `PaymentsStorage`) for `@nehorai/pay
 Run the exported SQL files in order, each once, in one transaction, as the migration owner:
 
 - `@nehorai/payments-postgres/sql/0001_payments_core.sql`
-- `@nehorai/payments-postgres/sql/0002_payments_subscriptions.sql`
+- `@nehorai/payments-postgres/sql/0002_payments_subscriptions.sql` only for apps that use subscriptions
 - `@nehorai/payments-postgres/sql/0003_payments_reversals.sql`
 
-Migration 0003 is required even without a reversal handler.
+Migration 0003 is required even without a reversal handler. Checkout-only apps run 0003 directly after 0001.
 
 Keep `payments_core` outside PostgREST's exposed schemas.
-Only the twelve `public.payments_core_*` functions need to be reachable.
+Only the `public.payments_core_*` functions need to be reachable (nine for checkout only, twelve with subscriptions).
 
 The functions use `SECURITY DEFINER` so the server can call them without access
 to the table. They run as its owner with an empty search path. RLS is enabled
