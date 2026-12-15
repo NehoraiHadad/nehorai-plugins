@@ -1,4 +1,5 @@
 import type { Checkout, Effect, PaymentFact, PaymentsRecord, ProviderAccount, RecordOf, RecordType } from './records.js';
+import { oldestOpenOwed } from './storage.js';
 import type { SubscriptionStorage } from './subscriptions.js';
 
 const key = (type: RecordType, id: string) => `${type}/${id}`;
@@ -34,6 +35,10 @@ export class InMemoryPaymentsStorage implements SubscriptionStorage {
 
   async dueCheckouts(nowMs: number, limit: number): Promise<Checkout[]> {
     return this.oldest('checkout', (c) => c.nextCheckAtMs, nowMs, limit);
+  }
+
+  async subscribersWithOpenOwed(limit: number) {
+    return this.oldest('subscriber', oldestOpenOwed, Number.POSITIVE_INFINITY, limit);
   }
 
   async dueSubscribers(nowMs: number, limit: number) {

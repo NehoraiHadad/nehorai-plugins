@@ -25,6 +25,8 @@ export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage {
     dueEffects: (nowMs, limit) =>
       call('payments_core_due_effects', { now_ms: nowMs, max_rows: limit }) as Promise<Effect[]>,
     openHolds: (limit) => call('payments_core_open_holds', { max_rows: limit }) as Promise<PaymentFact[]>,
+    subscribersWithOpenOwed: (limit) =>
+      call('payments_core_subscribers_with_open_owed', { max_rows: limit }) as Promise<Subscriber[]>,
     dueSubscribers: (nowMs, limit) =>
       call('payments_core_due_subscribers', { now_ms: nowMs, max_rows: limit }) as Promise<Subscriber[]>,
     dueReversals: (nowMs, limit) =>

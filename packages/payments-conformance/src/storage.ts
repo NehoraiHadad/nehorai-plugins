@@ -384,6 +384,22 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       assert.deepEqual(ids(await storage.dueEffects(T + DAY, 10)), ['a', 'c']);
     });
 
+    it('lists subscribers by oldest open obligation and removes the last resolved one', async () => {
+      const entry = subscriber('a').owed[0];
+      const done = { ...entry, resolution: { by: 'op', note: 'handled', atMs: T } };
+      const a = subscriber('a', { erasedAtMs: T, owed: [{ ...entry, openedAtMs: T + 1 }, { ...entry, paymentKey: 'other', openedAtMs: T - 1 }] });
+      const b = subscriber('b');
+      const db = await stored(b, a, subscriber('c', { owed: [done] }), subscriber('d', { owed: [] }));
+      assert.deepEqual(await db.subscribersWithOpenOwed(0), []);
+      assert.deepEqual(await db.subscribersWithOpenOwed(1), [a]);
+      assert.deepEqual(await db.subscribersWithOpenOwed(5), [a, b]);
+      const changed = next(a, { owed: [a.owed[0], { ...a.owed[1], resolution: done.resolution }] });
+      assert(await db.commit([changed]));
+      assert.deepEqual(await db.subscribersWithOpenOwed(5), [b, changed]);
+      assert(await db.commit([next(changed, { owed: [done] })]));
+      assert.deepEqual(await db.subscribersWithOpenOwed(5), [b]);
+    });
+
     it('lists holds nobody resolved, longest held first', async () => {
       const first = held('sim:test:1', T - 5);
       const fulfilled = held('sim:test:3', T, { disposition: { status: 'fulfilled' } });

@@ -5,6 +5,7 @@
  * document stores the full record as a JSON string (the only source of truth) plus the few
  * top-level fields the indexed queries need, omitting fields whose value is null/none.
  */
+import { oldestOpenOwed } from '@nehorai/payments/core';
 import { FieldPath, type CollectionReference, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
 import type {
   Checkout,
@@ -74,6 +75,8 @@ function toDocument(record: PaymentsRecord): Record<string, unknown> {
       doc.openHoldAtMs = record.disposition.hold.heldAtMs;
     }
   } else if (record.type === 'subscriber') {
+    const oldest = oldestOpenOwed(record);
+    if (oldest !== null) doc.openOwedAtMs = oldest;
     doc.provider = record.account.provider;
     doc.merchantAccount = record.account.merchantAccount;
     const customerIds = [
@@ -223,6 +226,16 @@ export function createFirestorePaymentsStorage(
         .limit(limit)
         .get();
       return snap.docs.map((doc) => fromSnapshot<PaymentFact>(doc));
+    },
+
+    async subscribersWithOpenOwed(limit) {
+      if (!checkLimit(limit)) return [];
+      const snap = await collections.subscriber
+        .orderBy('openOwedAtMs', 'asc')
+        .orderBy(FieldPath.documentId(), 'asc')
+        .limit(limit)
+        .get();
+      return snap.docs.map((doc) => fromSnapshot<Subscriber>(doc));
     },
 
     async dueSubscribers(nowMs: number, limit: number): Promise<Subscriber[]> {

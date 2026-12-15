@@ -10,7 +10,7 @@ Run the exported SQL files in order, each once, in one transaction, as the migra
 Migration 0003 is required even without a reversal handler.
 
 Keep `payments_core` outside PostgREST's exposed schemas.
-Only the eleven `public.payments_core_*` functions need to be reachable.
+Only the twelve `public.payments_core_*` functions need to be reachable.
 
 The functions use `SECURITY DEFINER` so the server can call them without access
 to the table. They run as its owner with an empty search path. RLS is enabled
@@ -51,6 +51,7 @@ const lists = new Set([
   'payments_core_due_checkouts',
   'payments_core_due_effects',
   'payments_core_open_holds',
+  'payments_core_subscribers_with_open_owed',
   'payments_core_due_subscribers',
   'payments_core_due_pending',
   'payments_core_due_reversals',
