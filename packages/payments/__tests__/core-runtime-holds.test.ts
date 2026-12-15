@@ -37,7 +37,7 @@ it('refuses another fulfilment but can record a refund already made', async () =
   expect(await runtime.resolveHold(duplicate)).toBe(false);
   // @ts-expect-error A note cannot establish a refund, including from untyped callers.
   expect(await runtime.resolveHold({ ...duplicate, action: 'refunded' })).toBe(false);
-  expect(await runtime.refunds.recordExternalRefund(duplicate.paymentKey, proof())).toBeTruthy();
+  expect(await runtime.refunds.recordExternalRefund(duplicate.paymentKey, proof())).toMatchObject({ok:true});
   expect(await runtime.resolveHold({ ...duplicate, action: 'dismissed' })).toBe(false);
   expect(await storage.openHolds(10)).toEqual([]);
   expect(await storage.get('payment', duplicate.paymentKey)).toMatchObject({

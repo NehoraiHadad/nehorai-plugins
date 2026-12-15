@@ -118,10 +118,12 @@ export function reversalStories(
     story(
       'one permission even after losing the claim or the proof',
       async (w) => {
-        const r = (await w.runtime().refunds.requestRefund(request('a')))!;
+        const result = await w.runtime().refunds.requestRefund(request('a'));
+        assert(result.ok);
+        const r = result.reversal;
         const act: Job = async (runtime) => {
           const api = runtime.refunds;
-          if (!(await api.claimRefund(r.id, 'staff'))) return;
+          if (!(await api.claimRefund(r.id, 'staff')).ok) return;
           assert.equal(w.returned.size, 0, 'second send');
           w.returned.set('money', 4900);
           await api.recordProof(r.id, 'proven', proof('money'));
@@ -133,24 +135,26 @@ export function reversalStories(
         w.advance(w.nowMs + 2 * HOUR);
         await w.drain();
         const [r] = await w.storage.reversalsForPayment(key(1));
-        if (w.returned.size) assert(await api.recordProof(r.id, 'proven', proof('money')));
+        if (w.returned.size) assert((await api.recordProof(r.id, 'proven', proof('money'))).ok);
         else if (r.state === 'unknown') {
-          assert.equal(await api.claimRefund(r.id, 'staff'), null);
+          assert.equal((await api.claimRefund(r.id, 'staff')).ok, false);
           assert.equal(refundableBalance((await w.storage.get('payment', key(1)))!), 0);
-          assert(await api.recordProof(r.id, 'failed', proof('investigation')));
+          assert((await api.recordProof(r.id, 'failed', proof('investigation'))).ok);
         } else assert.equal(r.state, 'requested');
       }
     );
     story(
       'withdrawal racing dispatch',
       async (w) => {
-        const r = (await w.runtime().refunds.requestRefund(request('a')))!;
+        const result = await w.runtime().refunds.requestRefund(request('a'));
+        assert(result.ok);
+        const r = result.reversal;
         return [w.run((x) => x.refunds.claimRefund(r.id, 'one'), commits), w.run((x) => x.refunds.withdrawRefund(r.id, 'two'), commits)];
       },
       async (w) => {
         const [r] = await w.storage.reversalsForPayment(key(1));
         assert(!(r.claimed && r.withdrawn));
-        if (r.claimed) assert.equal(await w.runtime().refunds.withdrawRefund(r.id, 'staff'), null);
+        if (r.claimed) assert.equal((await w.runtime().refunds.withdrawRefund(r.id, 'staff')).ok, false);
       }
     );
     story(
@@ -160,8 +164,10 @@ export function reversalStories(
         w.returned.set('one', 1000);
         const jobs: Party[] = [];
         for (const name of ['a', 'b']) {
-          const r = (await api.requestRefund(request(name, 1000)))!;
-          assert(await api.claimRefund(r.id, name));
+          const result = await api.requestRefund(request(name, 1000));
+          assert(result.ok);
+          const r = result.reversal;
+          assert((await api.claimRefund(r.id, name)).ok);
           jobs.push(w.run((x) => x.refunds.recordProof(r.id, 'proven', proof('one', 1000)), commits));
         }
         return jobs;
@@ -177,9 +183,11 @@ export function reversalStories(
       'dispute blocks a claim and closes once',
       async (w) => {
         const api = w.runtime().refunds;
-        const r = (await api.requestRefund(request('a')))!;
+        const result = await api.requestRefund(request('a'));
+        assert(result.ok);
+        const r = result.reversal;
         await api.recordChargeback(key(1), 'open', proof('case'));
-        assert.equal(await api.claimRefund(r.id, 'staff'), null);
+        assert.equal((await api.claimRefund(r.id, 'staff')).ok, false);
         return (['won', 'lost'] as const).map((state) => w.run((x) => x.refunds.recordChargeback(key(1), state, proof('case')), commits));
       },
       async (w) => {
@@ -187,7 +195,7 @@ export function reversalStories(
         await api.recordChargeback(key(1), 'lost', proof('case'));
         const [dispute] = (await w.storage.reversalsForPayment(key(1))).filter((r) => r.kind === 'chargeback');
         assert(['won', 'lost'].includes(dispute.state));
-        assert.equal(await api.recordChargeback(key(1), 'open', proof('case')), null);
+        assert.equal((await api.recordChargeback(key(1), 'open', proof('case'))).ok, false);
       }
     );
     story(
@@ -196,7 +204,9 @@ export function reversalStories(
         const jobs: Party[] = [];
         for (const reference of ['a', 'b']) {
           w.returned.set(reference, 2000);
-          const r = (await w.runtime().refunds.recordExternalRefund(key(1), proof(reference, 2000)))!;
+          const result = await w.runtime().refunds.recordExternalRefund(key(1), proof(reference, 2000));
+          assert(result.ok);
+          const r = result.reversal;
           jobs.push(w.run((x) => x.refunds.recordCreditNote(r.id, { decision: 'issued', documentId: 'doc', by: 'staff' }), commits));
         }
         return jobs;
@@ -225,7 +235,7 @@ export function reversalStories(
         ];
       },
       async (w) => {
-        assert(await w.runtime().refunds.recordExternalRefund(key(1), proof('one')));
+        assert((await w.runtime().refunds.recordExternalRefund(key(1), proof('one'))).ok);
         await w.recover();
         assert.equal(w.entitlement, (await w.first()).periods[0].reversedAtMs);
         if ((await w.first()).order?.state === 'exists') {
@@ -252,7 +262,7 @@ export function reversalStories(
         return [w.run(w.runDueJob, ['beforePeriodPaid', 'periodPaid']), w.run(reverse, ['reversal', 'reversed'])];
       },
       async (w) => {
-        assert(await w.runtime().refunds.recordExternalRefund(key(2), proof('later')));
+        assert((await w.runtime().refunds.recordExternalRefund(key(2), proof('later'))).ok);
         await w.recover();
         assert.equal(w.recovered.get(key(2)), 4900);
         assert(!(await w.buyer()).owed.some((o) => o.kind === 'refund' && !o.resolution));

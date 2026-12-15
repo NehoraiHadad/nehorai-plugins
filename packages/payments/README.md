@@ -7,9 +7,10 @@ migration before upgrading. Run `runDue` regularly, including when sales are dis
 
 Switch the admin “refunded” action for holds and owed refunds to
 `payments.refunds.recordExternalRefund(paymentKey, proof)`. This is always available.
-Check for `state === 'proven'`. If delivery is possible, the app must supply
+Check `result.ok` on every refund operation. Success carries `result.reversal`.
+Both outcomes are objects, so a truthiness check is unsafe. If delivery is possible, the app must supply
 `refunds: { reversed }` to `createPayments`. Otherwise a new request or external
-record returns `state: 'reversed_handler_required'` without reserving money.
+record returns `{ ok: false, reason: 'reversed_handler_required' }` without reserving money.
 Open holds and blocked grants need no recovery handler.
 
 Only trusted server code should call these methods. Authenticate the operator and supply
@@ -31,12 +32,13 @@ storage. Amounts are positive integers in the original currency's minor unit.
 5. For a separate return already made, use `recordExternalRefund(paymentKey, proof)`.
    Reconcile outstanding instructions first. Record disputes with
    `recordChargeback(paymentKey, 'open' | 'won' | 'lost', proof)`, keeping the same case
-   reference. A smaller final principal releases the difference. A dispute blocks new voluntary refunds until resolved.
+   reference. Disputes and refunds each have their own cap at the original principal.
+   A smaller final principal releases the difference. A dispute blocks new voluntary refunds until resolved.
 6. For each proven refund or loss call `recordCreditNote(id, decision)` with
    `{ by, decision: 'issued', documentId }` or `{ by, decision: 'not_required', reason }`.
    Open items produce daily reminders. No documents or refunds are issued by these methods.
 
-Other refusals return `null`. A database exception may follow a successful commit.
+Other refusals return `{ ok: false, reason: 'refused' }`. A database exception may follow a successful commit.
 Read `storage.reversalsForPayment(paymentKey)` before acting. Use `refundableBalance(fact)`
 for the amount available for a new request. Full proof closes a matching open hold and
 refund obligation. Partial proof leaves the remainder outstanding.
