@@ -364,11 +364,10 @@ it('allows only one decision when a renewal and erasure compete', async () => {
   expect(f.periods.size).toBe(1);
   expect(await f.storage.get('payment', 'sim:test:2')).toMatchObject({ disposition: { hold: { reason: 'late' } } });
 });
-it('cancels the open first checkout on the next check', async () => {
+it('commits the stop and open page cancellation together', async () => {
   const f = setup();
   await f.subscribe();
   await f.runtime.requestCancel('buyer', 1, 'user', 'stop');
-  await f.sweep();
   expect(await f.storage.get('checkout', 'first.1')).toMatchObject({ closedReason: 'canceled' });
 });
 it('finds a 46-day-old charge in the older history pass and admits it just once', async () => {

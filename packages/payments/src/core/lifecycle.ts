@@ -169,6 +169,13 @@ export function requestErasure(input: Subject, policy: SubscriptionPolicy) {
   return change;
 }
 
+export function cancelFirst(change: Change, checkout: Checkout, now: number) {
+  const canceled = cancelCheckout(checkout, now);
+  if (canceled.status !== 'canceled') return checkout;
+  change.writes.push(...canceled.writes);
+  return canceled.checkout;
+}
+
 export function firstPayment(change: Change, sub: Subscription, checkout: Checkout, facts: PaymentFact[], now: number) {
   const { subscriber: s, writes } = change;
   if (
@@ -181,13 +188,7 @@ export function firstPayment(change: Change, sub: Subscription, checkout: Checko
     due(s, now + DAY);
   if (sub.status !== 'awaiting_first_payment') return;
   if (checkout.state === 'open' || checkout.state === 'opening') {
-    if (sub.stop) {
-      const cancel = cancelCheckout(checkout, now);
-      if (cancel.status === 'canceled') {
-        writes.push(...cancel.writes);
-        checkout = cancel.checkout;
-      }
-    }
+    if (sub.stop) checkout = cancelFirst(change, checkout, now);
     if (checkout.state !== 'closed') {
       due(s, Math.min(checkout.nextCheckAtMs ?? now + HOUR, now + HOUR));
       return;

@@ -1,4 +1,4 @@
-import { due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOwed } from './lifecycle.js';
+import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOwed } from './lifecycle.js';
 import { admitHeld, type Override } from './renewal.js';
 import { startScan } from './scan.js';
 import { readProvider, subscriptionWorker, type SubscriptionOptions } from './worker.js';
@@ -296,6 +296,11 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         ? subscriber && requestCancel(subscriber, cancel.sequence, cancel.by, cancel.reason, now(), subscriptions.policy)
         : requestErasure({ subjectId, app, account: subscriptions.account, subscriber, nowMs: now() }, subscriptions.policy);
       if (!change) return false;
+      // Compete with settlement on the checkout itself. An undecided payment still needs the sweep.
+      const first = change.subscriber.subscriptions.at(-1);
+      if (first?.status === 'awaiting_first_payment' && first.stop) {
+        cancelFirst(change, await readCheckout(first.firstCheckoutId), first.stop.atMs);
+      }
       if (await storage.commit(change.writes)) return true;
     }
     throw new Error(`Could not stop subscriptions for ${subjectId}`);
