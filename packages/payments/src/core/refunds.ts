@@ -174,7 +174,10 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
       if (proof.amountMinor > f.payment.amountMinor - f.refundedMinor) return null;
       f.refundedMinor += proof.amountMinor;
     }
-    if (state === 'lost') f.chargedBackMinor += proof.amountMinor;
+    if (state === 'lost') {
+      if (proof.amountMinor > f.payment.amountMinor - f.chargedBackMinor) return null;
+      f.chargedBackMinor += proof.amountMinor;
+    }
     const decision = await save(f, r, at, state === 'proven' ? { kind: 'refund', reference: proof.reference } : undefined);
     if (decision && loss) {
       f.reversalVersion++;
@@ -257,6 +260,7 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
       }
       const r = start(f, id, kind, { ...p, reason: refund ? 'external refund' : 'dispute' }, at);
       if (state !== 'open') return finish(f, r, state, p, at);
+      if (p.amountMinor > f.payment.amountMinor - f.chargedBackMinor - f.disputedMinor) return null;
       r.openingProof = p;
       f.disputedMinor += p.amountMinor;
       return save(f, r, at);

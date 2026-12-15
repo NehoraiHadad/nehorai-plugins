@@ -293,3 +293,22 @@ it('refuses a proof dated in the future', async () => {
   expect(await api.recordExternalRefund(paymentKey, future)).toBeNull();
   expect(await api.recordChargeback(paymentKey, 'open', future)).toBeNull();
 });
+
+it('caps opening and closing disputes independently of refunded principal', async () => {
+  const { api, fact, storage } = await sale();
+  for (const state of ['open', 'lost'] as const) {
+    await api.recordChargeback(paymentKey, state, proof(5000, state));
+    expect(await storage.reversalsForPayment(paymentKey)).toEqual([]);
+  }
+  await api.recordChargeback(paymentKey, 'open', proof(300, 'case'));
+  await api.recordChargeback(paymentKey, 'open', proof(201, 'overlap'));
+  expect((await fact()).disputedMinor).toBe(300);
+  await api.recordChargeback(paymentKey, 'lost', proof(250, 'other'));
+  await api.recordChargeback(paymentKey, 'lost', proof(300, 'case'));
+  expect(await fact()).toMatchObject({ disputedMinor: 300, chargedBackMinor: 250 });
+  await api.recordChargeback(paymentKey, 'lost', proof(250, 'case'));
+  await api.recordChargeback(paymentKey, 'open', proof(1, 'extra'));
+  expect(await fact()).toMatchObject({ disputedMinor: 0, chargedBackMinor: 500 });
+  await api.recordExternalRefund(paymentKey, proof(500));
+  expect(await fact()).toMatchObject({ refundedMinor: 500, chargedBackMinor: 500 });
+});
