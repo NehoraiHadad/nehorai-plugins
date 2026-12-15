@@ -90,7 +90,8 @@ function observe(change: Change, sub: Subscription, read: OrderRead, attempts: P
     alert(change, 'terms_mismatch', reference, now);
   }
   order.state = recurringMayBill(item.status) ? 'exists' : 'ended';
-  // An order found after the end may bill nothing: the subscription stopped when its paid time did.
+  // An order found after the end may bill nothing, even if the stop came later than the end.
+  if (binding && sub.status === 'ended' && sub.stop) sub.stop.atMs = Math.min(sub.stop.atMs, sub.paidEndMs!);
   const stoppedAtMs = sub.status === 'ended' ? sub.paidEndMs! : now;
   resolveAttempts(change, order, attempts, now);
   if (order.state === 'ended') {

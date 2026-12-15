@@ -22,7 +22,8 @@ function namesOrder({ lookup, recurringItemIds }: RenewalEvidence, sub: Subscrip
 /** A charge made before the stop was paid for, even if we learn of it after the end. A newer purchase replaces it. */
 function tooLate(s: Subscriber, sub: Subscription, at: number | null) {
   if (s.erasedAtMs !== null || (sub.stop && at !== null && at >= sub.stop.atMs)) return true;
-  return sub.status === 'ended' && (at === null || !sub.stop || sub !== s.subscriptions.at(-1));
+  const replaced = s.subscriptions.some((other) => other.sequence > sub.sequence && other.endedReason !== 'not_paid');
+  return sub.status === 'ended' && (at === null || !sub.stop || replaced);
 }
 
 function judge(s: Subscriber, sub: Subscription, evidence: RenewalEvidence, period: number | null, override?: Override): HoldReason | null {
@@ -138,6 +139,8 @@ export function admitHeld(
     !evidence ||
     disposition.status !== 'held' ||
     disposition.hold.resolution ||
+    // Its refund is already owed.
+    disposition.hold.reason === 'late' ||
     resolution.action !== 'fulfilled'
   )
     return null;

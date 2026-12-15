@@ -302,7 +302,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       if (awaiting) subscriber = await storage.get('subscriber', input.subjectId);
       const last = subscriber?.subscriptions.at(-1);
       if (!salesEnabled || subscriber?.erasedAtMs != null) return { status: 'unavailable' };
-      if (last?.status === 'live') return { status: 'already_subscribed' };
+      if (subscriber?.subscriptions.some((sub) => sub.status === 'live')) return { status: 'already_subscribed' };
       if (awaiting) {
         if (!settled || last?.firstCheckoutId !== previous.firstCheckoutId || last.stop || last.status !== 'awaiting_first_payment')
           return { status: 'checking' };

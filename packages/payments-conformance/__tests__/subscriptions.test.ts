@@ -1,9 +1,9 @@
 import { it, expect, describe, beforeAll } from 'vitest';
 import { InMemoryPaymentsStorage, type EffectTask } from '@nehorai/payments/core';
 import { subscriptions } from '../src/subscription-stories.js';
-import { DAY } from '../src/storage-world.js';
+import { DAY, HOUR } from '../src/storage-world.js';
 import { checkLedger } from '../src/subscription-check.js';
-import { SubscriptionWorld, key, purchase } from '../src/subscription-world.js';
+import { SubscriptionWorld, key, purchase, review } from '../src/subscription-world.js';
 import { february, march } from '../src/sumit-world.js';
 
 // @ts-expect-error An unhandled task cannot enter the outbox.
@@ -111,12 +111,45 @@ describe('a charge before the stop, judged after the subscription ended', () => 
     expect(w.items[0].status).toBe('canceled');
     await checkLedger(w);
   });
-  it('refunds it once a newer subscription was bought', async () => {
+  it('refunds it once a newer subscription was bought, and a person cannot also grant it', async () => {
     const w = await ended();
     expect((await w.runtime().subscribe({ ...purchase, orderId: 'second' })).status).toBe('redirect');
+    w.pay({}, 'second.1');
+    await w.runtime().settle('second.1');
     w.advance(february + 2 * DAY);
     await w.drain();
     await w.held(2, 'late');
     expect((await w.buyer()).owed).toContainEqual(expect.objectContaining({ kind: 'refund', paymentKey: key(2) }));
+    expect(await w.runtime().resolveHold({ ...review, paymentKey: key(2), period: 1, override: 'evidence', action: 'fulfilled' })).toBe(false);
+    await checkLedger(w);
+  });
+  it('still gives the month after a second checkout was abandoned, and sells no second subscription meanwhile', async () => {
+    const w = await ended();
+    await w.runtime().subscribe({ ...purchase, orderId: 'second' });
+    w.advance(february + 3 * HOUR);
+    await w.drain();
+    expect((await w.buyer()).subscriptions[1].endedReason).toBe('not_paid');
+    w.advance(february + 2 * DAY);
+    await w.drain();
+    expect((await w.first()).periods).toHaveLength(2);
+    expect((await w.runtime().subscribe({ ...purchase, orderId: 'third' })).status).toBe('already_subscribed');
+    await checkLedger(w);
+  });
+  it('refunds the charge of an order found after the end, even when the stop came after the charge', async () => {
+    const w = new SubscriptionWorld(new InMemoryPaymentsStorage());
+    w.createAnswer = 'late';
+    await w.start();
+    w.visibleAfter = DAY;
+    w.apply(w.delayed[0]);
+    w.advance(february);
+    await w.runtime().requestCancel('buyer', 1, 'user', 'stop');
+    expect((await w.first()).status).toBe('ended');
+    w.advance(february + 2 * DAY);
+    await w.drain();
+    await w.held(2, 'late');
+    expect((await w.first()).periods).toHaveLength(1);
+    w.advance(february + 4 * DAY);
+    await w.drain();
+    await checkLedger(w);
   });
 });
