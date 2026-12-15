@@ -11,7 +11,7 @@ import {
   type RefundRequest,
   type Reversal,
   type ReversalProof,
-  normalizePayment,
+  readPayment,
 } from './reversals.js';
 
 function text(value: string) {
@@ -109,10 +109,8 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
       const prior = 'id' in key ? await storage.get('reversal', key.id) : null;
       const paymentKey = 'paymentKey' in key ? key.paymentKey : prior?.paymentKey;
       if (!paymentKey) return null;
-      const stored = await storage.get('payment', paymentKey);
-      if (!stored || !Number.isSafeInteger(stored.payment.amountMinor) || stored.payment.amountMinor <= 0) return null;
-      const checkout = stored.succeeded === undefined && stored.checkoutId ? await storage.get('checkout', stored.checkoutId) : null;
-      const fact = normalizePayment(stored, checkout?.payments.find((p) => p.payment.paymentId === stored.payment.paymentId)?.everSucceeded);
+      const fact = await readPayment(storage, paymentKey);
+      if (!fact || !Number.isSafeInteger(fact.payment.amountMinor) || fact.payment.amountMinor <= 0) return null;
       // A named external refund with an amount can settle a contradictory renewal.
       if (
         !fact.succeeded &&

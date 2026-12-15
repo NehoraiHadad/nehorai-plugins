@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   admitHeld,
+  initialBalance,
   decidePayment,
   requestCancel,
   requestErasure,
@@ -76,6 +77,17 @@ it('records clean declines without granting, holds contradictory ones', () => {
   expect(conflict.fact.disposition).toMatchObject({ hold: { reason: 'unclear' } });
   expect(admitHeld(s, conflict.fact, 1, 'evidence', resolution, policy)).toBeNull();
 });
+it('leaves a legacy refund final on a later successful renewal read', () => {
+  const { subscriber } = live();
+  const unsure = { ...row(), shown: 'unsure' as const };
+  const { fact } = decide(subscriber, unsure, unsure, feb + 7 * DAY);
+  for (const field of Object.keys(initialBalance(true))) Reflect.deleteProperty(fact, field);
+  if (fact.disposition.status === 'held') fact.disposition.hold.resolution = { ...resolution, action: 'refunded' };
+  const proven = decide(subscriber, unsure, row(), feb + 8 * DAY, fact);
+  expect(proven.fact).toBeUndefined();
+  expect(proven.next.nextCheckAtMs).toBeNull();
+});
+
 it('keeps unproven holds due after dismissal and alerts again on proof', () => {
   const { subscriber: s } = live();
   const unsure = { ...row(), shown: 'unsure' as const };

@@ -1,5 +1,5 @@
 import { manualRefunds, remindOperators } from './refunds.js';
-import { fullyReversed, normalizePayment, reversedMinor, type RefundHandlers } from './reversals.js';
+import { fullyReversed, readPayment, reversedMinor, type RefundHandlers } from './reversals.js';
 import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOwed, type Change } from './lifecycle.js';
 import { retryOrder } from './orders.js';
 import { admitHeld, type Override } from './renewal.js';
@@ -153,9 +153,9 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
           if (seen.decision !== 'held' || seen.shown === 'succeeded') continue;
           const rows = observation.payments.filter((row) => row.payment.paymentId === seen.payment.paymentId);
           if (rows.length !== 1 || rows[0].shown !== 'succeeded') continue;
-          const fact = await storage.get('payment', paymentKey(checkout.account, seen.payment.paymentId));
+          const fact = await readPayment(storage, paymentKey(checkout.account, seen.payment.paymentId));
           if (fact && !fact.succeeded && fact.checkoutId === checkout.id && fact.disposition.status === 'held')
-            decision.writes.push({ ...normalizePayment(fact), version: fact.version + 1, succeeded: true, payment: factsOf(rows[0].payment) });
+            decision.writes.push({ ...fact, version: fact.version + 1, succeeded: true, payment: factsOf(rows[0].payment) });
         }
       }
       // A late hold can arrive after the subscriber stopped checking this checkout.
@@ -302,8 +302,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
    */
   async function resolveHold({ paymentKey: id, action, by, note, period, override }: ResolveHoldInput): Promise<boolean> {
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
-      const stored = await storage.get('payment', id);
-      const fact = stored && normalizePayment(stored);
+      const fact = await readPayment(storage, id);
       if (fact?.disposition.status !== 'held' || fact.disposition.hold.resolution !== null) return false;
       if (action !== 'fulfilled' && action !== 'dismissed') return false;
       if (fact.reservedMinor || fact.disputedMinor || reversedMinor(fact)) return false;

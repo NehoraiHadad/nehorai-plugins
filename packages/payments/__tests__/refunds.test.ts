@@ -34,6 +34,19 @@ it('retains success across conflicting observations', async () => {
   expect((await f.runtime.refunds.recordExternalRefund(paymentKey, proof()))?.state).toBe('proven');
 });
 
+it('preserves legacy checkout evidence when an operator dismisses an unclear hold', async () => {
+  const f = fixture();
+  await f.runtime.startCheckout(input);
+  f.payments.push(listed(), listed('1', 500, 'declined'));
+  f.clock.ms += 100 * DAY;
+  await f.runtime.settle('a.1');
+  const legacy = (await f.storage.get('payment', paymentKey))!;
+  for (const field of Object.keys(initialBalance(true))) Reflect.deleteProperty(legacy, field);
+  expect(await f.storage.commit([{ ...legacy, version: legacy.version + 1 }])).toBe(true);
+  expect(await f.runtime.resolveHold({ paymentKey, action: 'dismissed', by: 'staff', note: 'reviewed' })).toBe(true);
+  expect((await f.runtime.refunds.recordExternalRefund(paymentKey, proof()))?.state).toBe('proven');
+});
+
 it.each([
   { amountMinor: 0 },
   { amountMinor: -1 },

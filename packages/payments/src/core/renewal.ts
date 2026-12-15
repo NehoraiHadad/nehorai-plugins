@@ -68,7 +68,7 @@ export function decidePayment(
 ): PaymentsRecord[] {
   if (before.nextCheckAtMs === null) return [];
   // Only an undecided renewal may replace its earlier evidence.
-  if (previous && (previous.succeeded || !previous.evidence || proven(previous.evidence.lookup))) {
+  if (previous && (normalizePayment(previous).succeeded || !previous.evidence || proven(previous.evidence.lookup))) {
     return [{ ...before, version: before.version + 1, nextCheckAtMs: null }];
   }
   const aged = now >= before.firstSeenAtMs + 7 * DAY;

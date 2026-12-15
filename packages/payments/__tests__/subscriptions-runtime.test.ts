@@ -510,43 +510,44 @@ it('resumes daily checks when a sweep finds money after an unpaid checkout ended
   await f.sweep();
   expect((await f.subscriber()).nextCheckAtMs).toBe(f.clock.ms + DAY);
 });
-it('stops the latest period on a refund effective before expiry but recorded during grace',async()=>{
- const f=setup();
- await f.start();
- f.clock.ms=feb+HOUR;
- const effectiveAtMs=feb-1;
- await f.runtime.refunds.recordExternalRefund('sim:test:1',{...proof(),effectiveAtMs});
- const sub=(await f.subscriber()).subscriptions[0];
- expect(sub.stop?.atMs).toBe(f.clock.ms);
- expect(sub.entitledUntilMs).toBe(effectiveAtMs);
- await f.sweep();
- expect(f.calls).toContain('cancel:r');
+
+it('stops the latest period on a refund effective before expiry but recorded during grace', async () => {
+  const f = setup();
+  await f.start();
+  f.clock.ms = feb + HOUR;
+  const effectiveAtMs = feb - 1;
+  await f.runtime.refunds.recordExternalRefund('sim:test:1', { ...proof(), effectiveAtMs });
+  const sub = (await f.subscriber()).subscriptions[0];
+  expect(sub.stop?.atMs).toBe(f.clock.ms);
+  expect(sub.entitledUntilMs).toBe(effectiveAtMs);
+  await f.sweep();
+  expect(f.calls).toContain('cancel:r');
 });
 
-it('closes a blocked grant without a recovery handler',async()=>{
- const f=setup(false);
- f.state.erased=true;
- await f.start();
- const r=await f.runtime.refunds.recordExternalRefund('sim:test:1',proof());
- expect(r?.state).toBe('proven');
- expect((await f.subscriber()).owed[0].resolution?.note).toBe(r!.id);
- expect(await f.storage.get('effect','reversed:'+r!.id)).toBeNull();
+it('closes a blocked grant without a recovery handler', async () => {
+  const f = setup(false);
+  f.state.erased = true;
+  await f.start();
+  const r = await f.runtime.refunds.recordExternalRefund('sim:test:1', proof());
+  expect(r?.state).toBe('proven');
+  expect((await f.subscriber()).owed[0].resolution?.note).toBe(r!.id);
+  expect(await f.storage.get('effect', 'reversed:' + r!.id)).toBeNull();
 });
 
-it('keeps operator proof on a contradictory renewal through the next provider read',async()=>{
- const f=setup(false);
- await f.start();
- f.rows.push(row());
- f.clock.ms=feb+HOUR;
- const read=f.provider.getPayment;
- f.provider.getPayment=async()=>providerOk({...row(),shown:'contradictory'});
- await f.sweep();
- const key='sim:test:2';
- expect(await f.storage.get('payment',key)).toMatchObject({succeeded:false});
- expect(await f.runtime.refunds.recordExternalRefund(key,proof(501))).toBeNull();
- expect((await f.runtime.refunds.recordExternalRefund(key,proof()))?.state).toBe('proven');
- f.provider.getPayment=read;
- f.clock.ms+=DAY;
- await f.sweep();
- expect(await f.storage.get('payment',key)).toMatchObject({refundedMinor:500,disposition:{hold:{resolution:{action:'refunded'}}}});
+it('keeps operator proof on a contradictory renewal through the next provider read', async () => {
+  const f = setup(false);
+  await f.start();
+  f.rows.push(row());
+  f.clock.ms = feb + HOUR;
+  const read = f.provider.getPayment;
+  f.provider.getPayment = async () => providerOk({ ...row(), shown: 'contradictory' });
+  await f.sweep();
+  const key = 'sim:test:2';
+  expect(await f.storage.get('payment', key)).toMatchObject({ succeeded: false });
+  expect(await f.runtime.refunds.recordExternalRefund(key, proof(501))).toBeNull();
+  expect((await f.runtime.refunds.recordExternalRefund(key, proof()))?.state).toBe('proven');
+  f.provider.getPayment = read;
+  f.clock.ms += DAY;
+  await f.sweep();
+  expect(await f.storage.get('payment', key)).toMatchObject({ refundedMinor: 500, disposition: { hold: { resolution: { action: 'refunded' } } } });
 });
