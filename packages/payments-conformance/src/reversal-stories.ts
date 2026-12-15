@@ -53,12 +53,12 @@ export class ReversalWorld extends SubscriptionWorld {
         const pending = ['requested', 'sent', 'unknown'].includes(r.state);
         if (pending) reserved += r.amountMinor;
         if (r.state === 'open') disputed += r.amountMinor;
-        if (r.state === 'lost') lost += r.amountMinor;
+        if (r.state === 'lost') lost += r.proof!.amountMinor;
         if (r.state === 'proven') {
-          refunded += r.amountMinor;
+          refunded += r.proof!.amountMinor;
           assert(!references.has(r.proof!.reference), 'reused evidence');
           references.add(r.proof!.reference);
-          assert.equal(this.returned.get(r.proof!.reference), r.amountMinor, 'unproven refund');
+          assert.equal(this.returned.get(r.proof!.reference), r.proof!.amountMinor, 'unproven refund');
         }
         const proved = r.state === 'proven' || r.state === 'lost';
         assert.equal(r.nextCheckAtMs !== null, pending || r.state === 'open' || (proved && !r.creditNote));

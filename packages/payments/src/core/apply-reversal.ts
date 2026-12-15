@@ -29,7 +29,7 @@ export async function applyReversal(
           paymentKey: fact.id,
           currency: r.currency,
           originalMinor: fact.payment.amountMinor,
-          amountMinor: r.amountMinor,
+          amountMinor: r.proof!.amountMinor,
           cumulativeMinor: reversedMinor(fact),
           reversalVersion: fact.reversalVersion,
           order: checkout?.order ?? null,
@@ -56,8 +56,8 @@ export async function applyReversal(
   const sub = s.subscriptions[link.sequence - 1];
   const period = sub.periods.find((p) => p.paymentKey === fact.id);
   if (period && period.reversedAtMs === undefined) {
-    period.reversedAtMs = now;
-    if (sub.status === 'live' && period === sub.periods.at(-1) && now < sub.paidEndMs!) {
+    period.reversedAtMs = r.proof!.effectiveAtMs;
+    if (sub.status === 'live' && period === sub.periods.at(-1) && period.reversedAtMs < sub.paidEndMs!) {
       stop(sub, { by: 'system', reason: 'reversed', atMs: now });
       publish(change, sub, now, policy);
     }

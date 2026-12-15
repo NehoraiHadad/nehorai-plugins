@@ -22,8 +22,16 @@ function attestation({ by, reference, evidence, effectiveAtMs, amountMinor, curr
   return { by, reference, evidence, effectiveAtMs, amountMinor, currency };
 }
 
-function valid(p: ReversalProof) {
-  return text(p.by) && text(p.reference) && text(p.evidence) && Number.isSafeInteger(p.effectiveAtMs);
+function valid(p: ReversalProof, now: number) {
+  return (
+    text(p.by) &&
+    text(p.reference) &&
+    text(p.evidence) &&
+    Number.isSafeInteger(p.effectiveAtMs) &&
+    p.effectiveAtMs <= now &&
+    Number.isSafeInteger(p.amountMinor) &&
+    p.amountMinor > 0
+  );
 }
 
 function matches(r: Reversal, p: Pick<ReversalProof, 'amountMinor' | 'currency'>) {
@@ -31,7 +39,14 @@ function matches(r: Reversal, p: Pick<ReversalProof, 'amountMinor' | 'currency'>
 }
 
 function sameProof(old: ReversalProof | null, p: ReversalProof) {
-  return old && old.reference === p.reference && old.evidence === p.evidence && old.effectiveAtMs === p.effectiveAtMs && old.by === p.by;
+  return (
+    old &&
+    old.amountMinor === p.amountMinor &&
+    old.reference === p.reference &&
+    old.evidence === p.evidence &&
+    old.effectiveAtMs === p.effectiveAtMs &&
+    old.by === p.by
+  );
 }
 
 function start(
@@ -62,6 +77,10 @@ function start(
     creditNote: null,
     nextCheckAtMs: now + DAY,
   };
+}
+
+function conflicting(f: PaymentFact) {
+  return reversedMinor(f) + f.disputedMinor + f.reservedMinor > f.payment.amountMinor || !!(f.disputedMinor && f.reservedMinor);
 }
 
 function reminder(r: Reversal, reason: 'reversal_due' | 'reversal_conflict', now: number, prefix = '') {
@@ -100,6 +119,10 @@ export function manualRefunds(storage: ReversalStorage, clock: () => number, pol
       }
       const decision = await decide({ ...fact, version: fact.version + 1 }, old, id, clock());
       if (!decision) return null;
+      if (decision.writes.length) {
+        const next = decision.writes.find((w) => w.type === 'payment')!;
+        if (!conflicting(fact) && conflicting(next)) decision.writes.push(reminder(decision.record, 'reversal_conflict', clock()));
+      }
       if (!decision.writes.length || (await storage.commit(decision.writes))) return decision.record;
     }
     throw Error('Could not commit reversal after repeated conflicts');
@@ -117,8 +140,6 @@ export function manualRefunds(storage: ReversalStorage, clock: () => number, pol
       if (!existing) writes.push({ type: 'reversalClaim', id, version: 1, reversalId: r.id });
     }
     if (!Number.isSafeInteger(reversedMinor(f) + f.disputedMinor + f.reservedMinor)) throw Error('Reversal total exceeds safe integer range');
-    if (reversedMinor(f) + f.disputedMinor + f.reservedMinor > f.payment.amountMinor || (f.disputedMinor && f.reservedMinor))
-      writes.push(reminder(r, 'reversal_conflict', at));
     return { record: r, writes };
   }
 
@@ -134,9 +155,12 @@ export function manualRefunds(storage: ReversalStorage, clock: () => number, pol
     r.proof = proof;
     r.decidedAtMs = at;
     r.nextCheckAtMs = loss ? at + DAY : null;
-    if (state === 'proven') f.refundedMinor += r.amountMinor;
-    if (state === 'lost') f.chargedBackMinor += r.amountMinor;
-    const decision = await save(f, r, at, state === 'failed' ? undefined : { kind: r.kind, reference: proof.reference });
+    if (state === 'proven') {
+      if (proof.amountMinor > f.payment.amountMinor - f.refundedMinor) return null;
+      f.refundedMinor += proof.amountMinor;
+    }
+    if (state === 'lost') f.chargedBackMinor += proof.amountMinor;
+    const decision = await save(f, r, at, state === 'proven' ? { kind: 'refund', reference: proof.reference } : undefined);
     if (decision && loss) {
       f.reversalVersion++;
       await applyReversal(storage, f, r, decision.writes, at, policy);
@@ -181,7 +205,15 @@ export function manualRefunds(storage: ReversalStorage, clock: () => number, pol
   function recordProof(id: string, outcome: 'proven' | 'failed', input: ReversalProof) {
     const proof = attestation(input);
     return update({ id }, async (f, r, _, at) => {
-      if (!r || r.kind !== 'refund' || !valid(proof) || !matches(r, proof) || !['proven', 'failed'].includes(outcome)) return null;
+      if (
+        !r ||
+        r.kind !== 'refund' ||
+        !valid(proof, at) ||
+        r.currency !== proof.currency ||
+        proof.amountMinor > r.amountMinor ||
+        !['proven', 'failed'].includes(outcome)
+      )
+        return null;
       if (r.state === outcome && sameProof(r.proof, proof)) return replay(r);
       if (r.state !== 'sent' && r.state !== 'unknown') return null;
       f.reservedMinor -= r.amountMinor;
@@ -194,9 +226,9 @@ export function manualRefunds(storage: ReversalStorage, clock: () => number, pol
     const refund = state === 'proven';
     const kind = refund ? 'refund' : 'chargeback';
     return update({ paymentKey, suffix: (refund ? 'external:' : 'chargeback:') + p.reference }, async (f, old, id, at) => {
-      if (!valid(p) || !Number.isSafeInteger(p.amountMinor) || p.amountMinor <= 0 || p.currency !== f.payment.currency) return null;
+      if (!valid(p, at) || p.currency !== f.payment.currency) return null;
       if (old) {
-        if (!matches(old, p)) return null;
+        if (old.currency !== p.currency || p.amountMinor > old.amountMinor) return null;
         if (old.state === state && sameProof(state === 'open' ? old.openingProof : old.proof, p)) return replay(old);
         if (old.state !== 'open' || state === 'open') return null;
         f.disputedMinor -= old.amountMinor;
@@ -212,7 +244,7 @@ export function manualRefunds(storage: ReversalStorage, clock: () => number, pol
       if (state !== 'open') return finish(f, r, state, p, at);
       r.openingProof = p;
       f.disputedMinor += p.amountMinor;
-      return save(f, r, at, { kind, reference: p.reference });
+      return save(f, r, at);
     });
   }
 

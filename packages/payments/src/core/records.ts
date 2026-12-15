@@ -6,7 +6,7 @@
  * version means.
  */
 
-import type { PaymentBalance, Recovery, Reversal, ReversalClaim, ReversedTask } from './reversals.js';
+import type { PaymentBalance, Reversal, ReversalClaim, ReversedTask } from './reversals.js';
 import type { GrantResult, PendingPayment, RenewalEvidence, Scan, Subscriber, SubscriptionTask } from './subscriptions.js';
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -247,7 +247,6 @@ export interface Effect {
   lastError: string | null;
   createdAtMs: number;
   doneAtMs: number | null;
-  recovery?: Recovery;
   result?: GrantResult | null;
 }
 

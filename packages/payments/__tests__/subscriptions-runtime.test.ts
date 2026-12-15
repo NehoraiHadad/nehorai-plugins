@@ -510,3 +510,15 @@ it('resumes daily checks when a sweep finds money after an unpaid checkout ended
   await f.sweep();
   expect((await f.subscriber()).nextCheckAtMs).toBe(f.clock.ms + DAY);
 });
+it('stops the latest period on a refund effective before expiry but recorded during grace',async()=>{
+ const f=setup();
+ await f.start();
+ f.clock.ms=feb+HOUR;
+ const effectiveAtMs=feb-1;
+ await f.runtime.refunds!.recordExternalRefund('sim:test:1',{...proof(),effectiveAtMs});
+ const sub=(await f.subscriber()).subscriptions[0];
+ expect(sub.stop?.atMs).toBe(f.clock.ms);
+ expect(sub.entitledUntilMs).toBe(effectiveAtMs);
+ await f.sweep();
+ expect(f.calls).toContain('cancel:r');
+});

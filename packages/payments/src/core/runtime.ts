@@ -84,13 +84,13 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     if (!claim || !(await storage.commit(claim.writes))) return 'skipped';
 
     const { id: key, task } = claim.effect;
-    let recovery: Effect['recovery'];
+    let incomplete = false;
     let result: GrantResult | null = null;
     try {
       switch (task.kind) {
         case 'reversed':
           if (!options.refunds) throw Error('Missing reversal handler');
-          recovery = (await options.refunds.reversed({ ...task, key })) ?? undefined;
+          incomplete = (await options.refunds.reversed({ ...task, key })) === 'incomplete';
           break;
         case 'alert':
           await handlers.alert({ ...task.alert, key });
@@ -125,10 +125,10 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     // A lost commit answer must never turn a successful handler into a failed one.
     const completed = completeEffect(claim.effect, now(), result);
     const writes: PaymentsRecord[] = [completed];
-    if (task.kind === 'reversed' && recovery) {
-      completed.recovery = recovery;
-      if (recovery === 'partial' || recovery === 'irreversible')
-        writes.push(alertEffect('recovery:' + key, { reason: 'recovery_incomplete', checkoutId: null, paymentId: null, detail: task.reversalId }, now()));
+    if (task.kind === 'reversed' && incomplete) {
+      writes.push(
+        alertEffect('recovery:' + key, { reason: 'recovery_incomplete', checkoutId: null, paymentId: null, detail: task.reversalId }, now())
+      );
     }
     if (task.kind === 'fulfil' && task.order.kind === 'subscription_first') {
       const { subscriber } = edit((await storage.get('subscriber', task.order.subjectId))!);

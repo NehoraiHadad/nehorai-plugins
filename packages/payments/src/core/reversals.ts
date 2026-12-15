@@ -55,6 +55,7 @@ export interface Reversal {
   paymentKey: string;
   kind: 'refund' | 'chargeback';
   state: 'requested' | 'sent' | 'unknown' | 'failed' | 'proven' | 'open' | 'won' | 'lost';
+  /** Original instruction or dispute. The final principal is proof.amountMinor. */
   amountMinor: number;
   currency: string;
   requestedBy: string;
@@ -92,10 +93,8 @@ export interface ReversedTask {
 
 export interface RefundHandlers {
   /** Serialize with fulfil and periodPaid by paymentKey. Persist the cumulative target even before delivery. */
-  reversed(task: ReversedTask & { key: string }): Promise<void | Recovery>;
+  reversed(task: ReversedTask & { key: string }): Promise<void | 'incomplete'>;
 }
-
-export type Recovery = 'recovered' | 'partial' | 'absent' | 'erased' | 'irreversible';
 
 export interface ReversalStorage extends PaymentsStorage {
   dueReversals(nowMs: number, limit: number): Promise<Reversal[]>;
