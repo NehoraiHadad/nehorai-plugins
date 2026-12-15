@@ -40,7 +40,7 @@ it('refuses another fulfilment but can record a refund already made', async () =
   expect(await runtime.resolveHold(duplicate)).toBe(false);
   // @ts-expect-error A note cannot establish a refund, including from untyped callers.
   expect(await runtime.resolveHold({ ...duplicate, action: 'refunded' })).toBe(false);
-  expect(await runtime.refunds.recordExternalRefund(duplicate.paymentKey, proof())).toMatchObject({ok:true});
+  expect(await runtime.refunds.recordExternalRefund(duplicate.paymentKey, proof())).toMatchObject({ ok: true });
   expect(await runtime.resolveHold({ ...duplicate, action: 'dismissed' })).toBe(false);
   expect(await storage.openHolds(10)).toEqual([]);
   expect(await storage.get('payment', duplicate.paymentKey)).toMatchObject({
@@ -121,7 +121,7 @@ it('waits for the last hold and closes once even if two operators finish togethe
     f.runtime.refunds.recordExternalRefund('sim:test:2', proof(499)),
   ]);
   expect(dismissed).toBe(true);
-  expect(refund?.state).toBe('proven');
+  expect(refund).toMatchObject({ ok: true, reversal: { state: 'proven' } });
   await f.sweep();
   expect(f.closed).toEqual(['a.1']);
   f.payments.push(listed('3'));
@@ -138,11 +138,64 @@ it('closes a paid order after a blocked grant and full proof without needing rec
   await runtime.startCheckout(input);
   f.payments.push(listed());
   expect(await runtime.settle('a.1')).toMatchObject({ fulfilled: false });
-  expect((await runtime.refunds.recordExternalRefund(resolution.paymentKey, proof(100)))?.state).toBe('proven');
+  expect(await runtime.refunds.recordExternalRefund(resolution.paymentKey, proof(100))).toMatchObject({ ok: true, reversal: { state: 'proven' } });
   expect(await runtime.resolveHold(resolution)).toBe(false);
   expect(await storage.get('effect', 'close:a.1')).toBeNull();
-  expect((await runtime.refunds.recordExternalRefund(resolution.paymentKey, proof(400, 'rest')))?.state).toBe('proven');
+  expect(await runtime.refunds.recordExternalRefund(resolution.paymentKey, proof(400, 'rest'))).toMatchObject({
+    ok: true,
+    reversal: { state: 'proven' },
+  });
   await f.sweep();
   expect(f.closed).toEqual(['a.1']);
   expect(await storage.openHolds(2)).toEqual([]);
+});
+
+it('treats a refusal without a reason as blocked', async () => {
+  const f = fixture();
+  f.handlers.fulfil = async () => ({ status: 'blocked' });
+  await f.runtime.startCheckout(input);
+  f.payments.push(listed());
+  expect(await f.runtime.settle('a.1')).toMatchObject({ fulfilled: false });
+  await f.sweep();
+  expect(await f.storage.openHolds(1)).toMatchObject([{ disposition: { hold: { reason: 'blocked', detail: 'delivery blocked' } } }]);
+  expect(f.alerts).toContain('payment_held');
+});
+
+it('keeps a delivered order when close and recovery follow a lost completion', async () => {
+  const f = fixture();
+  let delivered = false;
+  const events: string[] = [];
+  f.handlers.fulfil = async () => {
+    delivered = true;
+  };
+  f.handlers.close = async () => {
+    events.push('close');
+    if (!delivered) events.push('released');
+  };
+  const runtime = createPayments({
+    app: 'app',
+    storage: f.storage,
+    provider: f.provider,
+    handlers: f.handlers,
+    now: () => f.clock.ms,
+    refunds: {
+      async reversed() {
+        events.push('reversed');
+      },
+    },
+  });
+  await runtime.startCheckout(input);
+  f.payments.push(listed());
+  const commit = f.storage.commit.bind(f.storage);
+  f.storage.commit = async (rows) => {
+    if (rows.some((r) => r.type === 'effect' && r.task.kind === 'fulfil' && r.doneAtMs !== null)) throw Error('lost completion');
+    return commit(rows);
+  };
+  await expect(runtime.settle('a.1')).rejects.toThrow('lost completion');
+  f.storage.commit = commit;
+  expect(delivered).toBe(true);
+  expect((await runtime.refunds.recordExternalRefund(resolution.paymentKey, proof())).ok).toBe(true);
+  f.clock.ms += 6 * 60_000;
+  for (let n = 0; n < 2; n++) await runtime.runDue({ limit: 10, deadlineMs: f.clock.ms + 60_000 });
+  expect(events.sort()).toEqual(['close', 'reversed']);
 });

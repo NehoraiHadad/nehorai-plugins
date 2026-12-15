@@ -16,7 +16,8 @@ For a return already made use `refunds.recordExternalRefund`.
 Implement `close` to release a waiting order once per key. A checkout closed
 on holds waits for the last eligible hold to be dismissed or fully reversed.
 For a blocked winner only that payment decides closure. Both use reason `held`.
-A duplicate payment cannot close a delivered order. A handler can run again
+If delivery succeeded but completion was lost before a refund, both `close` and
+`reversed` may arrive in either order. Never move a delivered order in `close`. A handler can run again
 after a crash, so commit the key and the release together.
 
 ## Manual refunds and chargebacks

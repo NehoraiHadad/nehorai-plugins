@@ -85,7 +85,7 @@ export function deliveryStories(target: StorageSuiteTarget, { describe, it }: St
           await checkBlocked(w);
           const proof = { by: 'admin', amountMinor: 4900, currency: 'ILS', reference: 'return', evidence: 'receipt', effectiveAtMs: w.nowMs };
           const refund: Job = async (r) => {
-            assert.equal((await r.refunds.recordExternalRefund(paymentKey, proof))?.state, 'proven');
+            assert((await r.refunds.recordExternalRefund(paymentKey, proof)).ok);
             await w.runDueJob(r);
           };
           const worker = w.run(refund, pauses);

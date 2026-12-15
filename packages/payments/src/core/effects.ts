@@ -16,10 +16,10 @@ export interface EffectHandlers {
    * Give what was paid for. It applies whatever state the app's order is in, also after `close`:
    * a late payment of a `latePayment: 'grant'` order fulfils an order that was already closed.
    */
-  fulfil(paid: { key: string; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }): Promise<void | { status: 'blocked'; reason: string }>;
+  fulfil(paid: { key: string; checkoutId: string; order: Order; account: ProviderAccount; payment: ProviderPayment }): Promise<void | { status: 'blocked'; reason?: string }>;
   /**
-   * Release reservations when the order ends without delivery. It must only ever move an order
-   * that still waits for payment, never one `fulfil` already moved. Optional.
+   * Release only a waiting order. If completion was lost, close and reversed can both arrive
+   * in either order. Never move an order that was delivered, even after recovery.
    */
   close?(closed: { key: string; checkoutId: string; order: Order; reason: ClosedReason }): Promise<void>;
   /** Tell a person. Resolve only once the alert is known to be delivered. */

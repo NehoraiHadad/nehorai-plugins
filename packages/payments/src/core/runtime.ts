@@ -85,7 +85,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
 
     const { id: key, task } = claim.effect;
     let incomplete = false;
-    let blocked: string | undefined;
+    let blockedReason = 'delivery blocked';
     let result: GrantResult | null = null;
     try {
       switch (task.kind) {
@@ -102,12 +102,14 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
           const fact = (await storage.get('payment', paymentKey(account, payment.paymentId)))!;
           const d = fact.disposition;
           if (fullyReversed(fact) || (d.status === 'held' && d.hold.resolution?.action !== 'fulfilled')) {
-            blocked = 'delivery no longer authorized';
+            result = 'blocked';
           } else {
             const answer = await handlers.fulfil({ key, checkoutId, order, account, payment });
-            if (answer?.status === 'blocked') blocked = answer.reason;
+            if (answer?.status === 'blocked') {
+              result = 'blocked';
+              if (answer.reason?.trim()) blockedReason = answer.reason;
+            }
           }
-          if (blocked !== undefined) result = 'blocked';
           break;
         }
         case 'close': {
@@ -134,7 +136,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     // A lost commit answer must never turn a successful handler into a failed one.
     const completed = completeEffect(claim.effect, now(), result);
     const writes: PaymentsRecord[] = [completed];
-    if (blocked !== undefined) await finishBlocked(storage, completed, blocked, writes, now());
+    if (task.kind === 'fulfil' && result === 'blocked') await finishBlocked(storage, completed, blockedReason, writes, now());
     if (task.kind === 'reversed' && incomplete) {
       writes.push(
         alertEffect('recovery:' + key, { reason: 'recovery_incomplete', checkoutId: null, paymentId: null, detail: task.reversalId }, now())
