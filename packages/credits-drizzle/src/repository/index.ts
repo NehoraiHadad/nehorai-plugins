@@ -8,6 +8,7 @@ import type {
   DeductJournalInput,
   ICreditRepositoryLots,
   LotLedgerOptions,
+  LotSpec,
   ReverseLotInput,
   AddCreditsAtomicOptions,
   AddCreditsOutcome,
@@ -75,6 +76,7 @@ import {
   assertUnreferencedDirectTransaction,
   classifyDatabaseError,
   assertPublicJournalKey,
+  assertValidLotSpec,
   planLotCap,
   planLotReplace,
   planLotRemoval,
@@ -187,7 +189,11 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
 
   async getPurchaseLot(userId: string, paymentRef: string) {
     const ref = normalizePaymentRef(paymentRef)
-    return this.lotLedger === 'on' && ref ? header(this.db, userId, ref, true) : null
+    return this.lotLedger === 'on' && ref ? header(this.db, userId, ref, 'paymentRef') : null
+  }
+
+  async getSubscriptionLot(userId: string, grantKey: string) {
+    return this.lotLedger === 'on' ? header(this.db, userId, grantKey, 'grantKey') : null
   }
 
   async backfillLots(userId: string) {
@@ -342,7 +348,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
     })
   }
 
-  async grantSubscriptionCycle(input: OrderedSubscriptionGrant<GrantGuardRow>): Promise<GrantResult> {
+  async grantSubscriptionCycle(input: OrderedSubscriptionGrant<GrantGuardRow> & { lot?: LotSpec }): Promise<GrantResult> {
     const { userId, grantKey, tier, order, unlessExists } = input
     const idempotencyKey = subscriptionGrantKey(grantKey)
     return withLots(this.db, this.options, async (tx, lots) => {
@@ -359,6 +365,7 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
       if (!current) throw createUserNotFoundError(userId)
       const lastGrantOrder = nextGrantOrder(order, current.lastGrantOrder)
       if (!lastGrantOrder) return 'superseded'
+      if (input.lot !== undefined) assertValidLotSpec(input.lot)
 
       const { balance, expiredHoldBacking, monthlyLimit, journal } =
         planSubscriptionGrant(input, current.reserved, current.bonusCredits)
@@ -381,9 +388,9 @@ export class DrizzleCreditRepository implements ICreditRepository, ICreditReposi
       })
       await lots?.change(current, 'grantSubscriptionCycle', (plan, after) => planLotReplace(plan, {
         spendable: after.spendable, backing: after.backing,
-        grant: { spec: { funding: 'unknown' }, sourceType: 'subscription_cycle', sourceRef: grantKey },
+        grant: { spec: input.lot ?? { funding: 'unknown' }, sourceType: 'subscription_cycle', sourceRef: grantKey },
         reason: 'cycle_replaced', ref: grantKey,
-      }))
+      }), { grantKey })
       return 'granted'
     })
   }

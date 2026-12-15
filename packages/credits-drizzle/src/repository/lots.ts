@@ -17,7 +17,7 @@ import {
 } from '@nehorai/credits'
 import { withTx, type DrizzleLikeDB } from './db.js'
 import { lockUserCreditsIfPresent } from './ensure-user.js'
-import { ledger, savePlan } from './lot-storage.js'
+import { ledger, savePlan, type LotReference } from './lot-storage.js'
 
 function buckets(account: PortableUserCredits) {
   const { balance, expiredHoldBacking, bonusCredits } = account
@@ -48,10 +48,10 @@ export class LotWriter {
     account: PortableUserCredits,
     operation: string,
     apply?: (plan: LotPlan, after: LotBuckets) => LotPlan,
-    paymentRef?: string
+    reference?: LotReference
   ) {
     const plan = await this.start(account)
-    return this.finish(account.userId, operation, plan, apply, paymentRef)
+    return this.finish(account.userId, operation, plan, apply, reference)
   }
 
   async finish(
@@ -59,20 +59,20 @@ export class LotWriter {
     operation: string,
     plan: LotPlan,
     apply?: (plan: LotPlan, after: LotBuckets) => LotPlan,
-    paymentRef?: string
+    reference?: LotReference
   ) {
     const account = await lockUserCreditsIfPresent(this.tx, userId)
     if (!account) throw new Error('Missing lot account')
     const after = buckets(account)
     const applied = apply ? apply(plan, after) : plan
-    // A first purchase can also open legacy lots. Only the new grant belongs to the payment.
-    const purchase = paymentRef ? { id: applied.opened[plan.opened.length].id, ref: paymentRef } : undefined
+    // Skip any legacy lots from start(). A zero-credit cycle opens no lot.
+    const granted = applied.opened[plan.opened.length]
     const result = finishLotPlan(applied, after)
     const sums = lotSums(result.state)
     if (sums.spendable !== after.spendable || sums.backing !== after.backing || sums.bonus !== after.bonus) {
       throw new CreditError('Credit lots disagree with account', CreditErrorCode.DATABASE_ERROR, { userId })
     }
-    await savePlan(this.tx, userId, result, purchase)
+    await savePlan(this.tx, userId, result, reference && granted ? { id: granted.id, reference } : undefined)
     const { drift, anomalies } = result
     if (drift.length || anomalies.length) this.report = { userId, operation, drift, anomalies }
     return result

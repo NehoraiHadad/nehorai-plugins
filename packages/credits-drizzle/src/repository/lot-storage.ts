@@ -20,6 +20,7 @@ const headers = pgTable('credit_lots', {
   userId: uuid('user_id').notNull(),
   lotId: text('lot_id').notNull(),
   paymentRef: text('payment_ref'),
+  grantKey: text('grant_key'),
   header: jsonb('header').$type<LotHeader>().notNull(),
 })
 const events = pgTable('credit_lot_events', {
@@ -54,12 +55,12 @@ export async function header(
   db: DrizzleLikeDB,
   userId: string,
   id: string,
-  byPayment = false
+  by: 'lotId' | 'paymentRef' | 'grantKey' = 'lotId'
 ): Promise<LotHeader | null> {
   const [row] = await db
     .select()
     .from(headers)
-    .where(and(eq(headers.userId, userId), eq(byPayment ? headers.paymentRef : headers.lotId, id)))
+    .where(and(eq(headers.userId, userId), eq(headers[by], id)))
   return row?.header ?? null
 }
 
@@ -71,11 +72,13 @@ export async function event(db: DrizzleLikeDB, userId: string, key: string): Pro
   return row?.event ?? null
 }
 
+export type LotReference = { paymentRef: string } | { grantKey: string }
+
 export async function savePlan(
   tx: DrizzleLikeDB,
   userId: string,
   plan: LotPlan,
-  purchase?: { id: string; ref: string }
+  grant?: { id: string; reference: LotReference }
 ) {
   const { state, opened, closed } = plan
   await tx.insert(ledgers).values({ userId, state }).onConflictDoUpdate({ target: ledgers.userId, set: { state } })
@@ -85,7 +88,7 @@ export async function savePlan(
         userId,
         lotId: header.id,
         header,
-        paymentRef: purchase?.id === header.id ? purchase.ref : null,
+        ...(grant?.id === header.id ? grant.reference : {}),
       }))
     )
   }

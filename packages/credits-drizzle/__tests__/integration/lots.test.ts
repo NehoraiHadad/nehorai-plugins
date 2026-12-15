@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { sql } from 'drizzle-orm'
 import { CreditsService, lotSums, supportsLots, type LotDriftReport } from '@nehorai/credits'
@@ -7,14 +6,11 @@ import { checkLotValue } from '../../../credits/__tests__/helpers/lot-value.js'
 import { createDrizzleCreditRepository } from '../../src/index.js'
 import {
   describeIntegration,
-  setupDatabase,
-  teardownDatabase,
   newUserId,
   seedBalance,
   type TestDatabase,
 } from '../helpers/database.js'
-
-const migration = readFileSync(new URL('../../sql/0001_credit_lots.sql', import.meta.url), 'utf8')
+import { setupLotDatabase, teardownLotDatabase } from '../helpers/lot-database.js'
 
 describeIntegration('Postgres lots', () => {
   let ctx: TestDatabase
@@ -23,15 +19,9 @@ describeIntegration('Postgres lots', () => {
     createDrizzleCreditRepository(ctx.db, { lotLedger: 'on', onLotDrift: (report) => reports.push(report) })
 
   beforeAll(async () => {
-    ctx = await setupDatabase()
-    await ctx.pool.query(migration)
+    ctx = await setupLotDatabase()
   })
-  afterAll(async () => {
-    await ctx.pool.query(
-      'drop table if exists credit_lot_ledgers, credit_lots, credit_lot_events, credit_lot_draws'
-    )
-    await teardownDatabase(ctx)
-  })
+  afterAll(() => teardownLotDatabase(ctx))
   async function events(userId: string) {
     const result = await ctx.pool.query(
       'select event from credit_lot_events where user_id=$1 order by event_key',

@@ -5,15 +5,17 @@ create table public.credit_lot_ledgers (
 );
 
 create table public.credit_lots (
-  user_id uuid not null,
+  user_id uuid not null references public.credit_balances(user_id) on delete cascade,
   lot_id text not null,
   payment_ref text unique,
+  grant_key text,
+  unique (user_id, grant_key),
   header jsonb not null,
   primary key (user_id, lot_id)
 );
 
 create table public.credit_lot_events (
-  user_id uuid not null,
+  user_id uuid not null references public.credit_balances(user_id) on delete cascade,
   event_key text not null,
   event jsonb not null,
   primary key (user_id, event_key)

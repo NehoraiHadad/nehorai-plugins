@@ -137,7 +137,7 @@ export async function addCreditsV2(
         await lots?.change(credits, 'addCredits', plan => planLotGrant(plan, {
           bucket: 'bonus', credits: amount, spec: options?.lot ?? { funding: 'unknown' },
           sourceType: paymentRef ? 'purchase' : 'admin', sourceRef: paymentRef ?? null,
-        }), paymentRef)
+        }), paymentRef ? { paymentRef } : undefined)
         const journalMetadata = {
           ...(paymentRef ? { paymentRef } : {}),
           ...(options?.metadata ?? {}),
