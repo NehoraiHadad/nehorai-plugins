@@ -162,11 +162,12 @@ export interface CheckoutPayments {
    * listed twice. Says nothing of whether each row could be read: see `unreadable`.
    */
   complete: boolean;
-  /** Rows that could not be read as a payment: each may be ours. */
+  /** Rows that could not be read as a payment, and valid attempts payments/get could not read whole. */
   unreadable: number;
   /**
    * The ids of those rows that read as another checkout's (another reference) with a readable id:
-   * each may be a version of the payment it names. Any other unreadable row may be an attempt of
+   * each may be a version of the payment it names. Also the ids of valid attempts of ours that
+   * payments/get could not read whole. Any other unreadable row may be an attempt of
    * ours, of any payment, so `unreadable > unreadableIds.length` decides no money outcome.
    */
   unreadableIds: string[];

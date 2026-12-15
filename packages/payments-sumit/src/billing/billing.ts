@@ -335,10 +335,15 @@ export class SumitBilling {
       offset += PAGE_ROWS;
     }
     // A listing leaves out the authorization number, which is what proves an approval. A payment
-    // that cannot be read whole stays as listed, and checkoutOutcome then says unknown.
+    // that cannot be read whole stays as listed, and counts as an unreadable version of itself:
+    // checkoutOutcome then says unknown.
     for (const id of attemptsToRead(reference, payments)) {
       const whole = await this.getPaymentUnsafe(id);
       if (whole.ok) payments = withWholePayment(payments, whole.value);
+      else {
+        unreadable++;
+        unreadableIds.push(id);
+      }
     }
     return providerOk({ listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) }, complete, unreadable, unreadableIds, ...classifyCheckoutPayments(reference, payments) });
   }

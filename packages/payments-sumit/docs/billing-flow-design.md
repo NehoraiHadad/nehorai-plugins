@@ -197,10 +197,9 @@ copied time, a bound of 0 valid.
 
 ## Open, from the live probes
 
-- Does the page stay payable after a successful payment (a second charge on one reference)?
-- Does an approved page payment carry our reference in `Payment.ExternalIdentifier`, as the
-  declined ones do? (`checkoutOutcome` relies on it; recorded for declines only.)
-- `payments/get` after a paid page: `ValidPayment`, document, customer, saved card and expiry.
+Answered on 2026-12-15 (checklist section 1): the page closes after a successful payment, and the
+approved payment carries our reference, a document, the customer and the saved card.
+
 - `recurring/charge` with `PaymentMethod: { ID }` and `Date_Start` ahead: charged today or
   not, the item's status, the answer's shape (`Payment` null?), and that it charges the pinned
   method.

@@ -44,13 +44,13 @@ const unclearWhy = (p: SumitBillingPayment) => paymentContradiction(p) ?? (judge
 const isCleanStandingOrderPayment = (p: SumitBillingPayment) => p.recurringItemIds.length > 0 && p.reference === null && paymentContradiction(p, { listed: true }) === undefined;
 
 /**
- * Attempts of ours the listing shows as valid without their authorization number (payments/list
- * leaves it out, recorded 2026-12-15): payments/get must be read for each before it is judged. An
- * id listed in versions that differ is undecided whatever a second read says.
+ * Attempts of ours the listing shows as valid: payments/get is read for each before it is judged,
+ * whatever its row states (payments/list leaves out the authorization number, recorded
+ * 2026-12-15). An id listed in versions that differ is undecided whatever a second read says.
  */
 export function attemptsToRead(reference: string, payments: readonly SumitBillingPayment[]): string[] {
   const differ = differingIds(payments);
-  return [...new Set(payments.filter((p) => p.reference === reference && p.validPayment && p.authNumber === null && !differ.has(p.paymentId)).map((p) => p.paymentId))];
+  return [...new Set(payments.filter((p) => p.reference === reference && p.validPayment && !differ.has(p.paymentId)).map((p) => p.paymentId))];
 }
 
 /**

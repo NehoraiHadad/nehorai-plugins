@@ -232,6 +232,11 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
       expect(o.status, JSON.stringify(second)).toBe('unknown');
       if (o.status === 'unknown') expect(o.candidates.map((p) => p.paymentId)).toContain('2757603165');
     }
+    // A row that states an approval is read whole all the same: its word alone decides nothing.
+    for (const second of [{ status: 500, body: 'down' }, envelope({ Payment: { ...liveBillingApproval, ValidPayment: false } })]) {
+      const stated = await recorder(envelope(listData([liveBillingApproval])), second).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
+      expect(stated.ok && checkoutOutcome(stated.value, AMOUNT)).toMatchObject({ status: 'unknown', candidates: expect.arrayContaining([expect.objectContaining({ paymentId: '2757603165' })]) });
+    }
     // A document the row does state must be the same one.
     const row = { ...liveBillingApproval, AuthNumber: null, DocumentID: 5 };
     const res = await recorder(envelope(listData([row])), envelope({ Payment: liveBillingApproval })).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
