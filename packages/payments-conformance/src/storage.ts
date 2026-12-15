@@ -1,4 +1,3 @@
-import { initialBalance } from '@nehorai/payments/core';
 /**
  * The suite every PaymentsStorage adapter passes before an app uses it.
  *
@@ -10,9 +9,11 @@ import { initialBalance } from '@nehorai/payments/core';
  * It takes the test runner's `describe` and `it`, so it has no runner dependency.
  */
 import assert from 'node:assert/strict';
+import { refundBoundaries } from './refund-boundaries.js';
 import { reversalStories } from './reversal-stories.js';
 import { subscriptions } from './subscription-stories.js';
 import {
+  initialBalance,
   claimEffect,
   completeEffect,
   failEffect,
@@ -24,7 +25,8 @@ import {
   type Scan,
   type Subscriber,
   type Subscription,
-  type SubscriptionStorage, type ReversalStorage,
+  type SubscriptionStorage,
+  type ReversalStorage,
 } from '@nehorai/payments/core';
 import { DAY, everyInterleaving, HOUR, MINUTE, toEnd, World, type Party } from './storage-world.js';
 
@@ -94,7 +96,8 @@ const effect = (id: string, over: Partial<Effect> = {}): Effect => ({
   ...over,
 });
 const held = (id: string, heldAtMs: number, over: Partial<PaymentFact> = {}): PaymentFact => ({
-  ...initialBalance(true), type: 'payment',
+  ...initialBalance(true),
+  type: 'payment',
   id,
   version: 1,
   account: ACCOUNT,
@@ -189,7 +192,8 @@ const next = <R extends PaymentsRecord>(record: R, change: Partial<R> = {}): R =
 const ids = (records: Array<{ id: string }>) => records.map((record) => record.id);
 
 export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, it: define }: StorageTestApi): void {
-  reversalStories(target, {describe,it:define});
+  refundBoundaries(target, { describe, it: define });
+  reversalStories(target, { describe, it: define });
   subscriptions(target, { describe, it: define });
   const it = (name: string, fn: () => Promise<void>) => define(name, fn, target.timeoutMs ?? 120_000);
   const stored = async (...records: PaymentsRecord[]) => {
