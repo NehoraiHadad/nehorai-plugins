@@ -4,13 +4,13 @@ Postgres storage (`SubscriptionStorage` and `PaymentsStorage`) for `@nehorai/pay
 Run the exported SQL files in order, each once, in one transaction, as the migration owner:
 
 - `@nehorai/payments-postgres/sql/0001_payments_core.sql`
-- `@nehorai/payments-postgres/sql/0002_payments_subscriptions.sql`
+- `@nehorai/payments-postgres/sql/0002_payments_subscriptions.sql` only for apps that use subscriptions
 - `@nehorai/payments-postgres/sql/0003_payments_reversals.sql`
 
-Migration 0003 is required even without a reversal handler.
+Migration 0003 is required even without a reversal handler. Checkout-only apps run 0003 directly after 0001.
 
 Keep `payments_core` outside PostgREST's exposed schemas.
-Only the eleven `public.payments_core_*` functions need to be reachable.
+Only the `public.payments_core_*` functions need to be reachable (nine for checkout only, twelve with subscriptions).
 
 The functions use `SECURITY DEFINER` so the server can call them without access
 to the table. They run as its owner with an empty search path. RLS is enabled
@@ -41,7 +41,7 @@ const storage = createPostgresPaymentsStorage(async (fn, args) => {
 ## Drizzle with node-postgres
 
 Bind the records array as a single JSON string cast to `jsonb` so the driver
-doesn't encode it as a Postgres array. The six list functions return
+doesn't encode it as a Postgres array. The list functions return
 `SETOF jsonb`. Collect all their rows, including zero rows for an empty list.
 
 ```ts
@@ -51,6 +51,7 @@ const lists = new Set([
   'payments_core_due_checkouts',
   'payments_core_due_effects',
   'payments_core_open_holds',
+  'payments_core_subscribers_with_open_owed',
   'payments_core_due_subscribers',
   'payments_core_due_pending',
   'payments_core_due_reversals',

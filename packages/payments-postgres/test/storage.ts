@@ -14,6 +14,7 @@ const SETOF_FUNCTIONS = new Set([
   'payments_core_due_checkouts',
   'payments_core_due_effects',
   'payments_core_open_holds',
+  'payments_core_subscribers_with_open_owed',
   'payments_core_due_subscribers',
   'payments_core_due_pending',
   'payments_core_due_reversals',

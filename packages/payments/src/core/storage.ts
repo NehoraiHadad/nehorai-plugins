@@ -1,5 +1,14 @@
+import type { Subscriber } from './subscriptions.js';
 import type { Reversal } from './reversals.js';
 import type { Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordType } from './records.js';
+
+export function oldestOpenOwed(subscriber: Subscriber): number | null {
+  let oldest: number | null = null;
+  for (const entry of subscriber.owed) {
+    if (!entry.resolution && (oldest === null || entry.openedAtMs < oldest)) oldest = entry.openedAtMs;
+  }
+  return oldest;
+}
 
 /**
  * Where the core keeps its records. Small on purpose: every guarantee of the core rests on

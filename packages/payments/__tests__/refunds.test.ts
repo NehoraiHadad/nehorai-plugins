@@ -43,7 +43,7 @@ it('preserves legacy checkout evidence when an operator dismisses an unclear hol
   const legacy = (await f.storage.get('payment', paymentKey))!;
   for (const field of Object.keys(initialBalance(true))) Reflect.deleteProperty(legacy, field);
   expect(await f.storage.commit([{ ...legacy, version: legacy.version + 1 }])).toBe(true);
-  expect(await f.runtime.resolveHold({ paymentKey, action: 'dismissed', by: 'staff', note: 'reviewed' })).toBe(true);
+  expect((await f.runtime.resolveHold({ paymentKey, action: 'dismissed', by: 'staff', note: 'reviewed' })).ok).toBe(true);
   expect(accepted(await f.runtime.refunds.recordExternalRefund(paymentKey, proof())).state).toBe('proven');
 });
 
@@ -126,11 +126,11 @@ it('keeps a partial hold open, blocks resolution and claims each document once',
   const key = 'sim:test:2';
   const hold = { by: 'staff', paymentKey: key, note: 'review' };
   const r = accepted(await api.requestRefund({ ...request, paymentKey: key, amountMinor: 120 }));
-  expect(await runtime.resolveHold({ ...hold, action: 'dismissed' })).toBe(false);
+  expect((await runtime.resolveHold({ ...hold, action: 'dismissed' })).ok).toBe(false);
   await api.claimRefund(r.id, 'one');
   await api.recordProof(r.id, 'proven', proof(120));
   expect(await storage.openHolds(5)).toHaveLength(1);
-  expect(await runtime.resolveHold({ ...hold, action: 'dismissed' })).toBe(false);
+  expect((await runtime.resolveHold({ ...hold, action: 'dismissed' })).ok).toBe(false);
   const next = accepted(await api.recordExternalRefund(key, proof(380, 'return-2')));
   expect(await storage.openHolds(5)).toHaveLength(0);
   expect(await storage.get('effect', 'reversed:' + next.id)).toBeNull();
@@ -147,6 +147,7 @@ it('allows only a later proven checkout payment to be refunded', async () => {
   f.clock.ms += 100 * DAY;
   await f.runtime.settle('a.1');
   expect(await f.storage.get('payment', paymentKey)).toMatchObject({ succeeded: false });
+  expect(await f.runtime.openHolds(1)).toMatchObject({ rows: [{ proven: false, reason: 'unclear' }], more: false });
   expect(await f.runtime.refunds.requestRefund(request)).toEqual({ ok: false, reason: 'refused' });
   const legacy = (await f.storage.get('payment', paymentKey))!;
   for (const field of Object.keys(initialBalance(true))) Reflect.deleteProperty(legacy, field);
@@ -155,11 +156,18 @@ it('allows only a later proven checkout payment to be refunded', async () => {
   await f.runtime.settle('a.1');
   expect(await f.runtime.refunds.requestRefund(request)).toMatchObject({ ok: true, reversal: { state: 'requested' } });
   expect(await f.storage.get('payment', paymentKey)).toMatchObject({ ...initialBalance(true), reservedMinor: 500 });
+  expect((await f.runtime.openHolds(1)).rows[0].proven).toBe(true);
 });
 
 it('records actual excess loss once, never offers a negative amount and alerts on incomplete recovery', async () => {
   const { api, fact, clock, storage, provider, handlers, alerts } = await sale();
   const effects: ReversedTask[] = [];
+  const report = handlers.alert;
+  handlers.alert = async (alert) => {
+    expect(alert).toMatchObject({ subjectId: 'buyer', orderId: 'a', orderKind: 'pack', paymentId: '1' });
+    expect(alert).not.toHaveProperty('order');
+    await report(alert);
+  };
   const runtime = createPayments({
     app: 'app',
     storage,

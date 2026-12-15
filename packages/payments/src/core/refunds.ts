@@ -86,7 +86,7 @@ function conflicting(f: PaymentFact) {
 }
 
 function reminder(r: Reversal, reason: 'reversal_due' | 'reversal_conflict', now: number, prefix = '') {
-  return alertEffect(`${prefix}${reason}:${r.id}:${r.version}`, { reason, checkoutId: null, paymentId: null, detail: r.id }, now);
+  return alertEffect(`${prefix}${reason}:${r.id}:${r.version}`, { reason, paymentKey: r.paymentKey, checkoutId: null, paymentId: null, detail: r.id }, now);
 }
 
 export async function remindOperators(storage: PaymentsStorage, now: number, limit: number) {

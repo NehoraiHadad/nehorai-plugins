@@ -126,6 +126,8 @@ export interface PendingPayment {
 }
 
 export interface SubscriptionStorage extends PaymentsStorage {
+  /** One subscriber per result, ordered by their oldest unresolved obligation. */
+  subscribersWithOpenOwed(limit: number): Promise<Subscriber[]>;
   dueSubscribers(nowMs: number, limit: number): Promise<Subscriber[]>;
   duePending(nowMs: number, limit: number): Promise<PendingPayment[]>;
   subscribersByCustomer(account: ProviderAccount, customerId: string): Promise<Subscriber[]>;

@@ -5,6 +5,7 @@
  * functions that decide. No provider, database or framework is named here, and nothing here
  * grants anything: handlers deliver the effects a decision records.
  */
+export type { AttentionPage, HoldRow, OwedRow } from './attention.js';
 export * from './records.js';
 export * from './reversals.js';
 export * from './storage.js';
@@ -31,6 +32,7 @@ export {
 export { EFFECT_ALERT_TRIES, claimEffect, completeEffect, failEffect, type EffectHandlers } from './effects.js';
 export type { CheckoutProvider } from './provider.js';
 export * from './runtime.js';
+export type { HoldResult, HoldRefusal } from './holds.js';
 export { InMemoryPaymentsStorage } from './memory.js';
 export type * from './subscriptions.js';
 export { israelDate, israelTime, periodAt, periodEnd, scheduleFor } from './periods.js';

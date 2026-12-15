@@ -5,6 +5,25 @@ import { effect, exerciseStorage, migrations, storageFor } from './storage.js';
 const connectionString = process.env.PAYMENTS_TEST_DATABASE_URL;
 const storage = (client: pg.Client) => storageFor((sql, params) => client.query<{ value: unknown }>(sql, params));
 
+it.skipIf(!connectionString)('upgrades checkout-only apps from 0001 to 0003 without 0002', async () => {
+  const client = new pg.Client({ connectionString });
+  await client.connect();
+  try {
+    await client.query('begin');
+    await client.query(migrations[0]);
+    const db = storage(client);
+    expect(await db.commit([effect('before')])).toBe(true);
+    await client.query(migrations[2]);
+    expect(await db.get('effect', 'before')).toEqual(effect('before'));
+    expect(await db.dueReversals(1, 1)).toEqual([]);
+    expect(await db.reversalsForPayment('payment')).toEqual([]);
+    expect(await db.subscribersWithOpenOwed(1)).toEqual([]);
+  } finally {
+    await client.query('rollback');
+    await client.end();
+  }
+});
+
 describe.skipIf(!connectionString)('Postgres', () => {
   const owner = new pg.Client({ connectionString });
   const other = new pg.Client({ connectionString });
@@ -33,10 +52,12 @@ describe.skipIf(!connectionString)('Postgres', () => {
           drop function if exists public.payments_core_commit(jsonb), public.payments_core_get(text,text),
             public.payments_core_latest_checkout(text), public.payments_core_due_checkouts(bigint,integer),
             public.payments_core_due_effects(bigint,integer), public.payments_core_open_holds(integer),
+            public.payments_core_subscribers_with_open_owed(integer),
             public.payments_core_due_subscribers(bigint,integer), public.payments_core_due_pending(bigint,integer),
             public.payments_core_due_reversals(bigint,integer), public.payments_core_reversals_for_payment(text),
             public.payments_core_subscribers_by_customer(text,text,text);
           drop table if exists payments_core.records;
+          drop function if exists payments_core.oldest_open_owed(jsonb);
           drop schema if exists payments_core;
         `);
       }
@@ -78,6 +99,7 @@ describe.skipIf(!connectionString)('Postgres', () => {
           () => client.dueCheckouts(1, 2),
           () => client.dueEffects(1, 2),
           () => client.openHolds(2),
+          () => client.subscribersWithOpenOwed(2),
           () => client.dueSubscribers(1, 2),
           () => client.duePending(1, 2),
           () => client.dueReversals(1, 2),
@@ -87,7 +109,7 @@ describe.skipIf(!connectionString)('Postgres', () => {
         if (role === 'service_role') {
           const results = [];
           for (const call of calls) results.push(await call());
-          expect(results).toEqual([true, effect('a'), null, [], [effect('a')], [], [], [], [], [], []]);
+          expect(results).toEqual([true, effect('a'), null, [], [effect('a')], [], [], [], [], [], [], []]);
         } else {
           for (const call of calls) await expect(call()).rejects.toMatchObject({ code: '42501' });
         }

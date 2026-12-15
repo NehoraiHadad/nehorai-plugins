@@ -1,5 +1,5 @@
 import { closeEffect } from './decide.js';
-import { alertEffect } from './effects.js';
+import { orderIds, alertEffect } from './effects.js';
 import { paymentKey, type Effect, type PaymentFact, type PaymentsRecord } from './records.js';
 import { fullyReversed, normalizePayment } from './reversals.js';
 import type { PaymentsStorage } from './storage.js';
@@ -40,7 +40,7 @@ export async function finishBlocked(db: PaymentsStorage, effect: Effect, detail:
       version: fact.version + 1,
       disposition: { status: 'held', hold: { reason: 'blocked', attempt: task.attempt ?? 1, detail, heldAtMs: now, resolution: null } },
     },
-    alertEffect('blocked:' + effect.id, { reason: 'payment_held', checkoutId: task.checkoutId, paymentId, detail }, now)
+    alertEffect('blocked:' + effect.id, { ...orderIds(task.order), reason: 'payment_held', checkoutId: task.checkoutId, paymentId, detail }, now)
   );
 }
 
@@ -51,6 +51,7 @@ export async function reportLateDelivery(db: PaymentsStorage, effect: Effect, no
   const alert = alertEffect(
     'delivery-conflict:' + effect.id,
     {
+      ...orderIds(task.order),
       reason: 'delivery_conflict',
       checkoutId: task.checkoutId,
       paymentId: task.payment.paymentId,

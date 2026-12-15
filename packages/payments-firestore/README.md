@@ -33,11 +33,13 @@ One top-level collection per record type under `<collection>` (default `payments
 | `attempt` | `<prefix>_attempts` | _(none — point lookups only)_ |
 | `payment` | `<prefix>_payments` | `openHoldAtMs` (set only for unresolved holds; omitted otherwise) |
 | `effect` | `<prefix>_effects` | `dueAtMs` (omitted when `null`) |
-| `subscriber` | `<prefix>_subscribers` | `provider`, `merchantAccount`, `customerIds` (derived from `subscriptions`, omitted when empty), `nextCheckAtMs` (omitted when `null`) |
+| `subscriber` | `<prefix>_subscribers` | `provider`, `merchantAccount`, `openOwedAtMs` (oldest unresolved entry, omitted when empty), `customerIds` (derived from `subscriptions`, omitted when empty), `nextCheckAtMs` (omitted when `null`) |
 | `scan` | `<prefix>_scans` | _(none — point lookups only)_ |
 | `reversal` | `<prefix>_reversals` | `paymentKey`, `nextCheckAtMs` (omitted when `null`) |
 | `reversalClaim` | `<prefix>_reversal_claims` | none |
 | `pending` | `<prefix>_pending` | `nextCheckAtMs` (omitted when `null`) |
+
+Existing subscriber documents need a rewrite through the adapter to index any open owed entries from earlier versions.
 
 Every document stores the full record as a JSON string in the `record` field (the sole source of truth, so nested arrays inside `order.details` round-trip intact) alongside only the top-level fields needed for queries.
 

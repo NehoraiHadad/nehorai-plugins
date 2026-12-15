@@ -4,6 +4,15 @@ import { key, type SubscriptionWorld } from './subscription-world.js';
 export async function checkLedger(w: SubscriptionWorld) {
   const db = w.storage;
   const s = await w.buyer();
+  for (const entry of s.owed) {
+    const notices = [...w.alerts.values()].filter((a) => a.owedKind === entry.kind && a.paymentKey === entry.paymentKey);
+    assert.equal(notices.length, 1, 'each obligation must reach one alert key');
+    assert.equal(notices[0].subjectId, s.id);
+    assert.equal(notices[0].orderKind, 'subscription_first');
+    const fact = await db.get('payment', entry.paymentKey);
+    const sub = s.subscriptions[fact!.subscription!.sequence - 1];
+    assert.equal(notices[0].orderId, (await db.get('checkout', sub.firstCheckoutId))!.order.id);
+  }
   const admissions = new Set<string>();
   assert.equal(w.fulfilled.size, 0, 'ordinary fulfil granted a subscription');
   const scan = await db.get('scan', 'sim:test');

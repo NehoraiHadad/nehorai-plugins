@@ -4,14 +4,32 @@ import { account, fixture, input, listed, order, proof } from './runtime-fixture
 
 const resolution = { paymentKey: 'sim:test:1', action: 'fulfilled', by: 'operator', note: 'checked' } as const;
 
+it.each([[499, 'ILS', 'wrong_amount'], [501, 'ILS', 'wrong_amount'], [500, 'USD', 'wrong_currency']] as const)(
+  'refuses manual delivery of %i %s', async (amount, currency, reason) => {
+    const f = fixture();
+    await f.runtime.startCheckout(input);
+    const row = listed('1', amount);
+    row.payment.currency = currency;
+    f.payments.push(row);
+    await f.runtime.settle('a.1');
+    expect(await f.runtime.resolveHold(resolution)).toEqual({ ok: false, reason });
+    expect(await f.storage.openHolds(2)).toHaveLength(1);
+    expect(await f.storage.get('effect', 'fulfil:' + resolution.paymentKey)).toBeNull();
+  }
+);
+
 it('resolves one of two holds atomically with its grant, even when two people act together', async () => {
   const { runtime, payments, storage, sweep, grants, clock } = fixture();
   await runtime.startCheckout(input);
-  payments.push(listed('1', 499), listed('2', 499));
+  for (const id of ['1', '2']) {
+    const row = listed(id);
+    row.payment.customerId = id;
+    payments.push(row);
+  }
   await runtime.settle('a.1');
   const keys = (await storage.openHolds(10)).map(({ id }) => id);
   expect(keys).toHaveLength(2);
-  const results = await Promise.all(keys.map((paymentKey) => runtime.resolveHold({ ...resolution, paymentKey })));
+  const results = await Promise.all(keys.map(async (paymentKey) => (await runtime.resolveHold({ ...resolution, paymentKey })).ok));
   expect(results.filter(Boolean)).toHaveLength(1);
   const winner = keys[results.indexOf(true)]!;
   const loser = keys[results.indexOf(false)]!;
@@ -22,13 +40,13 @@ it('resolves one of two holds atomically with its grant, even when two people ac
   expect(await storage.dueEffects(clock.ms, 10)).toMatchObject([
     {
       id: `fulfil:${winner}`,
-      task: { kind: 'fulfil', checkoutId: 'a.1', order, account, payment: { amountMinor: 499 } },
+      task: { kind: 'fulfil', checkoutId: 'a.1', order, account, payment: { amountMinor: 500 } },
     },
   ]);
   await sweep();
   expect([...grants.values()]).toEqual([order]);
   expect(await runtime.settle('a.1')).toMatchObject({ fulfilled: true, checkout: { state: 'paid' } });
-  expect(await runtime.resolveHold({ ...resolution, paymentKey: winner, action: 'dismissed' })).toBe(false);
+  expect((await runtime.resolveHold({ ...resolution, paymentKey: winner, action: 'dismissed' })).ok).toBe(false);
 });
 
 it('refuses another fulfilment but can record a refund already made', async () => {
@@ -37,11 +55,11 @@ it('refuses another fulfilment but can record a refund already made', async () =
   payments.push(listed('1'), listed('2'));
   await runtime.settle('a.1');
   const duplicate = { ...resolution, paymentKey: 'sim:test:2' };
-  expect(await runtime.resolveHold(duplicate)).toBe(false);
+  expect((await runtime.resolveHold(duplicate)).ok).toBe(false);
   // @ts-expect-error A note cannot establish a refund, including from untyped callers.
-  expect(await runtime.resolveHold({ ...duplicate, action: 'refunded' })).toBe(false);
+  expect((await runtime.resolveHold({ ...duplicate, action: 'refunded' })).ok).toBe(false);
   expect(await runtime.refunds.recordExternalRefund(duplicate.paymentKey, proof())).toMatchObject({ ok: true });
-  expect(await runtime.resolveHold({ ...duplicate, action: 'dismissed' })).toBe(false);
+  expect((await runtime.resolveHold({ ...duplicate, action: 'dismissed' })).ok).toBe(false);
   expect(await storage.openHolds(10)).toEqual([]);
   expect(await storage.get('payment', duplicate.paymentKey)).toMatchObject({
     disposition: { hold: { resolution: { action: 'refunded' } } },
@@ -67,9 +85,9 @@ it('requires a checkout for a grant but can dismiss a hold without one', async (
       recordedAtMs: clock.ms,
     },
   ]);
-  expect(await runtime.resolveHold(resolution)).toBe(false);
+  expect((await runtime.resolveHold(resolution)).ok).toBe(false);
   expect(await storage.dueEffects(clock.ms, 10)).toEqual([]);
-  expect(await runtime.resolveHold({ ...resolution, action: 'dismissed' })).toBe(true);
+  expect((await runtime.resolveHold({ ...resolution, action: 'dismissed' })).ok).toBe(true);
 });
 
 it('cannot grant from an earlier page superseded by a new checkout', async () => {
@@ -83,7 +101,7 @@ it('cannot grant from an earlier page superseded by a new checkout', async () =>
   expect(await runtime.startCheckout(input)).toEqual({ status: 'redirect', url: 'https://pay.example/pack/a.2' });
   payments.push(listed());
   await runtime.settle('a.1');
-  expect(await runtime.resolveHold(resolution)).toBe(false);
+  expect((await runtime.resolveHold(resolution)).ok).toBe(false);
   expect(grants.size).toBe(0);
 });
 
@@ -95,15 +113,16 @@ it('reopens a failed manual fulfilment and reports only the successful retry as 
     if (attempts.length === 1) return { status: 'blocked', reason: 'stock lock expired' };
   };
   await f.runtime.startCheckout(input);
-  f.payments.push(listed('1', 499));
+  f.payments.push(listed('1'), listed('1', 500, 'declined'));
+  f.clock.ms += 10 * 24 * 60 * 60_000;
   await f.runtime.settle('a.1');
-  expect(await f.runtime.resolveHold(resolution)).toBe(true);
+  expect((await f.runtime.resolveHold(resolution)).ok).toBe(true);
   await f.sweep();
   expect(await f.storage.openHolds(2)).toMatchObject([
     { disposition: { hold: { reason: 'blocked', detail: 'stock lock expired', resolution: null } } },
   ]);
   expect(await f.runtime.settle('a.1')).toMatchObject({ fulfilled: false });
-  expect(await f.runtime.resolveHold(resolution)).toBe(true);
+  expect((await f.runtime.resolveHold(resolution)).ok).toBe(true);
   await f.sweep();
   expect(new Set(attempts).size).toBe(2);
   expect(await f.runtime.settle('a.1')).toMatchObject({ fulfilled: true });
@@ -120,13 +139,13 @@ it('waits for the last hold and closes once even if two operators finish togethe
     f.runtime.resolveHold({ ...resolution, action: 'dismissed' }),
     f.runtime.refunds.recordExternalRefund('sim:test:2', proof(499)),
   ]);
-  expect(dismissed).toBe(true);
+  expect(dismissed.ok).toBe(true);
   expect(refund).toMatchObject({ ok: true, reversal: { state: 'proven' } });
   await f.sweep();
   expect(f.closed).toEqual(['a.1']);
   f.payments.push(listed('3'));
   await f.runtime.settle('a.1');
-  expect(await f.runtime.resolveHold({ ...resolution, paymentKey: 'sim:test:3' })).toBe(false);
+  expect((await f.runtime.resolveHold({ ...resolution, paymentKey: 'sim:test:3' })).ok).toBe(false);
   expect(f.grants.size).toBe(0);
 });
 
@@ -139,7 +158,7 @@ it('closes a paid order after a blocked grant and full proof without needing rec
   f.payments.push(listed());
   expect(await runtime.settle('a.1')).toMatchObject({ fulfilled: false });
   expect(await runtime.refunds.recordExternalRefund(resolution.paymentKey, proof(100))).toMatchObject({ ok: true, reversal: { state: 'proven' } });
-  expect(await runtime.resolveHold(resolution)).toBe(false);
+  expect((await runtime.resolveHold(resolution)).ok).toBe(false);
   expect(await storage.get('effect', 'close:a.1')).toBeNull();
   expect(await runtime.refunds.recordExternalRefund(resolution.paymentKey, proof(400, 'rest'))).toMatchObject({
     ok: true,

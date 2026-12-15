@@ -9,6 +9,7 @@
  * It takes the test runner's `describe` and `it`, so it has no runner dependency.
  */
 import assert from 'node:assert/strict';
+import { attentionStories } from './attention-stories.js';
 import { deliveryStories } from './delivery-stories.js';
 import { refundBoundaries } from './refund-boundaries.js';
 import { reversalStories } from './reversal-stories.js';
@@ -192,6 +193,7 @@ const next = <R extends PaymentsRecord>(record: R, change: Partial<R> = {}): R =
 const ids = (records: Array<{ id: string }>) => records.map((record) => record.id);
 
 export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, it: define }: StorageTestApi): void {
+  attentionStories(target, { describe, it: define });
   deliveryStories(target, { describe, it: define });
   refundBoundaries(target, { describe, it: define });
   reversalStories(target, { describe, it: define });
@@ -382,6 +384,22 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       assert.deepEqual(ids(await storage.dueEffects(failed.dueAtMs!, 10)), ['a', 'c', 'b']);
       await storage.commit([completeEffect(failed, T)]);
       assert.deepEqual(ids(await storage.dueEffects(T + DAY, 10)), ['a', 'c']);
+    });
+
+    it('lists subscribers by oldest open obligation and removes the last resolved one', async () => {
+      const entry = subscriber('a').owed[0];
+      const done = { ...entry, resolution: { by: 'op', note: 'handled', atMs: T } };
+      const a = subscriber('a', { erasedAtMs: T, owed: [{ ...entry, openedAtMs: T + 1 }, { ...entry, paymentKey: 'other', openedAtMs: T - 1 }] });
+      const b = subscriber('b');
+      const db = await stored(b, a, subscriber('c', { owed: [done] }), subscriber('d', { owed: [] }));
+      assert.deepEqual(await db.subscribersWithOpenOwed(0), []);
+      assert.deepEqual(await db.subscribersWithOpenOwed(1), [a]);
+      assert.deepEqual(await db.subscribersWithOpenOwed(5), [a, b]);
+      const changed = next(a, { owed: [a.owed[0], { ...a.owed[1], resolution: done.resolution }] });
+      assert(await db.commit([changed]));
+      assert.deepEqual(await db.subscribersWithOpenOwed(5), [b, changed]);
+      assert(await db.commit([next(changed, { owed: [done] })]));
+      assert.deepEqual(await db.subscribersWithOpenOwed(5), [b]);
     });
 
     it('lists holds nobody resolved, longest held first', async () => {

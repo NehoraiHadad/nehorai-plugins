@@ -5,7 +5,7 @@
 import type { Plan } from './subscriptions.js';
 import type { MutationResult } from '../types/provider-result.js';
 import { closeEffect, DEFAULT_CHECKOUT_POLICY, hasUndecidedPayment, type CheckoutPolicy } from './decide.js';
-import { alertEffect } from './effects.js';
+import { orderIds, alertEffect } from './effects.js';
 import { checkoutReference, type Checkout, type Json, type Order, type PaymentsRecord, type ProviderAccount, type ProviderAttempt } from './records.js';
 
 export interface OpenCheckoutInput {
@@ -152,7 +152,7 @@ export function recordPage(
   const writes: PaymentsRecord[] = undecided ? [answered] : [refused, answered, closeEffect(refused, nowMs)];
   if (answer.ok) {
     const detail = `the page asks for ${answer.value.amountMinor} ${answer.value.currency}, not ${checkout.order.amountMinor} ${checkout.order.currency}`;
-    writes.push(alertEffect(`page:${checkout.id}`, { reason: 'wrong_page', checkoutId: checkout.id, paymentId: null, detail }, nowMs));
+    writes.push(alertEffect(`page:${checkout.id}`, { ...orderIds(checkout.order), reason: 'wrong_page', checkoutId: checkout.id, paymentId: null, detail }, nowMs));
   }
   return { url: null, writes };
 }

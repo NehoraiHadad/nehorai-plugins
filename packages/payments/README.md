@@ -1,5 +1,57 @@
 # Shared payments core
 
+## Upgrading to 0.8.0
+
+- **Check `.ok`.** `if (!(await resolveHold(...)))` silently stops catching refusals because
+  both outcomes are objects. Check `result.ok` on `payments.resolveHold`, `payments.resolveOwed`,
+  `admitHeld` and all refund operations. Only successful `admitHeld` results have `writes`.
+- Replace the `refunded` hold action and refund notes on `resolveOwed` with
+  `payments.refunds.recordExternalRefund(paymentKey, proof)`. Supply `refunds.reversed`
+  for payments that may have been delivered. Held deliveries now require the exact amount
+  and currency. Remove the `amount` override.
+- Existing void `fulfil` handlers compile. Deduplicate delivery by `paymentKey`, save
+  refusals by attempt and serialize grants with reversals. `close` can follow a hold
+  decision and must leave delivered orders alone. See the handler rules below.
+- Postgres requires 0001 then 0003, with 0002 between them only for subscriptions.
+  Update set-returning RPC lists as shown in the Postgres README. In Firestore rewrite
+  subscribers with open obligations through the adapter to populate `openOwedAtMs`.
+  Custom stores need `dueReversals` and `reversalsForPayment`. Subscription stores also
+  need `subscribersWithOpenOwed`.
+- Use `initialBalance(succeeded)` when constructing new `PaymentFact` records.
+  Old facts are normalized on read by the core. Update exhaustive switches for
+  `reversal` and `reversalClaim` records, `reversed` tasks and subscription endings,
+  `blocked` holds, `charged_back` resolutions and the new alert reasons
+  (`owed`, `delivery_conflict`, `recovery_incomplete`, `reversal_due`, `reversal_conflict`).
+
+## Operator actions
+
+On the server, use `payments.openHolds(limit)` and, with subscriptions configured,
+`payments.openOwed(limit)`. Both return `{ rows, more }`, oldest first. Increase `limit`
+when `more` is true to see newer entries. A hold with `proven: false` has no
+confirmation of payment. Verify it before authorizing delivery, even when `fulfilled`
+is offered. An obligation with a missing payment has null payment details and no actions.
+
+Rows include the payment key and id, paid amount and currency, remaining refundable
+balance, subject, frozen order, reason and available actions. A renewal uses its
+subscription's original order. Authorize the operator in the app and expose only
+the fields needed by the UI. Keep app checks such as stock, quotes and erasure.
+
+Actions are a snapshot. The core checks again on write. For a held renewal use the
+offered `renewal.period` and one of `renewal.overrides`. The amount and currency
+must always match. Use the named refund methods below for refund actions.
+Only `late_grant` and `superseded` obligations accept `resolveOwed`.
+
+```ts
+const result = await payments.resolveHold({ paymentKey, action: 'fulfilled', by, note })
+if (!result.ok) return result.reason // wrong_amount, wrong_currency or unavailable
+```
+
+Alerts include `subjectId`, `orderId` and `orderKind` when known. Older alerts
+and account-wide problems may lack them. Every newly opened obligation has one
+alert with `owedKind` and `paymentKey`. A late grant or held renewal uses its
+existing alert for this. Deduplicate by the effect key. Consult the live queue
+before acting because a proof may have settled the obligation in the meantime.
+
 ## When delivery is blocked
 
 For ordinary checkouts, return nothing from `fulfil` after delivery. Throw for a
@@ -29,8 +81,7 @@ after a crash, so commit the key and the release together.
 
 ## Manual refunds and chargebacks
 
-Every Postgres app must apply `0003_payments_reversals.sql` after the subscription
-migration before upgrading. Run `runDue` regularly, including when sales are disabled.
+Run `runDue` regularly, including when sales are disabled.
 
 Switch the admin “refunded” action for holds and owed refunds to
 `payments.refunds.recordExternalRefund(paymentKey, proof)`. This is always available.
