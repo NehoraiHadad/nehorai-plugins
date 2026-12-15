@@ -1,0 +1,31 @@
+/**
+ * @nehorai/payments/core: the shared payments core.
+ *
+ * The contract every app's payments follow: the records, the storage they live in, and the pure
+ * functions that decide. No provider, database or framework is named here, and nothing here
+ * grants anything: what a paid order gives is the app's `fulfil` handler.
+ */
+export * from './records.js';
+export * from './storage.js';
+export {
+  DEFAULT_CHECKOUT_POLICY,
+  claimCheckout,
+  decideCheckout,
+  hasUndecidedPayment,
+  type CheckoutDecision,
+  type CheckoutObservation,
+  type CheckoutPolicy,
+  type DecideOptions,
+} from './decide.js';
+export {
+  cancelCheckout,
+  openCheckout,
+  recordAnswer,
+  recordPage,
+  type CancelDecision,
+  type OpenCheckoutDecision,
+  type OpenCheckoutInput,
+  type OpenedPage,
+} from './checkout.js';
+export { EFFECT_ALERT_TRIES, claimEffect, completeEffect, failEffect, type EffectHandlers } from './effects.js';
+export { InMemoryPaymentsStorage } from './memory.js';

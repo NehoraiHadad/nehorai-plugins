@@ -5,7 +5,8 @@
   "description": "Conformance suite every @nehorai/payments adapter runs: typed results under injected faults, total status maps, no proof of absence from an incomplete listing. Not published.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./storage": "./src/storage.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

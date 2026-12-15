@@ -1,0 +1,65 @@
+import type { Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordType } from './records.js';
+import type { CommitResult, PaymentsStorage } from './storage.js';
+
+const key = (type: RecordType, id: string) => `${type}/${id}`;
+/** Records are plain JSON: what JSON would not carry, a database would not either. */
+const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** {@link PaymentsStorage} in memory, for tests. Records are copied in and out, as a database does. */
+export class InMemoryPaymentsStorage implements PaymentsStorage {
+  private readonly records = new Map<string, PaymentsRecord>();
+
+  async commit(records: readonly PaymentsRecord[]): Promise<CommitResult> {
+    // No await between the checks and the writes: that is what makes it atomic here.
+    const keys = new Set<string>();
+    for (const { type, id, version } of records) {
+      if (keys.has(key(type, id))) throw new TypeError(`commit writes ${key(type, id)} twice`);
+      keys.add(key(type, id));
+      if (!Number.isSafeInteger(version) || version < 1) throw new TypeError(`${key(type, id)} has version ${version}`);
+      if ((this.records.get(key(type, id))?.version ?? 0) !== version - 1) return { ok: false, conflict: { type, id } };
+    }
+    for (const record of copy(records)) this.records.set(key(record.type, record.id), record);
+    return { ok: true };
+  }
+
+  async get<T extends RecordType>(type: T, id: string): Promise<RecordOf<T> | null> {
+    return copy((this.records.get(key(type, id)) as RecordOf<T> | undefined) ?? null);
+  }
+
+  async latestCheckout(orderId: string): Promise<Checkout | null> {
+    const all = this.all('checkout').filter((c) => c.order.id === orderId);
+    return copy(all.sort((a, b) => b.sequence - a.sequence)[0] ?? null);
+  }
+
+  async dueCheckouts(nowMs: number, limit: number): Promise<Checkout[]> {
+    return this.oldest('checkout', (c) => c.nextCheckAtMs, nowMs, limit);
+  }
+
+  async dueEffects(nowMs: number, limit: number): Promise<Effect[]> {
+    return this.oldest('effect', (e) => e.dueAtMs, nowMs, limit);
+  }
+
+  async openHolds(limit: number): Promise<PaymentFact[]> {
+    const heldAt = ({ disposition }: PaymentFact) =>
+      disposition.status === 'held' && disposition.hold.resolution === null ? disposition.hold.heldAtMs : null;
+    return this.oldest('payment', heldAt, Number.POSITIVE_INFINITY, limit);
+  }
+
+  /** The stored records themselves: cloned before they leave. */
+  private all<T extends RecordType>(type: T): RecordOf<T>[] {
+    return [...this.records.values()].filter((r): r is RecordOf<T> => r.type === type);
+  }
+
+  private oldest<T extends RecordType>(type: T, time: (record: RecordOf<T>) => number | null, untilMs: number, limit: number): RecordOf<T>[] {
+    const found = this.all(type)
+      .flatMap((record) => {
+        const atMs = time(record);
+        return atMs !== null && atMs <= untilMs ? [{ record, atMs }] : [];
+      })
+      .sort((a, b) => a.atMs - b.atMs || byText(a.record.id, b.record.id))
+      .slice(0, limit)
+      .map(({ record }) => record);
+    return copy(found);
+  }
+}

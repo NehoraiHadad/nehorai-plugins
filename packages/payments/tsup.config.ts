@@ -3,6 +3,7 @@ import { defineConfig } from 'tsup';
 export default defineConfig({
   entry: {
     'index': 'src/index.ts',
+    'core/index': 'src/core/index.ts',
     'types/index': 'src/types/index.ts',
     'providers/interfaces/index': 'src/providers/interfaces/index.ts',
     'repository/interfaces/index': 'src/repository/interfaces/index.ts',
