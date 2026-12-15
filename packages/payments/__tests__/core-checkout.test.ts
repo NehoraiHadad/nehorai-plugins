@@ -139,6 +139,16 @@ describe('recordPage', () => {
     ]);
   });
 
+  it('neither closes the order nor gives the link while a payment is already listed', () => {
+    const { checkout, attempt } = begin();
+    const seen = see(checkout, T0 + 1, { complete: false, payments: [{ payment: PAYMENT, shown: 'unsure' }] });
+    const refused = recordPage(seen, attempt, providerError('rejected', 'no'), T0 + 2);
+    expect(refused).toMatchObject({ url: null, writes: [{ type: 'attempt', state: 'failed' }] });
+    expect(refused.writes).toHaveLength(1);
+    const answered = recordPage(seen, attempt, providerOk(PAGE), T0 + 2);
+    expect(answered).toMatchObject({ url: null, writes: [{ state: 'open', page: { url: PAGE.url } }, { state: 'succeeded' }] });
+  });
+
   it('keeps watching when the answer was lost', () => {
     const { checkout, attempt } = begin();
     const lost = providerError('unknown_outcome', 'timeout', { evidence: { customerId: '5' } });

@@ -124,7 +124,8 @@ export interface OpenedPage {
  * to, and only after the writes are committed.
  *
  * A lost answer (`unknown_outcome`) leaves the checkout `opening`, watched by the sweep like an
- * open one: nobody has the link, so it closes unpaid on its own.
+ * open one: nobody has the link, so it closes unpaid on its own. So does any checkout under which
+ * the provider already lists an undecided payment: it is settled first, whatever the answer was.
  */
 export function recordPage(
   checkout: Checkout,
@@ -137,16 +138,17 @@ export function recordPage(
   // Canceled, replaced or settled meanwhile: the link is not given out.
   if (checkout.state !== 'opening' || answered.state === 'unknown') return { url: null, writes: [answered] };
 
+  const undecided = hasUndecidedPayment(checkout);
   const changed = { ...checkout, version: checkout.version + 1, updatedAtMs: nowMs };
   if (answer.ok) {
     const { url, amountMinor, currency, expiresAtMs } = answer.value;
     if (typeof url !== 'string' || url === '' || !Number.isSafeInteger(expiresAtMs)) throw new TypeError('the page has no link or no expiry');
     if (amountMinor === checkout.order.amountMinor && currency === checkout.order.currency) {
-      return { url, writes: [{ ...changed, state: 'open', page: { ...checkout.page, url, expiresAtMs } }, answered] };
+      return { url: undecided ? null : url, writes: [{ ...changed, state: 'open', page: { ...checkout.page, url, expiresAtMs } }, answered] };
     }
   }
   const refused: Checkout = { ...changed, state: 'closed', closedReason: 'not_opened', nextCheckAtMs: null };
-  const writes: PaymentsRecord[] = [refused, answered, closeEffect(refused, nowMs)];
+  const writes: PaymentsRecord[] = undecided ? [answered] : [refused, answered, closeEffect(refused, nowMs)];
   if (answer.ok) {
     const detail = `the page asks for ${answer.value.amountMinor} ${answer.value.currency}, not ${checkout.order.amountMinor} ${checkout.order.currency}`;
     writes.push(alertEffect(`page:${checkout.id}`, { reason: 'wrong_page', checkoutId: checkout.id, paymentId: null, detail }, nowMs));

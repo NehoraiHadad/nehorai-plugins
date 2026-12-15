@@ -161,7 +161,8 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
   // An older listing that finishes late still adds the payments it shows. What it does not show
   // proves nothing: it never closes the checkout, ends the watch or moves the schedule.
   const newest = before.lastReadAtMs === null || readAtMs > before.lastReadAtMs;
-  const lastReadComplete = newest ? complete : before.lastReadComplete;
+  // Of two read at the same time, the one that failed counts.
+  const lastReadComplete = newest ? complete : before.lastReadComplete && (complete || readAtMs !== before.lastReadAtMs);
 
   const byId = new Map(before.payments.map((seen) => [seen.payment.paymentId, { ...seen }]));
   const customers = new Set(before.customerIds);

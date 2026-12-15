@@ -174,6 +174,13 @@ describe('listings that overlap or contradict each other', () => {
     expect(run(result.checkout, [list(T0 + 6, [pay('7')])]).fulfilled).toEqual(['7']);
   });
 
+  it('counts the failed one of two looks at the same time, whichever finishes first', () => {
+    for (const both of [[list(T0 + 5), unreadable(T0 + 5)], [unreadable(T0 + 5), list(T0 + 5)]]) {
+      expect(run(opened(), both).checkout.lastReadComplete).toBe(false);
+    }
+    expect(run(opened(), [list(T0 + 5), unreadable(T0 + 4)]).checkout.lastReadComplete).toBe(true);
+  });
+
   it('decides nothing when listings read at once disagree', () => {
     const result = run(opened(), [list(T0 + 1, [[pay('7'), 'declined']]), list(T0 + 1, [pay('7')])]);
     expect(result).toMatchObject({ fulfilled: [], held: {} });
