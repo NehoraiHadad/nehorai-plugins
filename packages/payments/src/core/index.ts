@@ -9,14 +9,13 @@ export type { AttentionPage, HoldRow, OwedRow } from './attention.js';
 export * from './records.js';
 export * from './reversals.js';
 export * from './storage.js';
+export { DEFAULT_CHECKOUT_POLICY, type CheckoutPolicy } from './checkout-schedule.js';
 export {
-  DEFAULT_CHECKOUT_POLICY,
   claimCheckout,
   decideCheckout,
   hasUndecidedPayment,
   type CheckoutDecision,
   type CheckoutObservation,
-  type CheckoutPolicy,
   type DecideOptions,
 } from './decide.js';
 export {

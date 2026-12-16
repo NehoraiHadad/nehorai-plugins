@@ -27,7 +27,7 @@ const DAY = 24 * HOUR;
 const T0 = 1_800_000_000_000;
 const EXPIRES = T0 + HOUR;
 const CLOSES = EXPIRES + POLICY.closeAfterMs;
-const WATCH_ENDS = EXPIRES + POLICY.lateWatchForMs;
+const WATCH_ENDS = EXPIRES + 7 * DAY;
 
 const ORDER: Order = { id: 'order1', kind: 'credit_pack', subjectId: 'user1', amountMinor: 4900, currency: 'ILS', latePayment: 'grant', details: { credits: 100 } };
 const ACCOUNT = { provider: 'sumit', merchantAccount: 'test' };
@@ -121,9 +121,9 @@ describe('an open checkout', () => {
     expect(run(declined.checkout, [list(T0 + 2, [[pay('7'), 'declined'], pay('8')])])).toMatchObject({ fulfilled: ['8'], held: {} });
   });
 
-  it('looks every sweep while payable, then 15 and 60 minutes after expiry, and closes at the last', () => {
+  it('keeps the first payable slot after an early lookup, then 15 and 60 minutes after expiry, and closes at the last', () => {
     let { checkout } = run(opened(), [list(T0 + 1)]);
-    expect(checkout.nextCheckAtMs).toBe(T0 + 1 + POLICY.sweepEveryMs);
+    expect(checkout.nextCheckAtMs).toBe(T0 + 5 * MIN);
     ({ checkout } = run(checkout, [list(EXPIRES + MIN)]));
     expect(checkout.nextCheckAtMs).toBe(EXPIRES + 15 * MIN);
     ({ checkout } = run(checkout, [list(EXPIRES + 15 * MIN)]));
@@ -142,7 +142,7 @@ describe('an open checkout', () => {
 
   it('never closes on a listing read before a newer one, whatever it shows', () => {
     const result = run(opened(), [unreadable(CLOSES + 5), list(CLOSES)]);
-    expect(result.checkout).toMatchObject({ state: 'open', nextCheckAtMs: CLOSES + 5 + POLICY.sweepEveryMs });
+    expect(result.checkout).toMatchObject({ state: 'open', nextCheckAtMs: CLOSES + 5 + 5 * MIN });
   });
 
   it('does not close over a payment that a complete listing stopped showing: a person decides', () => {
@@ -165,7 +165,9 @@ describe('an open checkout', () => {
 describe('listings that overlap or contradict each other', () => {
   it('a payment judged by an older listing still counts when it finishes after an empty one', () => {
     expect(run(opened(), [list(T0 + 5), list(T0 + 5, [pay('7')])]).fulfilled).toEqual(['7']);
-    expect(run(opened(), [list(T0 + 5), list(T0 + 1, [pay('7')])]).fulfilled).toEqual(['7']);
+    const paid = run(opened(), [list(T0 + 5 * MIN), list(T0 + 1, [pay('7')])]);
+    expect(paid.fulfilled).toEqual(['7']);
+    expect(paid.checkout.nextCheckAtMs).toBe(EXPIRES + DAY);
   });
 
   it('an older listing never overrides what a newer one said of the same payment', () => {
@@ -273,9 +275,9 @@ describe('a payment that arrives after the checkout ended', () => {
     expect(result.effects).toEqual(['fulfil:sumit:test:7', 'alert:hold:sumit:test:8']);
   });
 
-  it('is watched for daily, and last at the end of the window', () => {
+  it('anchors the late watch to expiry and reads through its end', () => {
     let checkout = closedUnpaid();
-    expect(checkout.nextCheckAtMs).toBe(CLOSES + DAY);
+    expect(checkout.nextCheckAtMs).toBe(EXPIRES + DAY);
     ({ checkout } = run(checkout, [list(WATCH_ENDS - 1)]));
     expect(checkout.nextCheckAtMs).toBe(WATCH_ENDS);
     expect(run(checkout, [unreadable(WATCH_ENDS)]).checkout.nextCheckAtMs).toBe(WATCH_ENDS + DAY);

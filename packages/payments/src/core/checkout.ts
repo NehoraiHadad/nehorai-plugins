@@ -4,7 +4,8 @@
  */
 import type { Plan } from './subscriptions.js';
 import type { MutationResult } from '../types/provider-result.js';
-import { closeEffect, DEFAULT_CHECKOUT_POLICY, hasUndecidedPayment, type CheckoutPolicy } from './decide.js';
+import { closeEffect, hasUndecidedPayment } from './decide.js';
+import { DEFAULT_CHECKOUT_POLICY, nextOpenCheck, type CheckoutPolicy } from './checkout-schedule.js';
 import { orderIds, alertEffect } from './effects.js';
 import { checkoutReference, type Checkout, type Json, type Order, type PaymentsRecord, type ProviderAccount, type ProviderAttempt } from './records.js';
 
@@ -74,6 +75,7 @@ export function openCheckout(input: OpenCheckoutInput): OpenCheckoutDecision {
   const id = `${order.id}.${sequence}`;
   const reference = checkoutReference(app, id);
   const expiresAtMs = nowMs + input.validForMs;
+  const page = { url: null, openedAtMs: nowMs, expiresAtMs };
   const checkout: Checkout = {
     type: 'checkout',
     id,
@@ -82,7 +84,7 @@ export function openCheckout(input: OpenCheckoutInput): OpenCheckoutDecision {
     reference,
     order,
     sequence,
-    page: { url: null, openedAtMs: nowMs, expiresAtMs },
+    page,
     state: 'opening',
     closedReason: null,
     payments: [],
@@ -92,7 +94,7 @@ export function openCheckout(input: OpenCheckoutInput): OpenCheckoutDecision {
     lastReadComplete: false,
     incompleteSinceMs: null,
     incompleteAlerted: false,
-    nextCheckAtMs: nowMs + (input.policy ?? DEFAULT_CHECKOUT_POLICY).sweepEveryMs,
+    nextCheckAtMs: nextOpenCheck(page, null, input.policy ?? DEFAULT_CHECKOUT_POLICY),
     createdAtMs: nowMs,
     updatedAtMs: nowMs,
   };
@@ -132,7 +134,8 @@ export function recordPage(
   checkout: Checkout,
   attempt: ProviderAttempt,
   answer: MutationResult<OpenedPage>,
-  nowMs: number
+  nowMs: number,
+  policy: CheckoutPolicy = DEFAULT_CHECKOUT_POLICY
 ): { url: string | null; writes: PaymentsRecord[] } {
   if (attempt.id !== openPageKey(checkout.id)) throw new TypeError(`attempt ${attempt.id} did not open checkout ${checkout.id}`);
   const answered = recordAnswer(attempt, answer.ok ? { ok: true, value: {} } : answer, nowMs);
@@ -145,7 +148,11 @@ export function recordPage(
     const { url, amountMinor, currency, expiresAtMs } = answer.value;
     if (typeof url !== 'string' || url === '' || !Number.isSafeInteger(expiresAtMs)) throw new TypeError('the page has no link or no expiry');
     if (amountMinor === checkout.order.amountMinor && currency === checkout.order.currency) {
-      return { url: undecided ? null : url, writes: [{ ...changed, state: 'open', page: { ...checkout.page, url, expiresAtMs } }, answered] };
+      const page = { ...checkout.page, url, expiresAtMs };
+      const scheduled = nextOpenCheck(page, checkout.lastReadAtMs, policy);
+      const retrying = undecided || (checkout.lastReadAtMs !== null && !checkout.lastReadComplete);
+      const nextCheckAtMs = retrying ? Math.min(checkout.nextCheckAtMs ?? scheduled, scheduled) : scheduled;
+      return { url: undecided ? null : url, writes: [{ ...changed, state: 'open', page, nextCheckAtMs }, answered] };
     }
   }
   const refused: Checkout = { ...changed, state: 'closed', closedReason: 'not_opened', nextCheckAtMs: null };

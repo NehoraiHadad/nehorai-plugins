@@ -10,10 +10,13 @@ import { startScan } from './scan.js';
 import { subscriptionWorker, type SubscriptionOptions } from './worker.js';
 import type { GrantResult, Owed, Plan, Subscriber, SubscriptionHandlers, SubscriptionStorage } from './subscriptions.js';
 import { canonical, cancelCheckout, openCheckout, recordPage, type OpenCheckoutDecision, type OpenCheckoutInput } from './checkout.js';
-import { claimCheckout, decideCheckout, factsOf, hasUndecidedPayment, type CheckoutPolicy } from './decide.js';
+import { sweepCheckouts } from './checkout-sweep.js';
+import { providerActivity, refusalAlert } from './provider-activity.js';
+import type { CheckoutPolicy } from './checkout-schedule.js';
+import { type CheckoutObservation, decideCheckout, factsOf, hasUndecidedPayment } from './decide.js';
 import { identifyAlert, alertEffect, claimEffect, completeEffect, failEffect, newEffect, type EffectHandlers } from './effects.js';
-import type { CheckoutProvider } from './provider.js';
-import { parseCheckoutReference, paymentKey, type Checkout, type Effect, type Hold, type PaymentsRecord } from './records.js';
+import { accountId, type CheckoutProvider } from './provider.js';
+import { parseCheckoutReference, paymentKey, type Checkout, type ProviderAccount, type Effect, type Hold, type PaymentsRecord } from './records.js';
 import { paymentsRecordedElsewhere, type PaymentsStorage } from './storage.js';
 
 interface CommonOptions<Page> {
@@ -22,6 +25,8 @@ interface CommonOptions<Page> {
   handlers: EffectHandlers;
   refunds?: RefundHandlers;
   policy?: CheckoutPolicy;
+  /** Defaults to 100 days for providers with keepAlive. Set false to disable it. */
+  keepAliveAfterMs?: number | false;
   now?: () => number;
 }
 
@@ -70,6 +75,7 @@ function assertNever(task: never): never {
 export function createPayments<Page>(options: PaymentsOptions<Page>) {
   const { app, storage, provider, handlers, policy, subscriptions, subscriptionHandlers, now = Date.now } = options;
 
+  const activity = providerActivity(storage, provider, now, options.keepAliveAfterMs);
   const refunds = manualRefunds(storage, now, !!options.refunds?.reversed, subscriptions?.policy);
 
   async function reversed(id: string) {
@@ -78,9 +84,9 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     return fullyReversed(fact);
   }
 
-  function worker() {
+  function worker(onRead?: (account: ProviderAccount) => void) {
     if (!options.subscriptions) throw new Error('Subscriptions disabled');
-    return subscriptionWorker(options.storage, options.subscriptions, now, reconcile);
+    return subscriptionWorker(options.storage, options.subscriptions, now, checkout => reconcile(checkout, onRead), onRead);
   }
 
   async function runEffect(effect: Effect) {
@@ -164,8 +170,14 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     return 'skipped';
   }
 
-  async function reconcile(checkout: Checkout) {
-    const observation = await provider.observe(checkout);
+  async function reconcile(checkout: Checkout, onRead?: (account: ProviderAccount) => void) {
+    const judge = await provider.observe([checkout]);
+    const observation = await judge(checkout);
+    if (observation.status === 'read') onRead?.(checkout.account);
+    return applyObservation(checkout, observation);
+  }
+
+  async function applyObservation(checkout: Checkout, observation: CheckoutObservation) {
     const recordedElsewhere: string[] = [];
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
       const decision = decideCheckout(checkout, observation, now(), { policy, recordedElsewhere });
@@ -256,10 +268,19 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
   async function openPage(opened: Extract<OpenCheckoutDecision, { status: 'open' }>, page: Page): Promise<StartCheckoutResult> {
     let { checkout } = opened;
     const answer = await provider.openPage(checkout, page);
+    const at = now();
     // Another lookup may have won while the answer was in flight. Never ask for this page twice.
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
-      const { url, writes } = recordPage(checkout, opened.attempt, answer, now());
+      const { url, writes } = recordPage(checkout, opened.attempt, answer, at, policy);
       if (await storage.commit(writes)) {
+        if (!answer.ok) {
+          try {
+            const alert = refusalAlert(checkout.account, answer.error, at);
+            if (alert) await storage.commit([alert]); // A conflict means today's alert exists.
+          } catch {
+            // The provider answer and close are durable. An alert outage cannot undo them.
+          }
+        }
         if (url !== null) return { status: 'redirect', url };
         if (checkout.state === 'paid') return { status: 'already_paid' };
         if (hasUndecidedPayment(checkout) || checkout.closedReason === 'superseded') return { status: 'checking' };
@@ -287,19 +308,13 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
   async function runDue({ deadlineMs, limit }: { deadlineMs: number; limit: number }): Promise<DueRun> {
     const run: DueRun = { checkouts: 0, effects: 0, errors: [] };
     if (now() >= deadlineMs || limit <= 0) return run;
-    for (const checkout of await storage.dueCheckouts(now(), limit)) {
-      if (now() >= deadlineMs) return run;
-      try {
-        const claim = claimCheckout(checkout, now(), LEASE_MS);
-        if (!claim || !(await storage.commit([claim]))) continue;
-        await reconcile(claim);
-        run.checkouts++;
-      } catch (error) {
-        run.errors.push({ id: checkout.id, message: messageOf(error) });
-      }
+    let readAtMs: number | null = null;
+    function onRead(account: ProviderAccount) {
+      if (activity && activity.id === accountId(account)) readAtMs = now();
     }
+    await sweepCheckouts(run, { storage, provider, applyObservation, onRead, now, limit, deadlineMs, leaseMs: LEASE_MS });
     if (now() >= deadlineMs) return run;
-    if (subscriptions) await worker().run(deadlineMs, limit, run.errors);
+    if (subscriptions) await worker(onRead).run(deadlineMs, limit, run.errors);
     if (now() < deadlineMs) {
       try {
         await remindOperators(options.storage, now(), limit);
@@ -307,6 +322,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         run.errors.push({ id: 'reversal reminders', message: messageOf(error) });
       }
     }
+    if (now() >= deadlineMs) return run;
     for (const effect of await storage.dueEffects(now(), limit)) {
       if (now() >= deadlineMs) break;
       try {
@@ -315,6 +331,13 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         if (typeof result === 'object') run.errors.push({ id: effect.id, message: result.failed });
       } catch (error) {
         run.errors.push({ id: effect.id, message: messageOf(error) });
+      }
+    }
+    if (activity && now() < deadlineMs) {
+      try {
+        await activity.check(deadlineMs, readAtMs);
+      } catch (error) {
+        run.errors.push({ id: activity.id, message: messageOf(error) });
       }
     }
     return run;

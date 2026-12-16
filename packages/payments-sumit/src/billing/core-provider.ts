@@ -1,5 +1,5 @@
 import { providerError, providerOk, type MutationResult } from '@nehorai/payments';
-import type { CheckoutObservation, CheckoutProvider, OpenedPage, ProviderPayment, Shown } from '@nehorai/payments/core';
+import type { Checkout, CheckoutObservation, CheckoutProvider, OpenedPage, ProviderPayment, Shown } from '@nehorai/payments/core';
 import type { SumitBilling } from './billing.js';
 import { judgeListing } from './checkout.js';
 import { snapshot } from './plain.js';
@@ -41,6 +41,7 @@ export function listingToObservation(given: CheckoutPayments, expected: SumitMon
     status: 'read',
     readAtMs: at,
     complete: result.complete,
+    ...(result.status === 'judged' && !result.listing.complete && result.listing.truncated !== false && { truncated: true }),
     payments: result.attempts.map(({ payment, status }) => {
       const shown: Shown = status === 'succeeded' ? 'succeeded' : status === 'failed' ? 'declined' : 'unsure';
       return { payment: toProviderPayment(payment), shown };
@@ -52,9 +53,28 @@ export function createSumitCheckoutProvider(
   billing: SumitBilling,
   { now = Date.now, maxPages }: SumitCheckoutProviderOptions = {}
 ): CheckoutProvider<SumitPage> {
+  const account = Object.freeze({ provider: 'sumit', merchantAccount: String(billing.companyId) });
+  const owns = (c: Checkout) => c.account.provider === account.provider && c.account.merchantAccount === account.merchantAccount;
+  const from = (c: Checkout) => c.page.openedAtMs - DAY_MS;
+  const window = (start: number, at: number) => ({ from: new Date(start), to: new Date(at + DAY_MS), maxPages });
   return {
+    account,
+
+    async keepAlive() {
+      try {
+        // SUMIT fixes the page size. Ask for one instant and never follow HasNextPage.
+        const instant = new Date(now());
+        const result = await billing.listPayments({ from: instant, to: instant, maxPages: 1 });
+        return result.ok ? providerOk(undefined) : result;
+      } catch {
+        return providerError('unavailable', 'SUMIT keep-alive failed');
+      }
+    },
+
     async openPage(checkout, page): Promise<MutationResult<OpenedPage>> {
       try {
+        // A page opened for another company could never be confirmed here.
+        if (!owns(checkout)) return providerError('invalid_request', 'The checkout belongs to another SUMIT company');
         // Sum and send the same lines even if the caller supplied getters.
         const input = snapshot(page);
         if (!input || !Array.isArray(input.items)) return providerError('invalid_request', 'Missing page items');
@@ -79,23 +99,46 @@ export function createSumitCheckoutProvider(
       }
     },
 
-    async observe(checkout) {
+    async observe(checkouts) {
       let readAtMs = Date.now();
+      const failed = async (): Promise<CheckoutObservation> => ({ status: 'unreadable', readAtMs });
       try {
         const start = now();
         if (Number.isSafeInteger(start)) readAtMs = start;
-        // A day's margin on both sides because SUMIT's time zone is unverified.
-        const result = await billing.findPaymentsByReference(checkout.reference, {
-          from: new Date(checkout.page.openedAtMs - DAY_MS),
-          to: new Date(readAtMs + DAY_MS),
-          maxPages,
-        });
-        const { amountMinor, currency } = checkout.order;
-        if (result.ok) return listingToObservation(result.value, { amountMinor, currency: currency as SumitCurrency }, readAtMs);
+        if (!checkouts.length || !checkouts.every(owns)) return failed;
+        const earliest = Math.min(...checkouts.map(from));
+        const shared = await billing.listCheckouts(window(earliest, readAtMs));
+        if (!shared.ok) return failed;
+
+        return async checkout => {
+          if (!owns(checkout)) return failed();
+          let at = readAtMs;
+          try {
+            const lower = from(checkout);
+            let result = await shared.value.find(checkout.reference, lower);
+            // Only a shorter window can escape a truncated or contradictory listing.
+            if (result.ok && !shared.value.complete && lower > earliest) {
+              const ownAt = now();
+              const own = await billing.findPaymentsByReference(checkout.reference, window(lower, ownAt));
+              // A payment already seen must not vanish: without it, the shared evidence stands.
+              const { attempts } = result.value;
+              if (own.ok && attempts.every(a => own.value.attempts.some(b => b.paymentId === a.paymentId))) {
+                result = own;
+                at = ownAt;
+              }
+            }
+            if (result.ok) {
+              const { amountMinor, currency } = checkout.order;
+              return listingToObservation(result.value, { amountMinor, currency: currency as SumitCurrency }, at);
+            }
+          } catch {
+            // A failed detail read cannot affect another checkout.
+          }
+          return { status: 'unreadable', readAtMs: at };
+        };
       } catch {
-        // A failed read proves nothing about payments.
+        return failed;
       }
-      return { status: 'unreadable', readAtMs };
     },
   };
 }

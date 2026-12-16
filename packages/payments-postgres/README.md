@@ -9,6 +9,10 @@ Run the exported SQL files in order, each once, in one transaction, as the migra
 
 Migration 0003 is required even without a reversal handler. Checkout-only apps run 0003 directly after 0001.
 
+Payments 0.9 stores one `providerActivity` record per account with key maintenance
+enabled. The existing `payments_core_get` and `payments_core_commit` RPCs read and
+claim it by key and version. No additional SQL migration, RPC or backfill is needed.
+
 Keep `payments_core` outside PostgREST's exposed schemas.
 Only the `public.payments_core_*` functions need to be reachable (nine for checkout only, twelve with subscriptions).
 

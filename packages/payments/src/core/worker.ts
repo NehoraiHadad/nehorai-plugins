@@ -16,7 +16,8 @@ export function subscriptionWorker(
   storage: SubscriptionStorage,
   { provider, policy, account }: SubscriptionOptions,
   now: () => number,
-  reconcile: (c: Checkout) => Promise<{ checkout: Checkout }>
+  reconcile: (c: Checkout) => Promise<{ checkout: Checkout }>,
+  onRead?: (account: ProviderAccount) => void
 ) {
   const scanId = startScan(account, now()).id;
 
@@ -28,7 +29,10 @@ export function subscriptionWorker(
     let complete = true;
     for (const window of scanWindows(scan, at)) {
       const result = await provider.listPayments(window.fromMs, window.throughMs);
-      if (result.ok) items.push(...result.value.items);
+      if (result.ok) {
+        items.push(...result.value.items);
+        onRead?.(account);
+      }
       if (!result.ok || !result.value.complete) complete = false;
     }
     const customers = [];
@@ -90,7 +94,10 @@ export function subscriptionWorker(
     for (const customerId of customers) {
       const readAtMs = now();
       const result = await provider.listOrders(customerId);
-      if (result.ok) orders.push({ customerId, readAtMs, items: result.value });
+      if (result.ok) {
+        orders.push({ customerId, readAtMs, items: result.value });
+        onRead?.(account);
+      }
     }
     const quietEmitted = !!(await storage.get('effect', `provider_quiet:${s.id}`));
     const decision = checkSubscriber(s, { checkouts, facts, attempts, orders, quietEmitted }, now(), policy, sendOrders);
@@ -120,6 +127,7 @@ export function subscriptionWorker(
     }
     const at = now();
     const result = await provider.getPayment(p);
+    if (result.ok) onRead?.(account);
     const previous = await storage.get('payment', p.id);
     const writes = decidePayment(p, customers, result.ok ? result.value : null, previous, now(), policy, at);
     await storage.commit(writes);

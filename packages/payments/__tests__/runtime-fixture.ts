@@ -46,9 +46,13 @@ export function fixture() {
       const url = `https://pay.example/${page}/${checkout.id}`;
       return { ok: true, value: { url, amountMinor, currency, expiresAtMs: checkout.page.expiresAtMs } };
     },
-    async observe(checkout) {
-      observations.push(checkout.id);
-      return { status: 'read', complete: true, readAtMs: now(), payments: [...payments] };
+    async observe() {
+      const readAtMs = now();
+      const rows = [...payments];
+      return async ({ id }) => {
+        observations.push(id);
+        return { status: 'read', complete: true, readAtMs, payments: rows };
+      };
     },
   };
   const grants = new Map<string, Order>();

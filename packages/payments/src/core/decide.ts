@@ -14,6 +14,7 @@
  *   read well after the page expired.
  * - A decided payment is never decided again.
  */
+import { DEFAULT_CHECKOUT_POLICY, nextCheck, watchEnd, type CheckoutPolicy } from './checkout-schedule.js';
 import { initialBalance } from './reversals.js';
 import { orderIds, alertEffect, newEffect } from './effects.js';
 import {
@@ -38,43 +39,13 @@ export type CheckoutObservation =
        * could be read, and no payment without our reference may be ours.
        */
       complete: boolean;
+      /** A missing part of the listing may still change the evidence for a hold. */
+      truncated?: boolean;
       /** Every payment carrying the reference. `succeeded` and `declined` are definite either way. */
       payments: Array<{ payment: ProviderPayment; shown: Shown }>;
     }
   /** The provider could not be read at all. */
   | { status: 'unreadable'; readAtMs: number };
-
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
-
-export interface CheckoutPolicy {
-  /** How often to look while the page is payable, or while it cannot be read. */
-  sweepEveryMs: number;
-  /** Looks after the page expired. */
-  afterExpiryMs: readonly number[];
-  /** How long after expiry a listing must be read to prove there is no payment. */
-  closeAfterMs: number;
-  /** Without a complete listing for this long, a person is told. */
-  incompleteAlertAfterMs: number;
-  /**
-   * After the checkout closed or was paid: look this often, for this long after expiry. A payment
-   * the provider first lists later than that is found only if something looks the checkout up again,
-   * such as its webhook; `decideCheckout` then decides it as usual.
-   */
-  lateWatchEveryMs: number;
-  lateWatchForMs: number;
-}
-
-/** Sweeps that run every 5 minutes pick a check due after 4. */
-export const DEFAULT_CHECKOUT_POLICY: Readonly<CheckoutPolicy> = Object.freeze({
-  sweepEveryMs: 4 * MINUTE_MS,
-  afterExpiryMs: Object.freeze([15 * MINUTE_MS, 60 * MINUTE_MS]),
-  closeAfterMs: 60 * MINUTE_MS,
-  incompleteAlertAfterMs: 3 * HOUR_MS,
-  lateWatchEveryMs: DAY_MS,
-  lateWatchForMs: 7 * DAY_MS,
-});
 
 export interface DecideOptions {
   policy?: CheckoutPolicy;
@@ -158,6 +129,8 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
   // A clock ahead of ours must not make every later listing look old.
   const readAtMs = Math.min(observation.readAtMs, nowMs);
   const listed = observation.status === 'read' ? observation.payments.map(({ payment, shown }) => ({ payment: factsOf(payment), shown })) : [];
+  // A contradiction can prevent proof of nonpayment and still require a human decision.
+  const canHold = observation.status === 'read' && !observation.truncated;
   const complete = observation.status === 'read' && observation.complete && listed.every(({ shown }) => shown !== 'unsure');
   // An older listing that finishes late still adds the payments it shows. What it does not show
   // proves nothing: it never closes the checkout, ends the watch or moves the schedule.
@@ -239,23 +212,28 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
   const judged = next.payments.filter((seen) => seen.decision === null).sort(earliestFirst);
   const as = (judgement: Judgement) => judged.filter((seen) => seen.decision === null && judge(seen, before) === judgement);
   const pastClose = readAtMs >= expiresAtMs + policy.closeAfterMs;
-  const watchOver = readAtMs >= expiresAtMs + policy.lateWatchForMs;
+  const watchOver = readAtMs >= watchEnd(before.page, policy);
   // No later listing is expected to settle an undecided payment: the watch is over, or a complete
   // listing read after the page closed does not show it any more. A person decides.
   const unsettled = watchOver || (newest && complete && pastClose);
   const isOpen = () => next.state === 'opening' || next.state === 'open';
 
   if (customers.size > 1) {
-    // A page is opened for one customer. Payments naming two are not all ours, whoever won before.
-    const suspect = judged.filter((seen) => judge(seen, before) !== 'declined');
-    if (isOpen() && suspect.length > 0) close('held');
-    hold('unclear', suspect);
+    // A page is opened for one customer. Preserve conflicting evidence on a partial read,
+    // but wait for the missing pages before handing an open checkout to a person.
+    if (!isOpen() || canHold) {
+      const suspect = judged.filter((seen) => judge(seen, before) !== 'declined');
+      if (isOpen() && suspect.length > 0) close('held');
+      hold('unclear', suspect);
+    }
   } else if (isOpen()) {
     const [winner, ...duplicates] = as('valid');
     if (winner !== undefined) {
       win(winner);
       hold('duplicate', duplicates);
-    } else if (as('wrong_amount').length > 0 || (pastClose && as('contradicted').length > 0) || (unsettled && as('undecided').length > 0)) {
+    } else if (canHold && (
+      as('wrong_amount').length > 0 || (pastClose && as('contradicted').length > 0) || (unsettled && as('undecided').length > 0)
+    )) {
       close('held');
     } else if (newest && complete && pastClose && judged.every((seen) => judge(seen, before) === 'declined')) {
       close('unpaid');
@@ -291,7 +269,10 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
       tellPerson(`incomplete:${before.id}:${next.incompleteSinceMs}`, 'listing_incomplete', null, 'no complete listing of this checkout for hours');
     }
   }
-  next.nextCheckAtMs = nextCheck(next, readAtMs, nowMs, newest, policy);
+  // An older return can still prove payment after a newer empty sweep. Switch to the
+  // late watch using the newest read time, without spending another payable slot.
+  const reschedule = newest || next.state !== before.state;
+  next.nextCheckAtMs = nextCheck(next, nowMs, reschedule, hasUndecidedPayment(next), policy);
 
   return { checkout: next, writes: [next, ...records] };
 }
@@ -300,25 +281,6 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
 export function closeEffect(checkout: Checkout, nowMs: number) {
   const { id, order, closedReason } = checkout;
   return newEffect(`close:${id}`, { kind: 'close', checkoutId: id, order, reason: closedReason! }, nowMs);
-}
-
-function nextCheck(checkout: Checkout, readAtMs: number, nowMs: number, newest: boolean, policy: CheckoutPolicy): number | null {
-  const { expiresAtMs } = checkout.page;
-  const undecided = hasUndecidedPayment(checkout);
-  if (!newest) {
-    // The newer listing set the schedule; only an ended watch resumes, for what this one added.
-    return checkout.nextCheckAtMs ?? (undecided ? nowMs + policy.lateWatchEveryMs : null);
-  }
-  if (checkout.state === 'opening' || checkout.state === 'open') {
-    const afterExpiry = policy.afterExpiryMs.map((offset) => expiresAtMs + offset).find((atMs) => nowMs < atMs);
-    const soon = nowMs + policy.sweepEveryMs;
-    return !checkout.lastReadComplete || nowMs < expiresAtMs ? soon : (afterExpiry ?? soon);
-  }
-  if (undecided || !checkout.lastReadComplete) return nowMs + policy.lateWatchEveryMs;
-  if (checkout.closedReason === 'not_opened') return null;
-  // The last look is read at the end of the watch or later, so the whole window is covered.
-  const endMs = expiresAtMs + policy.lateWatchForMs;
-  return readAtMs >= endMs ? null : Math.max(nowMs, Math.min(nowMs + policy.lateWatchEveryMs, endMs));
 }
 
 /**

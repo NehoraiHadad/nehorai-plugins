@@ -43,6 +43,8 @@ getPayment(paymentId)
   : Promise<ReadResult<SumitBillingPayment>>            // the whole payment, read closed
 findPaymentsByReference(reference, { from, to, maxPages? })
   : Promise<ReadResult<CheckoutPayments>>               // every attempt with our reference, judged
+listCheckouts({ from, to, maxPages? })
+  : Promise<ReadResult<{ complete: boolean, find(reference, startMs?): Promise<ReadResult<CheckoutPayments>> }>>
 checkoutOutcome(listing, expected: SumitMoney, { customerId? })   // pure, on a plain copy
   : paid | paid_more_than_once | paid_wrong_amount | not_paid { listedFrom, declined } | unknown
 subscribeOnSavedMethod({ reference, customerId, paymentMethodId, amount, item, dateStart? })
@@ -69,6 +71,32 @@ another); otherwise the valid attempts stay candidates of `unknown`, never lost.
 stamped `listedFrom` (when reading began); SUMIT documents no visibility bound
 (`SUMIT_BILLING_CAPABILITIES`), so the app closes a checkout only after its page has expired,
 plus a margin (below).
+
+## Checkout batches
+
+The adapter checks the provider and `String(billing.companyId)` before
+reading. A mismatch yields `unreadable` and follows the incomplete alert path.
+`const judge = await provider.observe(checkouts)` reads the company's listing
+from the oldest opening minus one day to the read start plus one day.
+Returns pass a one-element array. The sweep claims one checkout at a time,
+calls `await judge(checkout)` and commits the result before the next claim.
+The observation carries the listing start time.
+
+The pager advances by 1000 only on a full page promising more. If the
+sequence is incomplete, each claimed checkout with a strictly later window
+start gets a separate listing, timed from that read. The earliest windows
+keep the shared evidence. A failed first page yields `unreadable` for all.
+A missing page defers manual review of open checkouts. A contradiction on
+a fully listed payment can still trigger a hold.
+
+For each checkout, exclude rows proven to be inside the union and strictly
+before its own lower bound, including partial rows and duplicate versions.
+A separate listing for that window would omit them. A date missing, without
+an offset or outside the requested union contradicts the request for every
+checkout. Keep such rows as evidence. Check overlap within the retained
+rows, evaluate unread rows against each reference and total, then confirm
+valid attempts by ID. Renewal scans use the same pager and preserve partial
+renewal evidence.
 
 ## Requirements carried from review rounds 9 and 10
 

@@ -38,10 +38,15 @@ export function isWellFormedReference(v: unknown): v is string {
  * text that is not it, in any case and with space around it, was sent by something else. Blank text
  * says nothing, and text with a replacement, control or direction character may be ours, damaged.
  */
-export function isOtherReference(r: string | null, ours: string): boolean {
+export function referenceKey(r: string | null): string | null {
   const text = r?.trim() ?? '';
-  const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  return text !== '' && !/[\ufffd\p{C}]/u.test(text) && fold(text) !== fold(ours);
+  if (!text || /[\ufffd\p{C}]/u.test(text)) return null;
+  return text.replace(/[A-Z]/g, c => c.toLowerCase());
+}
+
+export function isOtherReference(r: string | null, ours: string): boolean {
+  const key = referenceKey(r);
+  return key !== null && key !== referenceKey(ours);
 }
 
 /** Why a payment proves nothing either way, or undefined. Checked on SUMIT's own fields, whoever built the fact. */
