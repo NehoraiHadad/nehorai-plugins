@@ -297,6 +297,12 @@ function declineContradiction(p: SumitBillingPayment): string | undefined {
   // This flow pays only by card (the page and the pinned saved card): the recorded declines state
   // a credit card (Type 1). A decline of another method, or of none stated, is not the card's.
   if (p.paymentMethod?.type !== 'credit_card') return 'a payment method that is not a card';
+  return approvalSign(p);
+}
+
+/** What in a payment says it may have moved money, or undefined for a decline by any method. */
+export function approvalSign(p: Pick<SumitBillingPayment, 'validPayment' | 'authNumber' | 'documentId' | 'providerStatus' | 'providerStatusDescription'>): string | undefined {
+  if (p.validPayment) return 'ValidPayment';
   if (p.authNumber !== null) return 'an authorization number';
   if (p.documentId !== null) return 'a document';
   const code = p.providerStatus;

@@ -3,7 +3,7 @@ import type { CheckoutObservation, CheckoutProvider, OpenedPage, ProviderPayment
 import type { SumitBilling } from './billing.js';
 import { judgeListing } from './checkout.js';
 import { snapshot } from './plain.js';
-import type { BeginCheckoutParams, CheckoutPayments, SumitBillingPayment, SumitCurrency } from './types.js';
+import type { BeginCheckoutParams, CheckoutPayments, SumitBillingPayment, SumitCurrency, SumitMoney } from './types.js';
 
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -33,8 +33,8 @@ export function toProviderPayment(p: SumitBillingPayment): ProviderPayment {
   };
 }
 
-export function listingToObservation(given: CheckoutPayments, readAtMs?: number): CheckoutObservation {
-  const result = judgeListing(given);
+export function listingToObservation(given: CheckoutPayments, expected: SumitMoney, readAtMs?: number): CheckoutObservation {
+  const result = judgeListing(given, expected);
   const at = readAtMs ?? result.listedFrom ?? Date.now();
   if (result.status === 'unknown' && !result.attempts.length) return { status: 'unreadable', readAtMs: at };
   return {
@@ -90,7 +90,8 @@ export function createSumitCheckoutProvider(
           to: new Date(readAtMs + DAY_MS),
           maxPages,
         });
-        if (result.ok) return listingToObservation(result.value, readAtMs);
+        const { amountMinor, currency } = checkout.order;
+        if (result.ok) return listingToObservation(result.value, { amountMinor, currency: currency as SumitCurrency }, readAtMs);
       } catch {
         // A failed read proves nothing about payments.
       }

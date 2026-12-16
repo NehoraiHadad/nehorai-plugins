@@ -31,4 +31,5 @@ export type {
   SumitBillingPaymentMethod,
   SumitStandingOrder,
   SumitStandingOrders,
+  UnreadCandidate,
 } from './types.js';

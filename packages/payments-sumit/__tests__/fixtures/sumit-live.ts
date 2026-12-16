@@ -1,5 +1,5 @@
 /**
- * Answers recorded from SUMIT's test organization (2012439015, test terminal), 2026-12-14 and 15, with
+ * Answers recorded from SUMIT's test organization (2012439015, test terminal), 2026-12-14 to 16, with
  * scripts/sandbox/probe.mjs. Card tokens are replaced by CARD_TOKEN, and the key in a
  * document's download link by x; nothing else is changed.
  */
@@ -233,4 +233,19 @@ export const livePaymentsGet = {
   Status: 0,
   UserErrorMessage: null,
   TechnicalErrorDetails: null,
+};
+
+/**
+ * The first scheduled charge of the standing order that starts the next day, declined (code 003), as
+ * /billing/payments/list/ shows it (2026-12-16, 05:59:17Z). It ran on method 2756977052 (****4982),
+ * the customer's active card, not on the one the order was created with (2757603145, ****9154).
+ * payments/get shows the same payment with `RecurringCustomerItemIDs` null.
+ */
+export const liveRenewalDeclineListed = {
+  ...liveBillingDecline,
+  ID: 2767632180,
+  Date: '2026-12-16T07:05:03+02:00',
+  PaymentMethod: method(2756977052, '4982', null),
+  RecurringCustomerItemIDs: [2758875622],
+  ExternalIdentifier: null,
 };

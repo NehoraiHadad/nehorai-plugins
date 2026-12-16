@@ -172,12 +172,14 @@ describe('checkoutOutcome', () => {
     expect(o.status).toBe('unknown');
   });
 
-  it('a valid payment whose reference is not one we could have sent may be ours', async () => {
-    for (const ExternalIdentifier of ['   ', `${REFERENCE} `, REFERENCE.toUpperCase(), 'x\u0000']) {
+  it('a valid payment whose reference is blank, or ours in another form, may be ours', async () => {
+    for (const ExternalIdentifier of ['   ', `${REFERENCE} `, REFERENCE.toUpperCase()]) {
       const o = (await outcome(page([validPagePayment({ ExternalIdentifier })]))).outcome;
       expect(o.status, JSON.stringify(ExternalIdentifier)).toBe('unknown');
     }
-    expect((await outcome(page([validPagePayment({ ExternalIdentifier: 'sc:other' })]))).outcome.status).toBe('not_paid');
+    for (const ExternalIdentifier of ['sc:other', 'x\u0000']) {
+      expect((await outcome(page([validPagePayment({ ExternalIdentifier })]))).outcome.status, JSON.stringify(ExternalIdentifier)).toBe('not_paid');
+    }
   });
 
   it('what a later page failure leaves is kept: two valid attempts read stay candidates, undecided', async () => {
@@ -437,12 +439,12 @@ describe('round 3: a payment is approved only in one form, decided in one place'
     expect(res).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
   });
 
-  it('a valid 000 payment that describes a decline is not approved, on the page, in a charge, or alone as a standing-order payment', async () => {
+  it('a valid 000 payment that describes a decline is not approved, on the page or in a charge; a standing order’s is not the page’s', async () => {
     const declineText = { StatusDescription: ' (קוד 003)' };
     expect((await outcome(page([validPagePayment(declineText)]))).outcome.status).toBe('unknown');
     const res = await client(envelope(todayData(2756991001, declineText))).billing.subscribeOnSavedMethod(subscription());
     expect(res).toMatchObject({ ok: false, error: { kind: 'unknown_outcome' } });
-    expect((await outcome(page([standingOrderPayment(declineText)]))).outcome.status).toBe('unknown');
+    expect((await outcome(page([standingOrderPayment(declineText)]))).outcome.status).toBe('not_paid');
   });
 
   it('getPayment reports a payment that says two things as unknown, never succeeded', async () => {
@@ -463,9 +465,9 @@ describe('round 3: dates, customers and references', () => {
     expect((await outcome(page([validPagePayment({ Date: '2026-12-16T00:00:00.0000Z' })]))).outcome.status).toBe('paid');
   });
 
-  it('a reference outside printable ASCII is refused, and a payment carrying one may be ours', async () => {
+  it('a reference outside printable ASCII is refused, so a payment carrying one is not ours', async () => {
     expect(await client().billing.findPaymentsByReference('straße', window)).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
-    expect((await outcome(page([validPagePayment({ ExternalIdentifier: 'STRAßE' })]))).outcome.status).toBe('unknown');
+    expect((await outcome(page([validPagePayment({ ExternalIdentifier: 'STRAßE' })]))).outcome.status).toBe('not_paid');
   });
 
   it('attempts for two customers, or for another customer than expected, are not judged', async () => {

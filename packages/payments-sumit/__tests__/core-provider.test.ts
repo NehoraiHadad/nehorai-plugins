@@ -133,10 +133,10 @@ describe('observe with recorded SUMIT responses', () => {
     expect(decideCheckout(before, obs, OBSERVE_AT_MS).checkout.closedReason).toBe('unpaid');
   });
 
-  it('keeps a renewal decline with an authorization unattributed (not recorded)', async () => {
+  it('excludes a renewal that contradicts itself: whatever it is, the page did not take it (not recorded)', async () => {
     const renewal = { ...liveTokenDecline, RecurringCustomerItemIDs: [77], AuthNumber: '123' };
     const { provider } = recorded(envelope(listData([renewal])));
-    expect(await provider.observe(checkout())).toMatchObject({ complete: false, payments: [] });
+    expect(await provider.observe(checkout())).toMatchObject({ complete: true, payments: [] });
   });
 
   it('excludes standing order payments', async () => {
@@ -194,6 +194,7 @@ function baseListing(over: Partial<CheckoutPayments> = {}): CheckoutPayments {
     complete: true,
     unreadable: 0,
     unreadableIds: [],
+    unreadCandidates: [],
     attempts: [],
     unattributed: [],
     ...over,
@@ -241,16 +242,25 @@ const cases: PinCase[] = [
     'unknown', false, [['1', 'succeeded'], ['2', 'unsure']]],
   ['unreadable foreign row alone',
     { unreadable: 1, unreadableIds: ['9'], attempts: [] },
-    'unknown', false, []],
+    'not_paid', true, []],
   ['unreadable foreign row with a decline',
     { unreadable: 1, unreadableIds: ['9'], attempts: [declined] },
-    'unknown', false, [['2', 'declined']]],
+    'not_paid', true, [['2', 'declined']]],
   ['unreadable foreign row with an approval',
     { unreadable: 1, unreadableIds: ['9'], attempts: [approved] },
-    'unknown', false, [['1', 'succeeded']]],
+    'paid', true, [['1', 'succeeded']]],
   ['unreadable foreign row with two approvals',
     { unreadable: 1, unreadableIds: ['9'], attempts: [approved, other] },
-    'paid_more_than_once', false, [['1', 'succeeded'], ['2', 'succeeded']]],
+    'paid_more_than_once', true, [['1', 'succeeded'], ['2', 'succeeded']]],
+  ['unread row of another amount alone', { unreadable: 1, unreadCandidates: [{ paymentId: '9', amountMinor: 200, currency: 'ILS' }] }, 'not_paid', true, []],
+  ['unread row of our total alone', { unreadable: 1, unreadCandidates: [{ paymentId: '9', amountMinor: 100, currency: 'ILS' }] }, 'unknown', false, []],
+  ['unread row of an unknown amount shadows an approval',
+    { unreadable: 1, unreadCandidates: [{ paymentId: '9', amountMinor: null, currency: 'ILS' }], attempts: [approved] },
+    'unknown', false, [['1', 'unsure']]],
+  ['unread row of another amount names our attempt',
+    { unreadable: 1, unreadCandidates: [{ paymentId: '1', amountMinor: 200, currency: 'ILS' }], attempts: [approved] },
+    'unknown', false, [['1', 'unsure']]],
+  ['a listing that does not say what its unread rows are', { unreadCandidates: undefined as never, attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
   ['malformed unreadable < unreadableIds.length shadows attempts and is incomplete',
     { unreadable: 0, unreadableIds: ['9'], attempts: [approved] },
     'unknown', false, [['1', 'unsure']]],
@@ -310,7 +320,7 @@ const cases: PinCase[] = [
 it.each(cases)('%s', (_, input, outcome, complete, shown) => {
   const listing = baseListing(input);
   expect(checkoutOutcome(listing, AMOUNT).status).toBe(outcome);
-  const obs = listingToObservation(listing);
+  const obs = listingToObservation(listing, AMOUNT);
   expect(obs.status === 'read' ? obs.complete : null).toBe(complete);
   if (obs.status === 'read') expect(obs.payments.map(({ payment, shown }) => [payment.paymentId, shown])).toEqual(shown);
   const decision = decideCheckout(checkout(), obs, OBSERVE_AT_MS).checkout;
@@ -324,8 +334,8 @@ it.each(cases)('%s', (_, input, outcome, complete, shown) => {
 
 it('remembers a customer conflict even when only one version appears on the next read', () => {
   const first = baseListing({ attempts: [approved, fact({ customerId: '20' })] });
-  const seen = decideCheckout(checkout(), listingToObservation(first), OBSERVE_AT_MS).checkout;
+  const seen = decideCheckout(checkout(), listingToObservation(first, AMOUNT), OBSERVE_AT_MS).checkout;
   expect(seen.customerIds).toContain('20');
-  const later = listingToObservation(baseListing({ attempts: [approved] }), OBSERVE_AT_MS + 1);
+  const later = listingToObservation(baseListing({ attempts: [approved] }), AMOUNT, OBSERVE_AT_MS + 1);
   expect(decideCheckout(seen, later, OBSERVE_AT_MS + 1).checkout.state).not.toBe('paid');
 });

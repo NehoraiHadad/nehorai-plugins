@@ -178,15 +178,30 @@ export interface AccountPayments extends PaymentListing {
   unreadableIds: string[];
 }
 
+/**
+ * A payments/list row that could not be read whole, does not say whose it is, and may have moved
+ * money outside a standing order: only its amount can still tell it from a checkout's payment.
+ */
+export interface UnreadCandidate {
+  paymentId: string;
+  /** As sent, a negative amount included. Null when it could not be read; so is `currency`. */
+  amountMinor: number | null;
+  currency: string | null;
+}
+
 /** The payments a checkout's window shows, by reference. */
 export interface CheckoutPayments extends PaymentListing {
   /**
-   * The ids of those rows that read as another checkout's (another reference) with a readable id:
-   * each may be a version of the payment it names. Also the ids of valid attempts of ours that
-   * payments/get could not read whole. Any other unreadable row may be an attempt of
-   * ours, of any payment, so `unreadable > unreadableIds.length` decides no money outcome.
+   * The ids of those rows that say on their own they are not ours (another reference, a standing
+   * order, a decline): each may still be a version of the payment it names. Also the ids of valid
+   * attempts of ours that payments/get could not read whole.
    */
   unreadableIds: string[];
+  /**
+   * Those rows that are ours only if their amount is the checkout's total. An unreadable row in
+   * neither list may be an attempt of ours, of any payment, so it decides no money outcome.
+   */
+  unreadCandidates: UnreadCandidate[];
   /**
    * Every payment carrying our reference, valid or not: every attempt on the page. A valid one is
    * completed by payments/get (a listing leaves out its authorization number and document); one
@@ -194,9 +209,10 @@ export interface CheckoutPayments extends PaymentListing {
    */
   attempts: SumitBillingPayment[];
   /**
-   * Payments that may be ours though they do not carry our reference: valid ones, and ones that
-   * contradict themselves, unless they provably belong elsewhere (a well-formed reference of
-   * another checkout, or a clean payment of a standing order). They keep the outcome open.
+   * Payments without our reference that may have moved money and say nothing of where they belong:
+   * not a clean decline, no other reference, no standing order. Our page always sends our
+   * reference and charges one total, so one of exactly that total keeps the outcome open
+   * (a candidate for a person), and one of another amount is not ours.
    */
   unattributed: SumitBillingPayment[];
 }
@@ -217,7 +233,7 @@ export type CheckoutOutcome =
    * SUMIT documents no visibility bound, so a payment can still appear (a late payment).
    */
   | { status: 'not_paid'; listedFrom: Date; declined: SumitBillingPayment[] }
-  /** The listing cannot say: incomplete, unreadable rows, or unattributed valid payments. */
+  /** The listing cannot say: incomplete, or a row of the checkout's total that may be ours. */
   | { status: 'unknown'; reason: string; candidates: SumitBillingPayment[] };
 
 export interface SubscribeOnSavedMethodParams {

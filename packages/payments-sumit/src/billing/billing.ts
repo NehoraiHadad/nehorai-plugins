@@ -14,13 +14,13 @@
  */
 import { providerError, providerOk, type Lookup, type MutationResult, type ReadResult } from '@nehorai/payments';
 import { SUMIT_API_BASE } from '../sumit-types.js';
-import { attemptsToRead, classifyCheckoutPayments, isOtherReference, isWellFormedReference, withWholePayment } from './checkout.js';
+import { attemptsToRead, classifyCheckoutPayments, isWellFormedReference, unreadRow, withWholePayment } from './checkout.js';
 import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
 import { withoutSecret } from './secret.js';
 import { partialRenewal, readPayment } from './payment.js';
-import { CURRENCY_CODE, datedWithin, readId } from './read.js';
+import { CURRENCY_CODE, datedWithin } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
 import { RawAmount, RawId, callSumit, type SumitTransportConfig } from './transport.js';
 import {
@@ -40,6 +40,7 @@ import {
   type SumitBillingPayment,
   type SumitStandingOrder,
   type SumitStandingOrders,
+  type UnreadCandidate,
 } from './types.js';
 
 export const SUMIT_BILLING_ENDPOINTS = Object.freeze({
@@ -260,7 +261,7 @@ export class SumitBilling {
     return providerOk(p.payment);
   }
 
-  private async listPaymentsUnsafe(window: ListWindow, reference?: string): Promise<ReadResult<AccountPayments>> {
+  private async listPaymentsUnsafe(window: ListWindow, reference?: string): Promise<ReadResult<AccountPayments & Pick<CheckoutPayments, 'unreadCandidates'>>> {
     if (!window || typeof window !== 'object') return invalid('the window is required');
     const { from, to, maxPages = 20 } = window;
     const fromMs = timeOf(from);
@@ -274,6 +275,7 @@ export class SumitBilling {
     const seen = new Set<string>();
     let unreadable = 0;
     const unreadableIds: string[] = [];
+    const unreadCandidates: UnreadCandidate[] = [];
     const partial: NonNullable<AccountPayments['partial']> = [];
     let complete = false;
     let offset = 0;
@@ -297,23 +299,20 @@ export class SumitBilling {
             const row = partialRenewal(raw);
             if (row) partial.push(row);
           }
-          // The row's own id, when that much can be read: it may be another version of a payment
-          // read elsewhere, and checkoutOutcome must see that.
-          const id = raw instanceof JsonObject ? readId(field(raw, 'ID')) : undefined;
-          // A row that is, or may be, an attempt of this checkout (its reference is ours or cannot
-          // be read) is an attempt whose customer and status are unknown: it may contradict every
-          // attempt read. Its id is then not listed, so checkoutOutcome treats it as a row that
-          // may be a version of any payment, and decides no money outcome.
-          const ref = raw instanceof JsonObject ? field(raw, 'ExternalIdentifier') : undefined;
-          const keepId = reference === undefined || (typeof ref === 'string' && isOtherReference(ref, reference));
+          // What the row still says on its own. Its id: it may be another version of a payment read
+          // elsewhere, and checkoutOutcome must see that. Whether it may be an attempt of this
+          // checkout: one whose customer and status are unknown may contradict every attempt read,
+          // so it goes in neither list, and checkoutOutcome decides no money outcome beside it.
+          const { id, elsewhere, candidate } = unreadRow(raw, reference ?? '');
           // It answers the window too: a row not shown inside it contradicts the listing.
           const date = raw instanceof JsonObject ? field(raw, 'Date') : undefined;
           if (!(typeof date === 'string' && datedWithin(date, fromMs, toMs))) overlap = true;
-          if (id?.state === 'value') {
+          if (id !== null) {
             // An id seen before, read or not, is a listing that overlaps.
-            if (seen.has(id.value)) overlap = true;
-            seen.add(id.value);
-            if (keepId) unreadableIds.push(id.value);
+            if (seen.has(id)) overlap = true;
+            seen.add(id);
+            if (reference === undefined || elsewhere) unreadableIds.push(id);
+            else if (candidate) unreadCandidates.push(candidate);
           }
         } else {
           // Every row answers the window asked for: one dated outside it (or not placed in time)
@@ -339,7 +338,7 @@ export class SumitBilling {
     }
     return providerOk({
       listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) },
-      complete, unreadable, unreadableIds, payments,
+      complete, unreadable, unreadableIds, unreadCandidates, payments,
       ...(partial.length ? { partial } : {}),
     });
   }
@@ -506,7 +505,10 @@ export class SumitBilling {
 
   /** All customers and references. A full read requires complete and zero unreadable rows. */
   async listPayments(window: ListWindow): Promise<ReadResult<AccountPayments>> {
-    return this.hide(await this.listPaymentsUnsafe(window));
+    const result = await this.listPaymentsUnsafe(window);
+    if (!result.ok) return this.hide(result);
+    const { unreadCandidates: _, ...listing } = result.value;
+    return providerOk(listing);
   }
 
   /**
