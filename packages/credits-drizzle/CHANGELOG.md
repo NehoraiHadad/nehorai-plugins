@@ -1,5 +1,11 @@
 # @nehorai/credits-drizzle
 
+## 0.5.0
+
+### Minor Changes
+
+- daf80ca: Add optional purchase and subscription lots, reservation draws and idempotent lot reversals on Postgres. Apply the shipped SQL and enable lotLedger on all writers to use them. Find packs by payment reference and subscription cycles by grant key. Existing balances can be backfilled explicitly or on their next write.
+
 ## 0.4.0
 
 ### Minor Changes
