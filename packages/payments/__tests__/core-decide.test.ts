@@ -329,35 +329,3 @@ describe('claimCheckout', () => {
     expect(claimCheckout({ ...checkout, nextCheckAtMs: null }, now, MIN)).toBeNull();
   });
 });
-
-describe('a payment listed as not ours after it was listed as ours', () => {
-  const listed = (readAtMs: number, listedElsewhere: readonly string[] | 'any'): CheckoutObservation => ({ status: 'read', readAtMs, complete: true, payments: [], listedElsewhere });
-  it('waits, then is held for a person, and is never granted on the earlier sight', () => {
-    const { checkout } = run(closedUnpaid(), [list(CLOSES + DAY, [pay('7')], false)]);
-    expect(checkout.payments).toMatchObject([{ shown: 'succeeded', decision: null }]);
-    for (const ids of [['7'], 'any'] as const) {
-      const doubted = run(checkout, [listed(CLOSES + DAY + 1, ids)]);
-      expect(doubted, String(ids)).toMatchObject({ fulfilled: [], held: {}, checkout: { lastReadComplete: false, payments: [{ shown: 'unsure' }] } });
-      expect(run(doubted.checkout, [list(CLOSES + DAY + 2)]), String(ids)).toMatchObject({ fulfilled: [], held: { 7: 'unclear' } });
-      expect(run(doubted.checkout, [list(CLOSES + DAY + 2, [pay('7')])]).fulfilled, String(ids)).toEqual(['7']);
-    }
-  });
-  it('another id changes nothing, and a listing that does not show the payment does not grant it', () => {
-    const { checkout } = run(closedUnpaid(), [list(CLOSES + DAY, [pay('7')], false)]);
-    const other = run(checkout, [listed(CLOSES + DAY + 1, ['8'])]);
-    expect(other).toMatchObject({ fulfilled: [], held: {}, checkout: { payments: [{ shown: 'succeeded' }] } });
-    expect(run(other.checkout, [list(CLOSES + DAY + 2, [pay('7')])]).fulfilled).toEqual(['7']);
-    expect(run(other.checkout, [list(WATCH_ENDS)])).toMatchObject({ fulfilled: [], held: { 7: 'late' } });
-  });
-  it('a paid checkout stays paid', () => {
-    const { checkout } = run(opened(), [list(T0 + 1, [pay('7')])]);
-    expect(run(checkout, [listed(T0 + 2, ['7'])])).toMatchObject({ fulfilled: [], held: {}, checkout: { state: 'paid', winningPaymentId: '7' } });
-  });
-  it('an older listing that finishes late never grants by itself; the next one does', () => {
-    const newer = run(closedUnpaid(), [list(CLOSES + DAY + 1)]).checkout;
-    const late = run(newer, [list(CLOSES + DAY, [pay('7')])]);
-    expect(late).toMatchObject({ fulfilled: [], held: {}, checkout: { closedReason: 'unpaid' } });
-    expect(late.checkout.nextCheckAtMs).not.toBeNull();
-    expect(run(late.checkout, [list(CLOSES + DAY + 2, [pay('7')])]).fulfilled).toEqual(['7']);
-  });
-});

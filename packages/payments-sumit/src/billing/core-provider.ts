@@ -37,27 +37,14 @@ export function listingToObservation(given: CheckoutPayments, expected: SumitMon
   const result = judgeListing(given, expected);
   const at = readAtMs ?? result.listedFrom ?? Date.now();
   if (result.status === 'unknown' && !result.attempts.length) return { status: 'unreadable', readAtMs: at };
-  const payments = result.attempts.map(({ payment, status }) => {
-    const shown: Shown = status === 'succeeded' ? 'succeeded' : status === 'failed' ? 'declined' : 'unsure';
-    return { payment: toProviderPayment(payment), shown };
-  });
-  if (result.status === 'unknown') return { status: 'read', readAtMs: at, complete: false, payments };
-  const { unread, elsewhereIds, unattributed } = result.listing;
-  // An attempt that carries our reference and cannot be read whole is remembered too, so that a
-  // later listing without it does not close the checkout as if it had never been there.
-  const listed = new Set(payments.map(({ payment }) => payment.paymentId));
-  for (const { ours, paymentId, amountMinor, currency, customerId, date } of unread) {
-    if (ours !== 'maybe' || paymentId === null || listed.has(paymentId) || amountMinor === null || amountMinor < 0 || currency === null || customerId === null) continue;
-    listed.add(paymentId);
-    payments.push({ payment: { paymentId, amountMinor, currency, date, customerId, paymentMethodId: null, documentId: null }, shown: 'unsure' });
-  }
-  const others = [...elsewhereIds, ...unread.map((r) => r.paymentId), ...unattributed.map((p) => p.paymentId)];
   return {
     status: 'read',
     readAtMs: at,
     complete: result.complete,
-    payments,
-    listedElsewhere: others.includes(null) ? 'any' : others.filter((id) => id !== null && !listed.has(id)) as string[],
+    payments: result.attempts.map(({ payment, status }) => {
+      const shown: Shown = status === 'succeeded' ? 'succeeded' : status === 'failed' ? 'declined' : 'unsure';
+      return { payment: toProviderPayment(payment), shown };
+    }),
   };
 }
 
@@ -97,15 +84,14 @@ export function createSumitCheckoutProvider(
       try {
         const start = now();
         if (Number.isSafeInteger(start)) readAtMs = start;
-        // Before the read: the caller's checkout may change while it runs.
-        const total = { amountMinor: checkout.order.amountMinor, currency: checkout.order.currency as SumitCurrency };
         // A day's margin on both sides because SUMIT's time zone is unverified.
         const result = await billing.findPaymentsByReference(checkout.reference, {
           from: new Date(checkout.page.openedAtMs - DAY_MS),
           to: new Date(readAtMs + DAY_MS),
           maxPages,
         });
-        if (result.ok) return listingToObservation(result.value, total, readAtMs);
+        const { amountMinor, currency } = checkout.order;
+        if (result.ok) return listingToObservation(result.value, { amountMinor, currency: currency as SumitCurrency }, readAtMs);
       } catch {
         // A failed read proves nothing about payments.
       }

@@ -133,10 +133,9 @@ describe('what a row elsewhere cannot hide', () => {
   });
 });
 
-it('reads one text in any case as one reference', () => {
-  for (const r of ['ß', 'ẞ', 'ss', 'Ss', ' SS ', '\u200fSS']) expect(isOtherReference(r, 'SS'), r).toBe(false);
-  for (const r of ['s', 'SSS', 'S S', 'הזמנה']) expect(isOtherReference(r, 'SS'), r).toBe(true);
-  expect(isOtherReference('sc:credıts', 'sc:credits')).toBe(true);
+it('tells our reference in another form from another identifier', () => {
+  for (const r of ['sc:A', ' SC:a ', '', ' ', 'sc:a\ufffd', '\u200fsc:a']) expect(isOtherReference(r, 'sc:a'), JSON.stringify(r)).toBe(false);
+  for (const r of ['sc:b', 'sc: a', 'הזמנה', '😀']) expect(isOtherReference(r, 'sc:a'), r).toBe(true);
 });
 
 it('decides nothing without the total the page asked for', async () => {

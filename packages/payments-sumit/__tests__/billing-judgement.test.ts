@@ -173,13 +173,11 @@ describe('checkoutOutcome', () => {
   });
 
   it('a valid payment whose reference is blank, or ours in another form, may be ours', async () => {
-    for (const ExternalIdentifier of ['   ', `${REFERENCE} `, REFERENCE.toUpperCase()]) {
+    for (const ExternalIdentifier of ['   ', `${REFERENCE} `, REFERENCE.toUpperCase(), 'x\u0000']) {
       const o = (await outcome(page([validPagePayment({ ExternalIdentifier })]))).outcome;
       expect(o.status, JSON.stringify(ExternalIdentifier)).toBe('unknown');
     }
-    for (const ExternalIdentifier of ['sc:other', 'x\u0000']) {
-      expect((await outcome(page([validPagePayment({ ExternalIdentifier })]))).outcome.status, JSON.stringify(ExternalIdentifier)).toBe('not_paid');
-    }
+    expect((await outcome(page([validPagePayment({ ExternalIdentifier: 'sc:other' })]))).outcome.status).toBe('not_paid');
   });
 
   it('what a later page failure leaves is kept: two valid attempts read stay candidates, undecided', async () => {

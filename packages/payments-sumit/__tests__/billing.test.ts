@@ -409,13 +409,12 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
   });
 
   it('valid attempts are decided only when no unread row may be another version of them', () => {
-    const row = (paymentId: string | null) => ({ paymentId, ours: 'no' as const, amountMinor: null, currency: null, customerId: null, date: null });
+    const row = (paymentId: string | null) => ({ paymentId, ours: 'no' as const, amountMinor: null, currency: null });
     const listing = {
       listedFrom: new Date(),
       window,
       // The unreadable row's id was read, and it is neither attempt.
       unread: [row('9')],
-      elsewhereIds: [],
       complete: true,
       attempts: [
         { ...validFact('1') },

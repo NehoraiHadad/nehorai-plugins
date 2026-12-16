@@ -20,10 +20,10 @@
  * valid attempts are a double charge, reported as such. Granting, holding and refunding are the
  * app's policy, not this adapter's.
  */
-import { approvalSign, completesRow, factProblem, judgedStatus, paymentContradiction } from './payment.js';
+import { approvalSign, completesRow, factProblem, isId, judgedStatus, paymentContradiction } from './payment.js';
 import { snapshot } from './plain.js';
 import { JsonNumber, JsonObject, field, type JsonTree } from './json.js';
-import { DOCUMENT_CURRENCY, datedWithin, hundredths, is, isId, readBool, readDate, readEnum, readId, readIdList, readString, snapshotMoney, valueOrNull } from './read.js';
+import { DOCUMENT_CURRENCY, datedWithin, hundredths, is, readBool, readEnum, readId, readIdList, readString, snapshotMoney, valueOrNull } from './read.js';
 import type { CheckoutOutcome, CheckoutPayments, SumitMoney, SumitBillingPayment, SumitReportedMoney, UnreadRow } from './types.js';
 
 /**
@@ -34,26 +34,15 @@ export function isWellFormedReference(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0 && v.length <= 1000 && /^[\x20-\x7e]+$/.test(v) && v === v.trim();
 }
 
-/** The text of an identifier without case, or anything around it that shows nothing (spaces, control and direction marks). */
-function folded(r: string): string {
-  const chars = Array.from(r);
-  const silent = (ch: string | undefined) => ch !== undefined && /^[\s\p{C}]$/u.test(ch);
-  let from = 0;
-  let to = chars.length;
-  while (from < to && silent(chars[from])) from++;
-  while (to > from && silent(chars[to - 1])) to--;
-  // Down, up and down again: ß, ẞ and SS are one text in any case. Dotless ı is the one letter this
-  // would change into another (i), which Unicode case folding keeps apart.
-  return chars.slice(from, to).join('').split('ı').map((part) => part.toLowerCase().toUpperCase().toLowerCase()).join('ı');
-}
-
 /**
- * An identifier that is certainly not ours: our page always sends our reference, so any text that
- * is not it, in any case and with any space around it, was sent by something else. Blank text says
- * nothing, and text damaged on the way (a replacement character, half a surrogate pair) does not
- * say what was sent.
+ * An identifier that is certainly not ours: our page always sends our reference, so any readable
+ * text that is not it, in any case and with space around it, was sent by something else. Blank text
+ * says nothing, and text with a replacement, control or direction character may be ours, damaged.
  */
-export const isOtherReference = (r: string | null, ours: string) => r !== null && !/[\ufffd\p{Cs}]/u.test(r) && folded(r) !== '' && folded(r) !== folded(ours);
+export function isOtherReference(r: string | null, ours: string): boolean {
+  const text = r?.trim() ?? '';
+  return text !== '' && !/[\ufffd\p{C}]/u.test(text) && text.toLowerCase() !== ours.toLowerCase();
+}
 
 /** Why a payment proves nothing either way, or undefined. Checked on SUMIT's own fields, whoever built the fact. */
 const unclearWhy = (p: SumitBillingPayment) => paymentContradiction(p) ?? (judgedStatus(p) === 'unknown' ? `its status ${p.status} is not what its fields prove` : undefined);
@@ -82,18 +71,18 @@ export function withWholePayment(payments: readonly SumitBillingPayment[], whole
  * Sorts listed payments by what they say about the checkout `reference` (well formed: the caller
  * checks). `unattributed` holds what only the checkout's total can still tell apart.
  */
-export function classifyCheckoutPayments(reference: string, payments: readonly SumitBillingPayment[]): Pick<CheckoutPayments, 'attempts' | 'unattributed' | 'elsewhereIds'> {
-  if (!isWellFormedReference(reference)) return { attempts: [], unattributed: [...payments], elsewhereIds: [] };
+export function classifyCheckoutPayments(reference: string, payments: readonly SumitBillingPayment[]): Pick<CheckoutPayments, 'attempts' | 'unattributed'> {
+  if (!isWellFormedReference(reference)) return { attempts: [], unattributed: [...payments] };
   // An id listed in versions that differ (another reference, another state) may be ours in any of
   // them: every version of it stays in view.
   const differ = differingIds(payments);
-  const rest = payments.filter((p) => p.reference !== reference);
-  const mayBeOurs = (p: SumitBillingPayment) =>
-    differ.has(p.paymentId) || (!isOtherReference(p.reference, reference) && p.recurringItemIds.length === 0 && approvalSign(p) !== undefined);
   return {
     attempts: payments.filter((p) => p.reference === reference),
-    unattributed: rest.filter(mayBeOurs),
-    elsewhereIds: rest.filter((p) => !mayBeOurs(p)).map((p) => p.paymentId),
+    unattributed: payments.filter(
+      (p) =>
+        p.reference !== reference &&
+        (differ.has(p.paymentId) || (!isOtherReference(p.reference, reference) && p.recurringItemIds.length === 0 && approvalSign(p) !== undefined))
+    ),
   };
 }
 
@@ -110,8 +99,6 @@ export function unreadRow(raw: JsonTree, reference: string): UnreadRow {
     paymentId: valueOrNull(readId(p('ID'))),
     amountMinor: Number.isSafeInteger(minor) ? minor : null,
     currency: valueOrNull(readEnum(p('Currency'), DOCUMENT_CURRENCY)),
-    customerId: valueOrNull(readId(p('CustomerID'))),
-    date: valueOrNull(readDate(p('Date'))),
   };
   const named = valueOrNull(readString(p('ExternalIdentifier')));
   if (named === reference) return { ...row, ours: 'maybe' };
@@ -162,19 +149,15 @@ function attemptContradiction(p: SumitBillingPayment, from: number, to: number, 
 const mayBeMoney = (a: { amountMinor: number | null; currency: string | null }, expected: SumitMoney) =>
   (a.amountMinor === null || a.amountMinor === expected.amountMinor) && (a.currency === null || a.currency === expected.currency);
 
-const REPORTED_CURRENCIES: ReadonlySet<unknown> = new Set(DOCUMENT_CURRENCY.values());
-
 /** Whether a value is an UnreadRow in form: the listing may be one the app stored or built. */
 function isUnreadRow(v: unknown): boolean {
   if (!v || typeof v !== 'object') return false;
-  const { paymentId, ours, amountMinor, currency, customerId, date } = v as Record<string, unknown>;
+  const { paymentId, ours, amountMinor, currency } = v as Record<string, unknown>;
   return (
     (paymentId === null || isId(paymentId)) &&
     (ours === 'maybe' || ours === 'by_total' || ours === 'no') &&
     (amountMinor === null || Number.isSafeInteger(amountMinor)) &&
-    (currency === null || REPORTED_CURRENCIES.has(currency)) &&
-    (customerId === null || isId(customerId)) &&
-    (date === null || typeof date === 'string')
+    (currency === null || typeof currency === 'string')
   );
 }
 
@@ -222,25 +205,21 @@ export function judgeListing(given: CheckoutPayments, expected: SumitMoney, opti
   const from = timeOf(listing.window?.from);
   const to = timeOf(listing.window?.to);
   const listedFrom = timeOf(listing.listedFrom);
-  if (from === null || to === null || from > to || listedFrom === null) return invalid('the listing has no valid times', facts, listing.attempts);
+  if (from === null || to === null || listedFrom === null) return invalid('the listing has no valid times', facts, listing.attempts);
   const customers = new Set(listing.attempts.map((p) => p.customerId));
   const conflict = customers.size > 1 ? `attempts on one page name customers ${[...customers].join(', ')}` : undefined;
-  const { unread, elsewhereIds } = listing;
-  // Spread first: a hole in a list is an entry that says nothing, never one to skip.
-  if (!Array.isArray(unread) || ![...unread].every(isUnreadRow) || !Array.isArray(elsewhereIds) || ![...elsewhereIds].every(isId)) {
-    return invalid(conflict ?? 'the listing does not say which rows could not be read, or whose the others are', facts, listing.attempts);
+  const { unread } = listing;
+  if (!Array.isArray(unread) || !unread.every(isUnreadRow)) {
+    return invalid(conflict ?? 'the listing does not say which rows could not be read', facts, listing.attempts);
   }
 
-  // Any other row that names the id of a payment may be another version of it.
+  // An unread row may be another version of the payment its id names.
   const differ = differingIds(facts);
-  for (const id of [...unread.map((r) => r.paymentId), ...elsewhereIds]) if (id !== null) differ.add(id);
+  for (const { paymentId } of unread) if (paymentId !== null) differ.add(paymentId);
   const unattributed = listing.unattributed.filter((p) => differ.has(p.paymentId) || mayBeMoney(p.amount, total));
   const open = unread.filter((r) => r.paymentId === null || r.ours === 'maybe' || (r.ours === 'by_total' && mayBeMoney(r, total)));
-  // Every row answers the window asked for, whosever it is, and is listed once.
-  const once = new Set(elsewhereIds).size === elsewhereIds.length;
-  const whole = listing.complete === true && once && listing.unattributed.every((p) => datedWithin(p.date, from, to));
   // A missing page, or an unread row that may be ours, could contradict any attempt.
-  const shadowAll = !whole || open.length > 0;
+  const shadowAll = listing.complete !== true || open.length > 0;
   if (shadowAll) for (const p of listing.attempts) differ.add(p.paymentId);
 
   const contradicted: SumitBillingPayment[] = [];
@@ -259,7 +238,7 @@ export function judgeListing(given: CheckoutPayments, expected: SumitMoney, opti
     seen.add(key);
   }
   const complete = !conflict && !reason && !shadowAll && unattributed.length === 0;
-  return { status: 'judged' as const, listing, total, listedFrom, unattributed, open, whole, facts, conflict, attempts, contradicted, reason, complete };
+  return { status: 'judged' as const, listing, total, listedFrom, unattributed, open, facts, conflict, attempts, contradicted, reason, complete };
 }
 
 /**
@@ -270,7 +249,7 @@ export function judgeListing(given: CheckoutPayments, expected: SumitMoney, opti
 export function checkoutOutcome(given: CheckoutPayments, expected: SumitMoney, options: { customerId?: string } = {}): CheckoutOutcome {
   const result = judgeListing(given, expected, options);
   if (result.status === 'unknown') return { status: 'unknown', reason: result.reason, candidates: result.candidates };
-  const { total, listedFrom, unattributed, open, whole, facts, conflict, attempts, contradicted, reason } = result;
+  const { listing, total, listedFrom, unattributed, open, facts, conflict, attempts, contradicted, reason } = result;
   if (conflict) return { status: 'unknown', reason: conflict, candidates: facts };
   const valid = attempts.filter((a) => a.status === 'succeeded').map((a) => a.payment);
   const declined = attempts.filter((a) => a.status === 'failed').map((a) => a.payment);
@@ -285,7 +264,7 @@ export function checkoutOutcome(given: CheckoutPayments, expected: SumitMoney, o
   if (unattributed.length > 0) {
     return { status: 'unknown', reason: `${unattributed.length} payment(s) without our reference may be ours`, candidates };
   }
-  if (!whole || open.length > 0) {
+  if (listing.complete !== true || open.length > 0) {
     return { status: 'unknown', reason: open.length > 0 ? `${open.length} payment(s) that may be ours could not be read` : 'the listing is incomplete', candidates };
   }
   // Only a complete listing with no unread row that may be ours can say nothing else is.

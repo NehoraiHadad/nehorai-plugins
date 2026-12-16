@@ -193,8 +193,6 @@ export interface UnreadRow {
   /** As sent, a negative amount included. Null when it could not be read; so is `currency`. */
   amountMinor: number | null;
   currency: string | null;
-  customerId: string | null;
-  date: string | null;
 }
 
 /** The payments a checkout's window shows, by reference. */
@@ -204,12 +202,6 @@ export interface CheckoutPayments extends PaymentListing {
    * confirm is here too, as a second version of itself.
    */
   unread: UnreadRow[];
-  /**
-   * The ids of the payments read whole that are not ours whatever the total (another reference, a
-   * standing order, a decline without our reference). A payment seen as ours in an earlier
-   * listing and here in this one contradicts itself.
-   */
-  elsewhereIds: string[];
   /**
    * Every payment carrying our reference, valid or not: every attempt on the page. A valid one is
    * completed by payments/get (a listing leaves out its authorization number and document); one

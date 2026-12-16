@@ -40,13 +40,6 @@ export type CheckoutObservation =
       complete: boolean;
       /** Every payment carrying the reference. `succeeded` and `declined` are definite either way. */
       payments: Array<{ payment: ProviderPayment; shown: Shown }>;
-      /**
-       * The ids the listing shows on payments that do not carry the reference, or cannot say;
-       * `any` when it has a row whose id cannot be read. A payment that an earlier listing showed as
-       * this checkout's, and this one shows here, is then unsure. Only ids are compared: leaving
-       * this out gives up that check and nothing else.
-       */
-      listedElsewhere?: readonly string[] | 'any';
     }
   /** The provider could not be read at all. */
   | { status: 'unreadable'; readAtMs: number };
@@ -165,14 +158,6 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
   // A clock ahead of ours must not make every later listing look old.
   const readAtMs = Math.min(observation.readAtMs, nowMs);
   const listed = observation.status === 'read' ? observation.payments.map(({ payment, shown }) => ({ payment: factsOf(payment), shown })) : [];
-  // Judged against the version being committed: a payment another listing added meanwhile counts.
-  const elsewhere = observation.status === 'read' ? (observation.listedElsewhere ?? []) : [];
-  const other = new Set(elsewhere === 'any' ? [] : elsewhere);
-  const ours = new Set(listed.map(({ payment }) => payment.paymentId));
-  for (const { payment, decision } of before.payments) {
-    if (decision !== null || ours.has(payment.paymentId)) continue;
-    if (elsewhere === 'any' || other.has(payment.paymentId)) listed.push({ payment, shown: 'unsure' });
-  }
   const complete = observation.status === 'read' && observation.complete && listed.every(({ shown }) => shown !== 'unsure');
   // An older listing that finishes late still adds the payments it shows. What it does not show
   // proves nothing: it never closes the checkout, ends the watch or moves the schedule.
@@ -282,9 +267,7 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
     const money = judged.filter((seen) => judge(seen, before) !== 'declined');
     const [only] = as('valid');
     if (only !== undefined && money.length === 1) {
-      // Only by the newest listing, and only when it shows the payment itself: an older one that
-      // finishes late does not know what the newer one showed this payment as.
-      if (newest && complete && ours.has(only.payment.paymentId)) win(only);
+      if (lastReadComplete) win(only);
     } else if (as('undecided').length === 0) {
       hold('duplicate', as('valid'));
     }

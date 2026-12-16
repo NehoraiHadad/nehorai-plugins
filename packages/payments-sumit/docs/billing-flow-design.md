@@ -127,16 +127,12 @@ Judgement:
   The page always sends our reference and charges one total. So the payment may be ours only when
   all four hold: it may have moved money (a decline, by any method, with no sign of an approval did
   not); no standing order was billed for it; it shows no identifier, or one that cannot be read or
-  that is ours in another case or with spaces, control or direction marks around it (any other
-  text, Hebrew included, is another system's); and its amount and currency are the checkout's
+  that is ours in another case or with spaces around it, or that holds damaged, control or direction
+  characters (any other text, Hebrew included, is another system's); and its amount and currency are the checkout's
   total, or cannot be read. The same parts are read on their own from a row that cannot be read
   whole (`unreadRow`), and a part that cannot be read never rules it out. The total is known only
   to the judges, so the listing keeps these rows (`unattributed`, `unread`) and
-  `checkoutOutcome` and the core provider apply it. The listing also keeps the ids of what it
-  rules out (`elsewhereIds`), and the core provider passes them on (`listedElsewhere`): the core
-  compares them with what earlier listings showed as ours, against the version it commits, and
-  decides nothing on a payment that changed hands. An unread row with our reference is passed as
-  an `unsure` payment when its id, customer and amount can be read. Before 2026-12-16 every such row of the
+  `checkoutOutcome` and the core provider apply it. Before 2026-12-16 every such row of the
   company kept every checkout in its window open: one manual charge was enough.
 - A page over 1000 rows, a payment listed twice (every version is kept), a row of any checkout,
   read or not, not shown inside the window asked for (dated outside it, or with no instant), or an empty page after one that

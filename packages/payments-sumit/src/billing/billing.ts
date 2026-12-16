@@ -19,7 +19,7 @@ import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
 import { withoutSecret } from './secret.js';
 import { partialRenewal, readPayment } from './payment.js';
-import { CURRENCY_CODE, datedWithin, isId, snapshotMoney } from './read.js';
+import { CURRENCY_CODE, datedWithin, snapshotMoney } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
 import { RawAmount, RawId, callSumit, type SumitTransportConfig } from './transport.js';
 import {
@@ -77,6 +77,7 @@ function listPage(data: JsonTree | undefined): { rows: JsonTree[]; next: boolean
 const invalid = (message: string) => providerError('invalid_request', message);
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 1000;
 const isPositiveSafeInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+const isId = (v: unknown): v is string => typeof v === 'string' && /^[1-9]\d{0,18}$/.test(v) && BigInt(v) <= 9_223_372_036_854_775_807n;
 /** Our return URL: https, or http on this machine (development). */
 function returnUrl(v: unknown): string | null {
   const u = parseUrl(v);
@@ -343,7 +344,7 @@ export class SumitBilling {
       const whole = await this.getPaymentUnsafe(id);
       if (whole.ok) payments = withWholePayment(payments, whole.value);
       else {
-        unread.push({ paymentId: id, ours: 'no', amountMinor: null, currency: null, customerId: null, date: null });
+        unread.push({ paymentId: id, ours: 'no', amountMinor: null, currency: null });
       }
     }
     return providerOk({ listedFrom, window: listed, complete, unread, ...classifyCheckoutPayments(reference, payments) });

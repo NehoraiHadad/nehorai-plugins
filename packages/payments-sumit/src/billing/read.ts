@@ -23,9 +23,6 @@ export const valueOrNull = <T>(r: Read<T>): T | null => (r.state === 'value' ? r
 
 const INT64_MAX = 9_223_372_036_854_775_807n;
 
-/** Whether a value is an id as this adapter holds it: the digits of a positive int64. */
-export const isId = (v: unknown): v is string => typeof v === 'string' && /^[1-9]\d{0,18}$/.test(v) && BigInt(v) <= INT64_MAX;
-
 /** A positive int64 literal as its digits, or null. */
 export function idText(v: JsonTree | undefined): string | null {
   if (!(v instanceof JsonNumber) || !/^[1-9]\d{0,18}$/.test(v.literal)) return null;
