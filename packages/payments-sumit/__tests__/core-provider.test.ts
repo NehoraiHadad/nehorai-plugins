@@ -3,7 +3,7 @@ import { decideCheckout, openCheckout, type Shown } from '@nehorai/payments/core
 import { faultFetch, reply } from '@nehorai/payments-conformance';
 import {
   SumitBilling, checkoutOutcome, createSumitCheckoutProvider,
-  type CheckoutPayments, type SumitBillingPayment, type SumitPage,
+  type CheckoutPayments, type SumitBillingPayment, type SumitPage, type UnreadRow,
 } from '../src/index.js';
 import { listingToObservation } from '../src/billing/core-provider.js';
 import { AMOUNT, CUSTOMER_ID, REFERENCE, envelope, listData, technicalError } from './fixtures/sumit-billing.js';
@@ -133,10 +133,10 @@ describe('observe with recorded SUMIT responses', () => {
     expect(decideCheckout(before, obs, OBSERVE_AT_MS).checkout.closedReason).toBe('unpaid');
   });
 
-  it('keeps a renewal decline with an authorization unattributed (not recorded)', async () => {
+  it('excludes a renewal that contradicts itself: whatever it is, the page did not take it (not recorded)', async () => {
     const renewal = { ...liveTokenDecline, RecurringCustomerItemIDs: [77], AuthNumber: '123' };
     const { provider } = recorded(envelope(listData([renewal])));
-    expect(await provider.observe(checkout())).toMatchObject({ complete: false, payments: [] });
+    expect(await provider.observe(checkout())).toMatchObject({ complete: true, payments: [] });
   });
 
   it('excludes standing order payments', async () => {
@@ -192,8 +192,7 @@ function baseListing(over: Partial<CheckoutPayments> = {}): CheckoutPayments {
     listedFrom: new Date(OBSERVE_AT_MS),
     window: WINDOW,
     complete: true,
-    unreadable: 0,
-    unreadableIds: [],
+    unread: [],
     attempts: [],
     unattributed: [],
     ...over,
@@ -209,6 +208,7 @@ const approved = fact();
 const declined = declinedFact();
 const other = fact({ paymentId: '2' });
 const unattributed = [fact({ paymentId: '9', reference: null })];
+const unread = (paymentId: string | null, ours: UnreadRow['ours'] = 'no', amountMinor: number | null = null): UnreadRow => ({ paymentId, ours, amountMinor, currency: 'ILS' });
 const cases: PinCase[] = [
   ['empty complete listing', {}, 'not_paid', true, []],
   ['only a clean declined attempt', { attempts: [declined] }, 'not_paid', true, [['2', 'declined']]],
@@ -229,31 +229,42 @@ const cases: PinCase[] = [
   ['incomplete listing (cut short / overlap), empty', { complete: false }, 'unknown', false, []],
   ['incomplete listing shadows a valid attempt', { complete: false, attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
   ['incomplete listing shadows a declined attempt', { complete: false, attempts: [declined] }, 'unknown', false, [['2', 'unsure']]],
-  ['unreadable row without foreign id (may be ours), empty', { unreadable: 1, unreadableIds: [] }, 'unknown', false, []],
+  ['unreadable row without foreign id (may be ours), empty', { unread: [unread(null)] }, 'unknown', false, []],
   ['unreadable row without foreign id shadows every attempt',
-    { unreadable: 1, unreadableIds: [], attempts: [approved, declined] },
+    { unread: [unread(null)], attempts: [approved, declined] },
     'unknown', false, [['1', 'unsure'], ['2', 'unsure']]],
-  ['unreadableIds names our attempt (payments/get failed or unreadable version)',
-    { unreadable: 1, unreadableIds: ['1'], attempts: [approved] },
+  ['an unread row names our attempt (payments/get failed or unreadable version)',
+    { unread: [unread('1')], attempts: [approved] },
     'unknown', false, [['1', 'unsure']]],
-  ['unreadableIds names one of two attempts',
-    { unreadable: 1, unreadableIds: ['2'], attempts: [approved, other] },
+  ['an unread row names one of two attempts',
+    { unread: [unread('2')], attempts: [approved, other] },
     'unknown', false, [['1', 'succeeded'], ['2', 'unsure']]],
   ['unreadable foreign row alone',
-    { unreadable: 1, unreadableIds: ['9'], attempts: [] },
-    'unknown', false, []],
+    { unread: [unread('9')], attempts: [] },
+    'not_paid', true, []],
   ['unreadable foreign row with a decline',
-    { unreadable: 1, unreadableIds: ['9'], attempts: [declined] },
-    'unknown', false, [['2', 'declined']]],
+    { unread: [unread('9')], attempts: [declined] },
+    'not_paid', true, [['2', 'declined']]],
   ['unreadable foreign row with an approval',
-    { unreadable: 1, unreadableIds: ['9'], attempts: [approved] },
-    'unknown', false, [['1', 'succeeded']]],
+    { unread: [unread('9')], attempts: [approved] },
+    'paid', true, [['1', 'succeeded']]],
   ['unreadable foreign row with two approvals',
-    { unreadable: 1, unreadableIds: ['9'], attempts: [approved, other] },
-    'paid_more_than_once', false, [['1', 'succeeded'], ['2', 'succeeded']]],
-  ['malformed unreadable < unreadableIds.length shadows attempts and is incomplete',
-    { unreadable: 0, unreadableIds: ['9'], attempts: [approved] },
+    { unread: [unread('9')], attempts: [approved, other] },
+    'paid_more_than_once', true, [['1', 'succeeded'], ['2', 'succeeded']]],
+  ['unread row of another amount alone', { unread: [unread('9', 'by_total', 200)] }, 'not_paid', true, []],
+  ['unread row of our total alone', { unread: [unread('9', 'by_total', 100)] }, 'unknown', false, []],
+  ['unread row of an unknown amount shadows an approval',
+    { unread: [unread('9', 'by_total', null)], attempts: [approved] },
     'unknown', false, [['1', 'unsure']]],
+  ['unread row of another amount names our attempt',
+    { unread: [unread('1', 'by_total', 200)], attempts: [approved] },
+    'unknown', false, [['1', 'unsure']]],
+  ['a listing that does not say what its unread rows are', { unread: undefined as never, attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
+  ['unread row of our total names our attempt',
+    { unread: [unread('9'), unread('1', 'by_total', 100)], attempts: [approved] },
+    'unknown', false, [['1', 'unsure']]],
+  ['unread row under our reference, whatever its amount', { unread: [unread('9', 'maybe', 200)] }, 'unknown', false, []],
+  ['unread row whose id is not in form', { unread: [unread('01')], attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
   ['unattributed payment without our reference, empty attempts', { unattributed }, 'unknown', false, []],
   ['unattributed payment alongside a declined attempt', { attempts: [declined], unattributed }, 'unknown', false, [['2', 'declined']]],
   ['unattributed payment alongside an approval',
@@ -310,7 +321,7 @@ const cases: PinCase[] = [
 it.each(cases)('%s', (_, input, outcome, complete, shown) => {
   const listing = baseListing(input);
   expect(checkoutOutcome(listing, AMOUNT).status).toBe(outcome);
-  const obs = listingToObservation(listing);
+  const obs = listingToObservation(listing, AMOUNT);
   expect(obs.status === 'read' ? obs.complete : null).toBe(complete);
   if (obs.status === 'read') expect(obs.payments.map(({ payment, shown }) => [payment.paymentId, shown])).toEqual(shown);
   const decision = decideCheckout(checkout(), obs, OBSERVE_AT_MS).checkout;
@@ -324,8 +335,8 @@ it.each(cases)('%s', (_, input, outcome, complete, shown) => {
 
 it('remembers a customer conflict even when only one version appears on the next read', () => {
   const first = baseListing({ attempts: [approved, fact({ customerId: '20' })] });
-  const seen = decideCheckout(checkout(), listingToObservation(first), OBSERVE_AT_MS).checkout;
+  const seen = decideCheckout(checkout(), listingToObservation(first, AMOUNT), OBSERVE_AT_MS).checkout;
   expect(seen.customerIds).toContain('20');
-  const later = listingToObservation(baseListing({ attempts: [approved] }), OBSERVE_AT_MS + 1);
+  const later = listingToObservation(baseListing({ attempts: [approved] }), AMOUNT, OBSERVE_AT_MS + 1);
   expect(decideCheckout(seen, later, OBSERVE_AT_MS + 1).checkout.state).not.toBe('paid');
 });

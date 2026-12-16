@@ -1,26 +1,25 @@
 /**
  * SUMIT billing (design D18 option B, docs/billing-flow-design.md): the buyer pays on SUMIT's
  * hosted billing page; our server confirms by reading the payment, and bills a subscription on
- * the card that payment saved, pinned by its id.
+ * the card that payment saved.
  *
  * Every method returns a typed result and never throws for a provider failure. Field names are
  * from the swagger published on 2026-12-14; each request names its schema. Inputs are copied
  * value by value before the first `await`, and the copy is what is checked, sent and judged
  * against.
  *
- * UNVERIFIED until the SUMIT test organization shows it (docs/sandbox-checklist.md): what
- * `recurring/charge` answers for a later `Date_Start`; that a pinned `PaymentMethod.ID` is the
- * card charged; the paging of `/billing/payments/list/`.
+ * UNVERIFIED until the SUMIT test organization shows it (docs/sandbox-checklist.md): the paging of
+ * `/billing/payments/list/`.
  */
 import { providerError, providerOk, type Lookup, type MutationResult, type ReadResult } from '@nehorai/payments';
 import { SUMIT_API_BASE } from '../sumit-types.js';
-import { attemptsToRead, classifyCheckoutPayments, isOtherReference, isWellFormedReference, withWholePayment } from './checkout.js';
+import { attemptsToRead, classifyCheckoutPayments, isWellFormedReference, unreadRow, withWholePayment } from './checkout.js';
 import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
 import { withoutSecret } from './secret.js';
 import { partialRenewal, readPayment } from './payment.js';
-import { CURRENCY_CODE, datedWithin, readId } from './read.js';
+import { CURRENCY_CODE, datedWithin, snapshotMoney } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
 import { RawAmount, RawId, callSumit, type SumitTransportConfig } from './transport.js';
 import {
@@ -40,6 +39,7 @@ import {
   type SumitBillingPayment,
   type SumitStandingOrder,
   type SumitStandingOrders,
+  type UnreadRow,
 } from './types.js';
 
 export const SUMIT_BILLING_ENDPOINTS = Object.freeze({
@@ -114,16 +114,6 @@ function latestToday(now: Date): string {
   const utc = now.toISOString().slice(0, 10);
   const israel = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   return israel > utc ? israel : utc;
-}
-
-function snapshotMoney(m: unknown): SumitMoney | string {
-  if (!m || typeof m !== 'object') return 'amount is required';
-  const { amountMinor, currency } = m as SumitMoney;
-  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > SUMIT_MAX_AMOUNT_MINOR) {
-    return `amount.amountMinor must be an integer from 1 to ${SUMIT_MAX_AMOUNT_MINOR}`;
-  }
-  if (!CURRENCY_CODE.has(currency)) return `currency must be one of ${[...CURRENCY_CODE.keys()].join(', ')}`;
-  return { amountMinor, currency };
 }
 
 function customerBody(c: unknown): Record<string, unknown> | string {
@@ -260,7 +250,7 @@ export class SumitBilling {
     return providerOk(p.payment);
   }
 
-  private async listPaymentsUnsafe(window: ListWindow, reference?: string): Promise<ReadResult<AccountPayments>> {
+  private async listPaymentsUnsafe(window: ListWindow, reference?: string): Promise<ReadResult<AccountPayments & Pick<CheckoutPayments, 'unread'>>> {
     if (!window || typeof window !== 'object') return invalid('the window is required');
     const { from, to, maxPages = 20 } = window;
     const fromMs = timeOf(from);
@@ -274,6 +264,7 @@ export class SumitBilling {
     const seen = new Set<string>();
     let unreadable = 0;
     const unreadableIds: string[] = [];
+    const unread: UnreadRow[] = [];
     const partial: NonNullable<AccountPayments['partial']> = [];
     let complete = false;
     let offset = 0;
@@ -297,23 +288,19 @@ export class SumitBilling {
             const row = partialRenewal(raw);
             if (row) partial.push(row);
           }
-          // The row's own id, when that much can be read: it may be another version of a payment
-          // read elsewhere, and checkoutOutcome must see that.
-          const id = raw instanceof JsonObject ? readId(field(raw, 'ID')) : undefined;
-          // A row that is, or may be, an attempt of this checkout (its reference is ours or cannot
-          // be read) is an attempt whose customer and status are unknown: it may contradict every
-          // attempt read. Its id is then not listed, so checkoutOutcome treats it as a row that
-          // may be a version of any payment, and decides no money outcome.
-          const ref = raw instanceof JsonObject ? field(raw, 'ExternalIdentifier') : undefined;
-          const keepId = reference === undefined || (typeof ref === 'string' && isOtherReference(ref, reference));
+          // What the row still says on its own: its id (it may be another version of a payment read
+          // elsewhere), and whether it may be an attempt of this checkout.
+          const row = unreadRow(raw, reference ?? '');
+          unread.push(row);
+          const id = row.paymentId;
           // It answers the window too: a row not shown inside it contradicts the listing.
           const date = raw instanceof JsonObject ? field(raw, 'Date') : undefined;
           if (!(typeof date === 'string' && datedWithin(date, fromMs, toMs))) overlap = true;
-          if (id?.state === 'value') {
+          if (id !== null) {
             // An id seen before, read or not, is a listing that overlaps.
-            if (seen.has(id.value)) overlap = true;
-            seen.add(id.value);
-            if (keepId) unreadableIds.push(id.value);
+            if (seen.has(id)) overlap = true;
+            seen.add(id);
+            unreadableIds.push(id);
           }
         } else {
           // Every row answers the window asked for: one dated outside it (or not placed in time)
@@ -339,7 +326,7 @@ export class SumitBilling {
     }
     return providerOk({
       listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) },
-      complete, unreadable, unreadableIds, payments,
+      complete, unreadable, unreadableIds, unread, payments,
       ...(partial.length ? { partial } : {}),
     });
   }
@@ -348,19 +335,19 @@ export class SumitBilling {
     if (!isWellFormedReference(reference)) return invalid('reference must be a well-formed reference');
     const result = await this.listPaymentsUnsafe(window, reference);
     if (!result.ok) return result;
-    let { payments, ...listing } = result.value;
+    const { listedFrom, window: listed, complete, unread } = result.value;
+    let { payments } = result.value;
     // A listing leaves out the authorization number, which is what proves an approval. A payment
-    // that cannot be read whole stays as listed, and counts as an unreadable version of itself:
+    // that cannot be read whole stays as listed, beside an unread version of itself:
     // checkoutOutcome then says unknown.
     for (const id of attemptsToRead(reference, payments)) {
       const whole = await this.getPaymentUnsafe(id);
       if (whole.ok) payments = withWholePayment(payments, whole.value);
       else {
-        listing.unreadable++;
-        listing.unreadableIds.push(id);
+        unread.push({ paymentId: id, ours: 'no', amountMinor: null, currency: null });
       }
     }
-    return providerOk({ ...listing, ...classifyCheckoutPayments(reference, payments) });
+    return providerOk({ listedFrom, window: listed, complete, unread, ...classifyCheckoutPayments(reference, payments) });
   }
 
   private async subscribeOnSavedMethodUnsafe(params: SubscribeOnSavedMethodParams): Promise<MutationResult<SubscribeOnSavedMethodValue>> {
@@ -506,7 +493,10 @@ export class SumitBilling {
 
   /** All customers and references. A full read requires complete and zero unreadable rows. */
   async listPayments(window: ListWindow): Promise<ReadResult<AccountPayments>> {
-    return this.hide(await this.listPaymentsUnsafe(window));
+    const result = await this.listPaymentsUnsafe(window);
+    if (!result.ok) return this.hide(result);
+    const { unread: _, ...listing } = result.value;
+    return providerOk(listing);
   }
 
   /**
@@ -519,7 +509,8 @@ export class SumitBilling {
 
   /**
    * A monthly standing order on the first payment's card (`/billing/recurring/charge/`, with
-   * `PaymentMethod.ID` pinned: never the customer's current method). See judgeRecurringCharge.
+   * `PaymentMethod.ID`). Scheduled charges run on the customer's active card, whatever this one was
+   * (recorded 2026-12-16). See judgeRecurringCharge.
    * - `ok`: exactly one standing order; with `dateStart`, nothing charged today.
    * - `rejected`: a charge today, cleanly declined, that created nothing.
    * - `unknown_outcome` (with `evidence`): anything else. Resolve with findRecurringByReference.

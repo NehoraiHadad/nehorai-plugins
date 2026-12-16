@@ -272,7 +272,7 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
     const res = await recorder(livePaymentsList).client.findPaymentsByReference(DECLINED_PAGE_REFERENCE, window);
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expect(res.value).toMatchObject({ complete: true, unreadable: 0, unattributed: [] });
+    expect(res.value).toMatchObject({ complete: true, unread: [], unattributed: [] });
     expect(res.value.attempts.map((p) => [p.paymentId, p.status, p.providerStatus])).toEqual([['2756977053', 'failed', '003']]);
     const outcome = checkoutOutcome(res.value, AMOUNT);
     expect(outcome.status).toBe('not_paid');
@@ -409,13 +409,13 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
   });
 
   it('valid attempts are decided only when no unread row may be another version of them', () => {
+    const row = (paymentId: string | null) => ({ paymentId, ours: 'no' as const, amountMinor: null, currency: null });
     const listing = {
       listedFrom: new Date(),
       window,
       // The unreadable row's id was read, and it is neither attempt.
-      unreadableIds: ['9'],
+      unread: [row('9')],
       complete: true,
-      unreadable: 1,
       attempts: [
         { ...validFact('1') },
         { ...validFact('2') },
@@ -424,14 +424,14 @@ describe('findPaymentsByReference and checkoutOutcome, on the recorded listing',
     };
     expect(checkoutOutcome(listing, AMOUNT).status).toBe('paid_more_than_once');
     // An unreadable row whose id is one of them, or unknown, may be another version of it.
-    expect(checkoutOutcome({ ...listing, unreadableIds: ['2'] }, AMOUNT).status).toBe('unknown');
-    expect(checkoutOutcome({ ...listing, unreadableIds: [] }, AMOUNT).status).toBe('unknown');
+    expect(checkoutOutcome({ ...listing, unread: [row('2')] }, AMOUNT).status).toBe('unknown');
+    expect(checkoutOutcome({ ...listing, unread: [row(null)] }, AMOUNT).status).toBe('unknown');
     // A listing cut short: the rows never read may be versions of either.
     expect(checkoutOutcome({ ...listing, complete: false }, AMOUNT).status).toBe('unknown');
-    expect(checkoutOutcome({ ...listing, attempts: [validFact('1')] }, AMOUNT).status).toBe('unknown');
-    expect(checkoutOutcome({ ...listing, complete: true, unreadable: 0, unreadableIds: [], attempts: [validFact('1')] }, AMOUNT).status).toBe('paid');
-    expect(checkoutOutcome({ ...listing, complete: true, unreadable: 0, unreadableIds: [], attempts: [validFact('1')] }, { amountMinor: 100, currency: 'USD' }).status).toBe('paid_wrong_amount');
-    expect(checkoutOutcome({ ...listing, complete: true, unreadable: 0, unreadableIds: [], attempts: [], listedFrom: new Date(Number.NaN) }, AMOUNT).status).toBe('unknown');
+    expect(checkoutOutcome({ ...listing, attempts: [validFact('1')] }, AMOUNT).status).toBe('paid');
+    expect(checkoutOutcome({ ...listing, unread: [], attempts: [validFact('1')] }, AMOUNT).status).toBe('paid');
+    expect(checkoutOutcome({ ...listing, unread: [], attempts: [validFact('1')] }, { amountMinor: 100, currency: 'USD' }).status).toBe('paid_wrong_amount');
+    expect(checkoutOutcome({ ...listing, unread: [], attempts: [], listedFrom: new Date(Number.NaN) }, AMOUNT).status).toBe('unknown');
   });
 });
 

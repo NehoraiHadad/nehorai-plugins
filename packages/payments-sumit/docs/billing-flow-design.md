@@ -63,7 +63,7 @@ charged today (no payment, no document) and exactly one standing order was creat
 (any of them may be the real one). Every money outcome needs a listing read to its end in which no row left
 unread could be another version of the payments decided on (an unreadable row whose id is
 another); otherwise the valid attempts stay candidates of `unknown`, never lost. `paid` and
-`not_paid` also need a readable listing with no payment that may be ours without our reference. `not_paid` is
+`not_paid` also need a listing with no payment that may be ours without our reference. `not_paid` is
 stamped `listedFrom` (when reading began); SUMIT documents no visibility bound
 (`SUMIT_BILLING_CAPABILITIES`), so the app closes a checkout only after its page has expired,
 plus a margin (below).
@@ -122,9 +122,18 @@ Judgement:
 - A checkout attempt that contradicts itself, belongs to a standing order, is dated outside the
   window listed (to the digit, past the millisecond), or names another customer than the other
   attempts or than the one the app expects (`checkoutOutcome(listing, amount, { customerId })`)
-  keeps the outcome `unknown`. A payment without our reference may be ours unless it is a clean
-  decline, carries another well-formed reference (1 to 1000 printable ASCII characters, no space
-  at either end, not ours in another case), or is a clean payment of a standing order.
+  keeps the outcome `unknown`.
+- A payment without our reference is judged by one question: may it be money paid on this page?
+  The page always sends our reference and charges one total. So the payment may be ours only when
+  all four hold: it may have moved money (a decline, by any method, with no sign of an approval did
+  not); no standing order was billed for it; it shows no identifier, or one that cannot be read or
+  that is ours in another case or with spaces around it, or that holds damaged, control or direction
+  characters (any other text, Hebrew included, is another system's); and its amount and currency are the checkout's
+  total, or cannot be read. The same parts are read on their own from a row that cannot be read
+  whole (`unreadRow`), and a part that cannot be read never rules it out. The total is known only
+  to the judges, so the listing keeps these rows (`unattributed`, `unread`) and
+  `checkoutOutcome` and the core provider apply it. Before 2026-12-16 every such row of the
+  company kept every checkout in its window open: one manual charge was enough.
 - A page over 1000 rows, a payment listed twice (every version is kept), a row of any checkout,
   read or not, not shown inside the window asked for (dated outside it, or with no instant), or an empty page after one that
   promised more makes the listing incomplete; a page that fails after the first keeps
@@ -142,9 +151,8 @@ Judgement:
   and is refused. Every listed entry must be a payment fact in form (`factProblem`): a hole, a
   missing or undefined field is never read as "none". An id listed in versions that differ keeps
   every version in view, wherever they sit; a row that could not be read keeps its id
-  (`unreadableIds`) when that much reads and its reference is certainly another checkout's (as
-  `isOtherReference` judges it: well formed, and ours in no case), and may be another version of that payment (of any,
-  when its id cannot be read), so no money outcome is decided on it. A payment's amount of 0 is a
+  when that much reads, and may be another version of that payment (of any, when its id cannot be
+  read or the row may be ours), so no money outcome is decided on it. A payment's amount of 0 is a
   wrong amount, not a missing one.
 - `not_sent` is decided first, on one reading, before the error is described. Every object in
   the chain is shown plain before any field of it is read: not a Proxy (`util.types.isProxy`),
@@ -203,9 +211,10 @@ copied time, a bound of 0 valid.
 Answered on 2026-12-15 (checklist section 1): the page closes after a successful payment, and the
 approved payment carries our reference, a document, the customer and the saved card.
 
-- The first scheduled charge of an order with `Date_Start` ahead: which card it takes. (Creating it
+- The first scheduled charge of an order with `Date_Start` ahead: which card it takes. Answered on
+  2026-12-16: the customer's active one. (Creating it
   charges nothing, and a charge at once took the method we named, which was also the customer's active one:
   2026-12-15, checklist section 2.)
 - After a later decline makes another card the customer's active one, the standing order still
-  charges its pinned method.
+  charges its pinned method. Answered on 2026-12-16: it does not (`liveRenewalDeclineListed`).
 - Which test card the test terminal approves (the published list documents none).

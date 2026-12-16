@@ -150,7 +150,8 @@ const CLOCK_SKEW_MS = 5 * 60_000;
  *
  * Both `ok` answers are recorded (2026-12-15): a later start has `Payment` and `DocumentID` null; a
  * start today carries the payment, on the pinned method. UNVERIFIED (docs/sandbox-checklist.md):
- * the answer of a declined first charge, and which card a later scheduled charge takes.
+ * the answer of a declined first charge. A later scheduled charge takes the customer's active card,
+ * not the one sent here (recorded 2026-12-16).
  */
 export function judgeRecurringCharge(data: JsonTree | undefined, sent: SentRecurringCharge): RecurringJudgement {
   const unclear = (why: string): RecurringJudgement => ({ verdict: 'unclear', why });
