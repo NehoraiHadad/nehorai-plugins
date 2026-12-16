@@ -53,6 +53,19 @@ export function createSumitCheckoutProvider(
   { now = Date.now, maxPages }: SumitCheckoutProviderOptions = {}
 ): CheckoutProvider<SumitPage> {
   return {
+    account: { provider: 'sumit', merchantAccount: String(billing.companyId) },
+
+    async keepAlive() {
+      try {
+        // SUMIT fixes the page size. Ask for one instant and never follow HasNextPage.
+        const instant = new Date(now());
+        const result = await billing.listPayments({ from: instant, to: instant, maxPages: 1 });
+        return result.ok ? providerOk(undefined) : result;
+      } catch {
+        return providerError('unavailable', 'SUMIT keep-alive failed');
+      }
+    },
+
     async openPage(checkout, page): Promise<MutationResult<OpenedPage>> {
       try {
         // Sum and send the same lines even if the caller supplied getters.
@@ -79,23 +92,28 @@ export function createSumitCheckoutProvider(
       }
     },
 
-    async observe(checkout) {
+    async observe(checkouts) {
+      if (!checkouts.length) return [];
       let readAtMs = Date.now();
+      const failed = (): CheckoutObservation => ({ status: 'unreadable', readAtMs });
       try {
         const start = now();
         if (Number.isSafeInteger(start)) readAtMs = start;
-        // A day's margin on both sides because SUMIT's time zone is unverified.
-        const result = await billing.findPaymentsByReference(checkout.reference, {
-          from: new Date(checkout.page.openedAtMs - DAY_MS),
-          to: new Date(readAtMs + DAY_MS),
-          maxPages,
+        const { account } = checkouts[0];
+        if (checkouts.some(c => c.account.provider !== account.provider || c.account.merchantAccount !== account.merchantAccount)) {
+          return checkouts.map(failed);
+        }
+        const queries = checkouts.map(({ reference, page }) => ({ reference, from: new Date(page.openedAtMs - DAY_MS) }));
+        const results = await billing.findPaymentsByReferences(queries, new Date(readAtMs + DAY_MS), maxPages);
+        return checkouts.map(({ order }, index) => {
+          const result = results[index];
+          if (!result?.ok) return failed();
+          const { amountMinor, currency } = order;
+          return listingToObservation(result.value, { amountMinor, currency: currency as SumitCurrency }, readAtMs);
         });
-        const { amountMinor, currency } = checkout.order;
-        if (result.ok) return listingToObservation(result.value, { amountMinor, currency: currency as SumitCurrency }, readAtMs);
       } catch {
-        // A failed read proves nothing about payments.
+        return checkouts.map(failed);
       }
-      return { status: 'unreadable', readAtMs };
     },
   };
 }

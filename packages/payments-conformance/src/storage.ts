@@ -229,6 +229,18 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       assert.equal(await storage.latestCheckout('b'), null);
     });
 
+    it('claims provider activity by version without adding queue work', async () => {
+      const activity = { type: 'providerActivity' as const, id: 'sim:test', version: 1, lastSuccessAtMs: T, retryAtMs: null };
+      const storage = await stored(activity);
+      assert.deepEqual(await storage.get('providerActivity', activity.id), activity);
+      const claim = { ...activity, version: 2, retryAtMs: T + DAY };
+      assert.equal(await storage.commit([claim]), true);
+      assert.equal(await storage.commit([claim]), false);
+      assert.deepEqual(await storage.get('providerActivity', activity.id), claim);
+      assert.deepEqual(await storage.dueCheckouts(T + DAY, 1), []);
+      assert.deepEqual(await storage.dueEffects(T + DAY, 1), []);
+    });
+
     it('a change replaces every field, whatever was there before', async () => {
       const other = { provider: 'sim2', merchantAccount: 'test2' };
       const payment = { paymentId: '8', amountMinor: 1, currency: 'USD', date: null, customerId: '5', paymentMethodId: null, documentId: '9' };
@@ -269,7 +281,7 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
     });
 
     it('keeps every kind of effect', async () => {
-      const reasons = ['payment_held', 'payment_recorded_elsewhere', 'listing_incomplete', 'wrong_page', 'effect_failing'] as const;
+      const reasons = ['payment_held', 'payment_recorded_elsewhere', 'listing_incomplete', 'provider_rejected', 'wrong_page', 'effect_failing'] as const;
       const { order } = checkout('a.1');
       const effects = [
         ...reasons.map((reason) => effect(`alert:${reason}`, { task: { kind: 'alert', alert: { reason, checkoutId: null, paymentId: null, detail: 'x' } } })),

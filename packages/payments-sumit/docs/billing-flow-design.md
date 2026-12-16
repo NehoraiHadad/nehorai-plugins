@@ -43,6 +43,8 @@ getPayment(paymentId)
   : Promise<ReadResult<SumitBillingPayment>>            // the whole payment, read closed
 findPaymentsByReference(reference, { from, to, maxPages? })
   : Promise<ReadResult<CheckoutPayments>>               // every attempt with our reference, judged
+findPaymentsByReferences([{ reference, from }], to, maxPages?)
+  : Promise<ReadResult<CheckoutPayments>[]>             // one company, results in input order
 checkoutOutcome(listing, expected: SumitMoney, { customerId? })   // pure, on a plain copy
   : paid | paid_more_than_once | paid_wrong_amount | not_paid { listedFrom, declined } | unknown
 subscribeOnSavedMethod({ reference, customerId, paymentMethodId, amount, item, dateStart? })
@@ -69,6 +71,23 @@ another); otherwise the valid attempts stay candidates of `unknown`, never lost.
 stamped `listedFrom` (when reading began); SUMIT documents no visibility bound
 (`SUMIT_BILLING_CAPABILITIES`), so the app closes a checkout only after its page has expired,
 plus a margin (below).
+
+## Checkout batches
+
+`observe` takes an array even on return. One sweep reads each company's
+listing from the oldest opening minus one day to the read start plus one
+day. The single-reference API uses the same code. The pager advances by
+1000 only on a full page promising more. A broken sequence, including a
+truncated page, makes all its results incomplete.
+
+For each checkout, exclude rows proven to be inside the union and strictly
+before its own lower bound, including partial rows and duplicate versions.
+A separate listing for that window would omit them. A date missing, without
+an offset or outside the requested union contradicts the request for every
+checkout. Keep such rows as evidence. Check overlap within the retained
+rows, evaluate unread rows against each reference and total, then confirm
+valid attempts by ID. Renewal scans use the same pager and preserve partial
+renewal evidence.
 
 ## Requirements carried from review rounds 9 and 10
 

@@ -1,7 +1,9 @@
-import type { MutationResult } from '../types/provider-result.js';
+import type { MutationResult, ReadResult } from '../types/provider-result.js';
 import type { OpenedPage } from './checkout.js';
 import type { CheckoutObservation } from './decide.js';
-import type { Checkout } from './records.js';
+import type { Checkout, ProviderAccount } from './records.js';
+
+export const accountId = (account: ProviderAccount) => `${account.provider}:${account.merchantAccount}`;
 
 /**
  * What the core needs of a provider that sells through a hosted page. Each provider's package
@@ -11,6 +13,10 @@ import type { Checkout } from './records.js';
  * name, the lines, the return address.
  */
 export interface CheckoutProvider<Page> {
+  /** Providers with expiring credentials supply both the account and a cheap authenticated read. */
+  readonly account?: ProviderAccount;
+  keepAlive?(): Promise<ReadResult<void>>;
+
   /**
    * Open the page for `checkout`: its reference, its order's amount and currency, payable until
    * about `checkout.page.expiresAtMs`. Called once per checkout, after it was committed.
@@ -18,6 +24,9 @@ export interface CheckoutProvider<Page> {
    */
   openPage(checkout: Checkout, page: Page): Promise<MutationResult<OpenedPage>>;
 
-  /** Every payment carrying the checkout's reference. It never throws: a failed read is `unreadable`. */
-  observe(checkout: Checkout): Promise<CheckoutObservation>;
+  /**
+   * One account per batch, one observation per checkout in input order. Never throw.
+   * Report failed reads as `unreadable` and preserve each reference's own evidence and window.
+   */
+  observe(checkouts: readonly Checkout[]): Promise<CheckoutObservation[]>;
 }

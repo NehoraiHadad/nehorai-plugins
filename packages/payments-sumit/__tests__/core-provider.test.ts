@@ -6,7 +6,7 @@ import {
   type CheckoutPayments, type SumitBillingPayment, type SumitPage, type UnreadRow,
 } from '../src/index.js';
 import { listingToObservation } from '../src/billing/core-provider.js';
-import { AMOUNT, CUSTOMER_ID, REFERENCE, envelope, listData, technicalError } from './fixtures/sumit-billing.js';
+import { AMOUNT, CUSTOMER_ID, REFERENCE, businessError, envelope, listData, technicalError } from './fixtures/sumit-billing.js';
 import {
   DECLINED_PAGE_REFERENCE,
   EXPIRED_PAGE_REFERENCE,
@@ -53,6 +53,26 @@ function recorded(...responses: unknown[]) {
 
 afterEach(() => { vi.useRealTimers(); });
 
+describe('keepAlive', () => {
+  it('uses one authenticated first page for a single instant, even if more pages are offered', async () => {
+    const { provider, send, request } = recorded(envelope(listData([], true)));
+    expect(provider.account).toEqual({ provider: 'sumit', merchantAccount: '7' });
+    expect(await provider.keepAlive!()).toEqual({ ok: true, value: undefined });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0]).toMatch(/\/billing\/payments\/list\/$/);
+    const instant = new Date(OBSERVE_AT_MS).toISOString();
+    expect(await request()).toEqual({
+      Credentials: { CompanyID: 7, APIKey: 'test' }, Date_From: instant, Date_To: instant, StartIndex: 0,
+    });
+  });
+
+  it('preserves a refusal and distinguishes a failed read', async () => {
+    const { provider } = recorded(businessError('quota reached'), technicalError());
+    expect(await provider.keepAlive!()).toMatchObject({ error: { kind: 'rejected', message: expect.stringContaining('quota reached') } });
+    expect(await provider.keepAlive!()).toMatchObject({ error: { kind: 'unavailable' } });
+  });
+});
+
 describe('openPage', () => {
   it.each([[1, 1], [HOUR_MS + 1, 2], [241 * HOUR_MS, 240]])('rounds %i ms to %i hours and uses the answer time', async (duration, hours) => {
     const answered = OPENED_AT_MS + 5000;
@@ -81,15 +101,15 @@ describe('openPage', () => {
 it('contains exceptions from both billing calls', async () => {
   const { billing, provider } = recorded();
   vi.spyOn(billing, 'beginCheckout').mockRejectedValue(new Error());
-  vi.spyOn(billing, 'findPaymentsByReference').mockRejectedValue(new Error());
+  vi.spyOn(billing, 'findPaymentsByReferences').mockRejectedValue(new Error());
   expect(await provider.openPage(checkout(), page)).toMatchObject({ error: { kind: 'unknown_outcome' } });
-  expect(await provider.observe(checkout())).toEqual({ status: 'unreadable', readAtMs: OBSERVE_AT_MS });
+  expect((await provider.observe([checkout()]))[0]).toEqual({ status: 'unreadable', readAtMs: OBSERVE_AT_MS });
 });
 
 describe('observe with recorded SUMIT responses', () => {
   it('lists with a day on both sides and ignores other references', async () => {
     const { provider, request } = recorded(livePaymentsList);
-    expect(await provider.observe(checkout(EXPIRED_PAGE_REFERENCE))).toEqual({
+    expect((await provider.observe([checkout(EXPIRED_PAGE_REFERENCE)]))[0]).toEqual({
       status: 'read', readAtMs: OBSERVE_AT_MS, complete: true, payments: [],
     });
     expect(await request()).toMatchObject({
@@ -101,7 +121,7 @@ describe('observe with recorded SUMIT responses', () => {
   it('fulfils the approval confirmed by payments/get after a decline', async () => {
     const { provider } = recorded(livePaidPaymentsList, envelope({ Payment: liveBillingApproval }));
     const before = checkout(DECLINED_PAGE_REFERENCE);
-    const obs = await provider.observe(before);
+    const [obs] = await provider.observe([before]);
     expect(obs).toMatchObject({
       complete: true,
       payments: [
@@ -117,7 +137,7 @@ describe('observe with recorded SUMIT responses', () => {
 
   it.each([technicalError(), envelope({ Payment: { ...liveBillingApproval, Amount: 2 } })])('keeps an unconfirmed approval visible', async (answer) => {
     const { provider } = recorded(livePaidPaymentsList, answer);
-    expect(await provider.observe(checkout(DECLINED_PAGE_REFERENCE))).toMatchObject({
+    expect((await provider.observe([checkout(DECLINED_PAGE_REFERENCE)]))[0]).toMatchObject({
       complete: false, payments: [{ shown: 'declined' }, { shown: 'unsure', payment: { paymentId: '2757603165' } }],
     });
   });
@@ -126,7 +146,7 @@ describe('observe with recorded SUMIT responses', () => {
     const renewal = { ...liveTokenDecline, RecurringCustomerItemIDs: [77] };
     const { provider } = recorded(envelope(listData([liveBillingDecline, renewal])));
     const before = checkout(DECLINED_PAGE_REFERENCE);
-    const obs = await provider.observe(before);
+    const [obs] = await provider.observe([before]);
     expect(obs).toMatchObject({
       complete: true, payments: [{ shown: 'declined', payment: { customerId: String(liveBillingDecline.CustomerID) } }],
     });
@@ -136,12 +156,12 @@ describe('observe with recorded SUMIT responses', () => {
   it('excludes a renewal that contradicts itself: whatever it is, the page did not take it (not recorded)', async () => {
     const renewal = { ...liveTokenDecline, RecurringCustomerItemIDs: [77], AuthNumber: '123' };
     const { provider } = recorded(envelope(listData([renewal])));
-    expect(await provider.observe(checkout())).toMatchObject({ complete: true, payments: [] });
+    expect((await provider.observe([checkout()]))[0]).toMatchObject({ complete: true, payments: [] });
   });
 
   it('excludes standing order payments', async () => {
     const { provider } = recorded(envelope(listData([liveBillingApprovalListed, liveRecurringPaymentListed])), envelope({ Payment: liveBillingApproval }));
-    expect(await provider.observe(checkout(DECLINED_PAGE_REFERENCE))).toMatchObject({
+    expect((await provider.observe([checkout(DECLINED_PAGE_REFERENCE)]))[0]).toMatchObject({
       complete: true, payments: [{ shown: 'succeeded', payment: { paymentId: '2757603165' } }],
     });
   });

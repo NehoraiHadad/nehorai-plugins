@@ -76,6 +76,9 @@ Rules for the run:
 - [x] `payments/list` filters `Date_From`/`Date_To` on `Payment.Date` as instants: the payment dated
       08:56:59+02:00 is listed for 06:50-07:00Z, and not for 06:00-06:30Z or 08:50-09:00Z
       (2026-12-15). A row dated outside the window makes the listing incomplete.
+- [ ] Verify an authenticated `payments/list` with identical `Date_From` and
+      `Date_To` and `StartIndex: 0` succeeds on the test company. This is the
+      single-page idle-key check. Confirm the key's last-use date advances.
 - [ ] Does the return carry anything that proves it came from SUMIT (a signature)? Today it is
       a hint only: nothing is granted from it, only from a judged read.
 

@@ -1,5 +1,63 @@
 # Shared payments core
 
+## Checkout checks and provider activity (0.9)
+
+Run `runDue` every five minutes, including when sales are off. An unpaid
+checkout is due 5, 15 and 30 minutes, 2 and 6 hours, then 1, 3 and 7 days
+after opening. Include each slot up to and including actual provider expiry.
+A five-minute cron picks up the first three slots at ages [5, 10), [15, 20)
+and [30, 35) minutes. There is no early allowance.
+
+While still open, check again 15 and 60 minutes after expiry. Only a complete
+listing started at or after the closing threshold can establish nonpayment.
+Paid and closed pages are checked 1, 3 and 7 days after expiry. A refused
+page has no watch. Call `settle` or `settleReference` immediately on return
+or webhook. A read covers only slots due when it began. Later slots stay
+fixed. Failed, incomplete or undecided reads retry in five minutes while
+open or within a day during late watch, even beyond the last slot.
+
+**Custom providers must change `observe`** to
+`observe(checkouts: readonly Checkout[]): Promise<CheckoutObservation[]>`.
+Return one observation per input in the same order, including for a single
+settlement. Never throw. Return `unreadable` for a failed read and mark a
+partial listing incomplete for every affected checkout. Preserve each
+checkout's own time window, reference and ambiguous evidence. Each sweep
+claims due checkouts individually and reads one batch per provider and
+merchant account. It finishes started claims even past the deadline and
+commits decisions independently.
+
+When upgrading, replace `sweepEveryMs` with `afterOpenMs` and both
+`lateWatchEveryMs` and `lateWatchForMs` with `lateWatchMs` in custom
+`CheckoutPolicy` values. Supply ascending millisecond offsets. The final
+late offset ends the watch. If calling `recordPage` directly with a custom
+policy, pass it as the fifth argument for changes to the provider expiry.
+
+Handle `provider_rejected` in `handlers.alert`. A definitive refusal
+(`rejected` or `unauthorized`) to open a page or keep the key active
+queues at most one alert per provider and merchant account per Israel
+calendar day. The page answer and closure commit first. An alert write
+failure leaves the buyer's result intact. The first message is in `detail`,
+the identity in `account`. A timeout does not trigger it. Continue deduplicating delivery by effect key.
+
+Providers with expiring credentials supply `account` and an authenticated
+`keepAlive()` returning `ReadResult<void>`. Use that same account on checkout
+and subscription calls. In `createPayments` set `keepAliveAfterMs` to a
+positive interval or `false` to disable it.
+The default is 100 days. With no previous success recorded the first idle
+run checks immediately, since an existing key may already be old.
+Only `runDue` touches activity storage, after the effects queue. A successful
+checkout or subscription read for that account refreshes its clock at most
+once a day. Otherwise the worker checks for inactivity. A failed probe
+retries after a day. A refusal alert queued by a probe is delivered on a
+later sweep. Monitor `runDue().errors` for outages.
+
+Two apps sharing the same key in separate databases each keep their own
+activity clock and daily alert. Each may probe the key and alert independently.
+
+Custom stores must support `get` and versioned `commit` for the new
+`providerActivity` record. Upgrade all payments adapters together.
+No new Postgres migration or Firestore index is required.
+
 ## Upgrading to 0.8.0
 
 - **Check `.ok`.** `if (!(await resolveHold(...)))` silently stops catching refusals because

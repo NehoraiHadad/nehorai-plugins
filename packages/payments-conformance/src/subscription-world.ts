@@ -114,9 +114,9 @@ export class SubscriptionWorld extends Sumit {
             expiresAtMs: this.nowMs + HOUR,
           });
         },
-        observe: async (c: Checkout) => {
+        observe: async (checkouts: readonly Checkout[]) => {
           this.observations++;
-          return this.list(c.id, 'complete');
+          return checkouts.map(c => this.list(c.id, 'complete'));
         },
       }),
       subscriptions: { account: ACCOUNT, policy: this.policy, salesEnabled: true, provider: wrap(this.provider) },

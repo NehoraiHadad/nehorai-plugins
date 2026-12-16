@@ -57,17 +57,20 @@ it('recovers a crash during a provider call from the committed attempt', async (
 it('continues past a crashed observation and waits for the lease to expire', async () => {
   const { runtime, provider, clock, sweep, storage } = fixture();
   await runtime.startCheckout(input);
-  await runtime.startCheckout({ ...input, order: { ...order, id: 'b' } });
+  await runtime.startCheckout({ ...input, account: { ...input.account, merchantAccount: 'other' }, order: { ...order, id: 'b' } });
   const observe = provider.observe;
-  provider.observe = async (checkout) => {
-    if (checkout.id === 'a.1') throw new Error('crash');
-    return observe(checkout);
+  provider.observe = async (checkouts) => {
+    if (checkouts[0].id === 'a.1') throw new Error('crash');
+    return observe(checkouts);
   };
   clock.ms += 5 * minute;
   expect(await sweep()).toEqual({ checkouts: 1, effects: 0, errors: [{ id: 'a.1', message: 'crash' }] });
   expect(await storage.dueCheckouts(clock.ms, 10)).toEqual([]);
   expect(await storage.get('checkout', 'b.1')).toMatchObject({ lastReadComplete: true });
   provider.observe = observe;
+  clock.ms += 5 * minute;
+  expect((await storage.dueCheckouts(clock.ms, 10)).map(c => c.id)).toEqual(['a.1']);
+  expect(await sweep()).toEqual({ checkouts: 1, effects: 0, errors: [] });
   clock.ms += 5 * minute;
   expect(await sweep()).toEqual({ checkouts: 2, effects: 0, errors: [] });
 });

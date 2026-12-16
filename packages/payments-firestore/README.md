@@ -30,6 +30,7 @@ One top-level collection per record type under `<collection>` (default `payments
 | Record type | Collection | Indexed query fields |
 |-------------|------------|----------------------|
 | `checkout` | `<prefix>_checkouts` | `orderId`, `sequence`, `nextCheckAtMs` (omitted when `null`) |
+| `providerActivity` | `<prefix>_provider_activity` | none (point reads by provider and merchant account) |
 | `attempt` | `<prefix>_attempts` | _(none — point lookups only)_ |
 | `payment` | `<prefix>_payments` | `openHoldAtMs` (set only for unresolved holds; omitted otherwise) |
 | `effect` | `<prefix>_effects` | `dueAtMs` (omitted when `null`) |
@@ -38,6 +39,10 @@ One top-level collection per record type under `<collection>` (default `payments
 | `reversal` | `<prefix>_reversals` | `paymentKey`, `nextCheckAtMs` (omitted when `null`) |
 | `reversalClaim` | `<prefix>_reversal_claims` | none |
 | `pending` | `<prefix>_pending` | `nextCheckAtMs` (omitted when `null`) |
+
+For payments 0.9 allow server access to the new provider activity collection.
+It stores one versioned clock and retry time per account with key maintenance
+enabled. No backfill or additional composite index is needed.
 
 Existing subscriber documents need a rewrite through the adapter to index any open owed entries from earlier versions.
 

@@ -1,5 +1,34 @@
 # SUMIT payments
 
+## Checkout monitoring
+
+Run `runDue` every five minutes. Checkouts are due 5, 15 and 30 minutes,
+2 and 6 hours, then 1, 3 and 7 days from opening through actual expiry
+(inclusive). SUMIT rounds validity up to whole hours (1 to 240). Unpaid
+pages are checked again 15 and 60 minutes after expiry. Paid and closed
+pages are watched 1, 3 and 7 days after expiry. Keep calling
+`settleReference` on return.
+
+Each batch of due checkouts for a company shares one `payments/list`
+sequence. Pages contain up to 1000 rows. The window starts one day before
+the oldest opening and ends one day after the read starts. Each checkout
+keeps its own window and reference. Listed approvals still require
+`payments/get` confirmation. A missing page makes every result incomplete.
+
+`createSumitCheckoutProvider` enables key maintenance for
+`{ provider: 'sumit', merchantAccount: String(config.companyId) }`.
+Use the same identity in `startCheckout`. SUMIT deletes a key after 120 idle
+days. After delivering queued effects, `runDue` records successful reads at
+most daily or probes after 100 days without recorded success. It also
+probes on the first idle run with no history. The read uses one `/billing/payments/list/`
+page with identical start and end timestamps. To change the interval pass
+`keepAliveAfterMs` to `createPayments` (`false` disables it).
+Deliver `provider_rejected` alerts to an operator. A refused page and a
+refused maintenance read share one alert per company per Israel day.
+Page refusal alerts are queued separately after the checkout commit.
+Check `detail` for permission, quota or credential issues. Two apps using
+the same key in different databases each keep their own clock and alert.
+
 ## Monthly subscriptions
 
 Use both providers on the server with the same SUMIT company and storage.

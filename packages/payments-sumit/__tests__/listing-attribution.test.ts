@@ -36,7 +36,11 @@ async function judge(rows: Row[], paid: boolean) {
   });
   if (opened.status !== 'open') throw new Error('expected an open checkout');
   const before = { ...opened.checkout, reference: REFERENCE };
-  const observation = await createSumitCheckoutProvider(billing(), { now: () => READ_AT_MS }).observe(before);
+  const provider = () => createSumitCheckoutProvider(billing(), { now: () => READ_AT_MS });
+  const [observation] = await provider().observe([before]);
+  const other = { ...before, reference: 'sc:unrelated' };
+  const batch = await provider().observe([other, before]);
+  expect(batch).toEqual([(await provider().observe([other]))[0], observation]);
   if (observation.status !== 'read') throw new Error('expected a listing');
   const { checkout } = decideCheckout(before, observation, READ_AT_MS);
   // The same listing again, on the checkout as an earlier listing of our own payment (or none) left it.
@@ -157,6 +161,6 @@ it.each([
   });
   if (opened.status !== 'open') throw new Error('expected an open checkout');
   const billing = new SumitBilling({ companyId: 7, apiKey: 'test', fetch: faultFetch([reply(envelope(listData([])))]).fetch });
-  const observation = await createSumitCheckoutProvider(billing, { now: () => READ_AT_MS }).observe(opened.checkout);
+  const [observation] = await createSumitCheckoutProvider(billing, { now: () => READ_AT_MS }).observe([opened.checkout]);
   expect(decideCheckout(opened.checkout, observation, READ_AT_MS).checkout).toMatchObject({ state: 'closed', closedReason: 'unpaid' });
 });

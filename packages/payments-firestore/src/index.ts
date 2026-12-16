@@ -109,6 +109,7 @@ export function createFirestorePaymentsStorage(
 
   const collections: Record<RecordType, CollectionReference> = {
     checkout: db.collection(`${prefix}_checkouts`),
+    providerActivity: db.collection(`${prefix}_provider_activity`),
     attempt: db.collection(`${prefix}_attempts`),
     payment: db.collection(`${prefix}_payments`),
     effect: db.collection(`${prefix}_effects`),

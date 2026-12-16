@@ -202,7 +202,17 @@ export interface PaymentFact extends PaymentBalance {
   recordedAtMs: number;
 }
 
+/** One point lookup per provider account. A claim defers retries even if the worker dies. */
+export interface ProviderActivity {
+  type: 'providerActivity';
+  id: string;
+  version: number;
+  lastSuccessAtMs: number | null;
+  retryAtMs: number | null;
+}
+
 export interface Alert {
+  account?: ProviderAccount;
   /** Absent on older effects or when the alert cannot be attributed. */
   subjectId?: string;
   orderId?: string;
@@ -210,6 +220,7 @@ export interface Alert {
   paymentKey?: string;
   owedKind?: Owed['kind'];
   reason:
+    | 'provider_rejected'
     | 'owed'
     | 'delivery_conflict'
     | 'recovery_incomplete'
@@ -247,8 +258,8 @@ export type EffectTask =
   | { kind: 'alert'; alert: Alert };
 
 /**
- * An outbox entry, written in the same commit as the decision it follows from and run until it
- * succeeds. It may run more than once, so the app's handler is idempotent on `id`.
+ * An outbox entry, run until it succeeds. Decisions commit their effects together,
+ * except for the best-effort daily provider refusal alert. It may run more than once, so the app's handler is idempotent on `id`.
  */
 export interface Effect {
   type: 'effect';
@@ -265,7 +276,7 @@ export interface Effect {
   result?: GrantResult | null;
 }
 
-export type PaymentsRecord = Checkout | ProviderAttempt | PaymentFact | Effect | Subscriber | Scan | PendingPayment | Reversal | ReversalClaim;
+export type PaymentsRecord = Checkout | ProviderAttempt | ProviderActivity | PaymentFact | Effect | Subscriber | Scan | PendingPayment | Reversal | ReversalClaim;
 export type RecordType = PaymentsRecord['type'];
 export type RecordOf<T extends RecordType> = Extract<PaymentsRecord, { type: T }>;
 

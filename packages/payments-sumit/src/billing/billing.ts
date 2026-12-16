@@ -13,13 +13,14 @@
  */
 import { providerError, providerOk, type Lookup, type MutationResult, type ReadResult } from '@nehorai/payments';
 import { SUMIT_API_BASE } from '../sumit-types.js';
-import { attemptsToRead, classifyCheckoutPayments, isWellFormedReference, unreadRow, withWholePayment } from './checkout.js';
+import { isWellFormedReference } from './checkout.js';
 import { answerEvidence } from './evidence.js';
 import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
 import { withoutSecret } from './secret.js';
-import { partialRenewal, readPayment } from './payment.js';
-import { CURRENCY_CODE, datedWithin } from './read.js';
+import { readListing, indexCheckouts, accountListing, timeOf } from './listing.js';
+import { readPayment } from './payment.js';
+import { CURRENCY_CODE } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
 import { RawAmount, RawId, callSumit, type SumitTransportConfig } from './transport.js';
 import {
@@ -39,7 +40,6 @@ import {
   type SumitBillingPayment,
   type SumitStandingOrder,
   type SumitStandingOrders,
-  type UnreadRow,
 } from './types.js';
 
 export const SUMIT_BILLING_ENDPOINTS = Object.freeze({
@@ -63,17 +63,6 @@ const SEARCH_BY_EXTERNAL_IDENTIFIER = 2;
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 const MAX_LINES = 100;
 const MAX_QUANTITY = 1_000_000;
-/** swagger payments/list: "Add 1000 to StartIndex to request the next page". */
-const PAGE_ROWS = 1000;
-
-/** A payments/list Data: exactly { Payments: [...], HasNextPage: boolean }, or null. */
-function listPage(data: JsonTree | undefined): { rows: JsonTree[]; next: boolean } | null {
-  if (!(data instanceof JsonObject) || unknownKeys(data, ['Payments', 'HasNextPage']).length > 0) return null;
-  const rows = field(data, 'Payments');
-  const next = field(data, 'HasNextPage');
-  return Array.isArray(rows) && typeof next === 'boolean' ? { rows, next } : null;
-}
-
 const invalid = (message: string) => providerError('invalid_request', message);
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 1000;
 const isPositiveSafeInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
@@ -94,16 +83,6 @@ function parseUrl(v: unknown): URL | null {
   if (typeof v !== 'string') return null;
   try {
     return new URL(v);
-  } catch {
-    return null;
-  }
-}
-
-/** A real Date's own time (not an overridable getTime), or null. */
-function timeOf(d: unknown): number | null {
-  try {
-    const t = Date.prototype.getTime.call(d);
-    return Number.isFinite(t) ? t : null;
   } catch {
     return null;
   }
@@ -170,6 +149,10 @@ export class SumitBilling {
     const f = config.fetch ?? globalThis.fetch;
     if (typeof f !== 'function') throw new Error('SumitBilling: no fetch available');
     this.transport = { companyId: config.companyId, apiKey: config.apiKey, baseUrl: (config.baseUrl ?? SUMIT_API_BASE).replace(/\/+$/, ''), timeoutMs, fetch: f };
+  }
+
+  get companyId(): number {
+    return this.transport.companyId;
   }
 
   private async beginCheckoutUnsafe(params: BeginCheckoutParams): Promise<ReadResult<BeginCheckoutValue>> {
@@ -258,106 +241,6 @@ export class SumitBilling {
     if (!p.ok) return providerError('unavailable', `SUMIT payments/get: ${p.why}`);
     if (p.payment.paymentId !== paymentId) return providerError('unavailable', `SUMIT payments/get: asked for ${paymentId}, got ${p.payment.paymentId}`);
     return providerOk(p.payment);
-  }
-
-  private async listPaymentsUnsafe(window: ListWindow, reference?: string): Promise<ReadResult<AccountPayments & Pick<CheckoutPayments, 'unread'>>> {
-    if (!window || typeof window !== 'object') return invalid('the window is required');
-    const { from, to, maxPages = 20 } = window;
-    const fromMs = timeOf(from);
-    const toMs = timeOf(to);
-    if (fromMs === null || toMs === null || fromMs > toMs) return invalid('from and to must be valid dates with from <= to');
-    if (!Number.isInteger(maxPages) || maxPages < 1) return invalid('maxPages must be a positive integer');
-    const range = { Date_From: new Date(fromMs).toISOString(), Date_To: new Date(toMs).toISOString() };
-
-    const listedFrom = new Date();
-    const payments: SumitBillingPayment[] = [];
-    const seen = new Set<string>();
-    let unreadable = 0;
-    const unreadableIds: string[] = [];
-    const unread: UnreadRow[] = [];
-    const partial: NonNullable<AccountPayments['partial']> = [];
-    let complete = false;
-    let offset = 0;
-    for (let request = 0; request < maxPages; request++) {
-      const r = await callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.LIST_PAYMENTS, { ...range, StartIndex: offset });
-      const page = r.ok ? listPage(r.value) : null;
-      if (!page) {
-        // Nothing read yet: the read failed. Otherwise what was read stays, as an incomplete
-        // listing: a valid attempt already seen stays a candidate checkoutOutcome must not lose.
-        if (request === 0) return r.ok ? providerError('unavailable', 'SUMIT payments/list: Data is not { Payments, HasNextPage }') : r;
-        break;
-      }
-      // A payment listed twice is kept in every version: the versions may disagree, and each is
-      // evidence. The listing is then not known to be whole.
-      let overlap = false;
-      for (const raw of page.rows) {
-        const p = readPayment(raw);
-        if (!p.ok) {
-          unreadable++;
-          if (reference === undefined && raw instanceof JsonObject) {
-            const row = partialRenewal(raw);
-            if (row) partial.push(row);
-          }
-          // What the row still says on its own: its id (it may be another version of a payment read
-          // elsewhere), and whether it may be an attempt of this checkout.
-          const row = unreadRow(raw, reference ?? '');
-          unread.push(row);
-          const id = row.paymentId;
-          // It answers the window too: a row not shown inside it contradicts the listing.
-          const date = raw instanceof JsonObject ? field(raw, 'Date') : undefined;
-          if (!(typeof date === 'string' && datedWithin(date, fromMs, toMs))) overlap = true;
-          if (id !== null) {
-            // An id seen before, read or not, is a listing that overlaps.
-            if (seen.has(id)) overlap = true;
-            seen.add(id);
-            unreadableIds.push(id);
-          }
-        } else {
-          // Every row answers the window asked for: one dated outside it (or not placed in time)
-          // contradicts the listing, whichever checkout it belongs to.
-          if (!datedWithin(p.payment.date, fromMs, toMs)) overlap = true;
-          if (seen.has(p.payment.paymentId)) overlap = true;
-          seen.add(p.payment.paymentId);
-          payments.push(p.payment);
-        }
-      }
-      // swagger: a page holds at most 1000 rows ("Add 1000 to StartIndex to request the next
-      // page"). A longer page, or a payment listed twice (pages that overlap), breaks that
-      // contract: the listing is then not known to be whole.
-      if (page.rows.length > PAGE_ROWS || overlap) break;
-      if (!page.next) {
-        // An empty page after one that promised more contradicts it: not known to be whole.
-        complete = request === 0 || page.rows.length > 0;
-        break;
-      }
-      // A page promising more but shorter than a full one cannot be continued safely.
-      if (page.rows.length !== PAGE_ROWS) break;
-      offset += PAGE_ROWS;
-    }
-    return providerOk({
-      listedFrom, window: { from: new Date(fromMs), to: new Date(toMs) },
-      complete, unreadable, unreadableIds, unread, payments,
-      ...(partial.length ? { partial } : {}),
-    });
-  }
-
-  private async findPaymentsByReferenceUnsafe(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
-    if (!isWellFormedReference(reference)) return invalid('reference must be a well-formed reference');
-    const result = await this.listPaymentsUnsafe(window, reference);
-    if (!result.ok) return result;
-    const { listedFrom, window: listed, complete, unread } = result.value;
-    let { payments } = result.value;
-    // A listing leaves out the authorization number, which is what proves an approval. A payment
-    // that cannot be read whole stays as listed, beside an unread version of itself:
-    // checkoutOutcome then says unknown.
-    for (const id of attemptsToRead(reference, payments)) {
-      const whole = await this.getPaymentUnsafe(id);
-      if (whole.ok) payments = withWholePayment(payments, whole.value);
-      else {
-        unread.push({ paymentId: id, ours: 'no', amountMinor: null, currency: null });
-      }
-    }
-    return providerOk({ listedFrom, window: listed, complete, unread, ...classifyCheckoutPayments(reference, payments) });
   }
 
   private async subscribeOnSavedMethodUnsafe(params: SubscribeOnSavedMethodParams): Promise<MutationResult<SubscribeOnSavedMethodValue>> {
@@ -503,10 +386,9 @@ export class SumitBilling {
 
   /** All customers and references. A full read requires complete and zero unreadable rows. */
   async listPayments(window: ListWindow): Promise<ReadResult<AccountPayments>> {
-    const result = await this.listPaymentsUnsafe(window);
-    if (!result.ok) return this.hide(result);
-    const { unread: _, ...listing } = result.value;
-    return providerOk(listing);
+    if (!window || typeof window !== 'object') return invalid('the window is required');
+    const result = await this.list(timeOf(window.from), timeOf(window.to), window.maxPages);
+    return result.ok ? providerOk(accountListing(result.value)) : this.hide(result);
   }
 
   /**
@@ -514,7 +396,35 @@ export class SumitBilling {
    * (`/billing/payments/list/`, at most `maxPages` requests). Judge it with checkoutOutcome.
    */
   async findPaymentsByReference(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
-    return this.hide(await this.findPaymentsByReferenceUnsafe(reference, window));
+    if (!window || typeof window !== 'object') return invalid('the window is required');
+    const [result] = await this.findPaymentsByReferences([{ reference, from: window.from }], window.to, window.maxPages);
+    return result;
+  }
+
+  private list(from: number | null, to: number | null, maxPages = 20) {
+    return readListing(from, to, maxPages, body => callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.LIST_PAYMENTS, body));
+  }
+
+  /** One listing for windows ending together. Keep the evidence and result of each lookup independent. */
+  async findPaymentsByReferences(
+    queries: readonly { reference: string; from: Date }[], to: Date, maxPages?: number
+  ): Promise<ReadResult<CheckoutPayments>[]> {
+    const end = timeOf(to);
+    const lookups = queries.map(({ reference, from }) => ({ reference, start: timeOf(from) }));
+    let earliest = Infinity;
+    for (const { reference, start } of lookups) {
+      if (isWellFormedReference(reference) && start !== null) earliest = Math.min(earliest, start);
+    }
+    const listing = await this.list(earliest === Infinity ? null : earliest, end, maxPages);
+    const lookup = listing.ok ? providerOk(indexCheckouts(listing.value)) : this.hide(listing);
+    const results: ReadResult<CheckoutPayments>[] = [];
+    for (const { reference, start } of lookups) {
+      if (!isWellFormedReference(reference)) results.push(invalid('reference must be a well-formed reference'));
+      else if (start === null || end === null || start > end) results.push(invalid('from and to must be valid dates with from <= to'));
+      else if (!lookup.ok) results.push(lookup);
+      else results.push(providerOk(await lookup.value(reference, start, id => this.getPaymentUnsafe(id))));
+    }
+    return results;
   }
 
   /**
