@@ -1,5 +1,11 @@
 # @nehorai/credits-firestore
 
+## 3.6.0
+
+### Minor Changes
+
+- 9c6816a: Add an optional onlyIf predicate to Firestore credit grants. Check the caller's document inside the grant transaction after replay detection and identify the refusing guard on GrantBlockedError.
+
 ## 3.5.0
 
 ### Minor Changes
