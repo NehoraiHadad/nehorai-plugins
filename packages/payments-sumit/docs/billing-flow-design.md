@@ -133,8 +133,10 @@ Judgement:
   whole (`unreadRow`), and a part that cannot be read never rules it out. The total is known only
   to the judges, so the listing keeps these rows (`unattributed`, `unread`) and
   `checkoutOutcome` and the core provider apply it. The listing also keeps the ids of what it
-  rules out (`elsewhereIds`): when an earlier listing showed such a payment as ours, the core
-  provider reports it `unsure`, so nothing is decided on the earlier sight of it. Before 2026-12-16 every such row of the
+  rules out (`elsewhereIds`), and the core provider passes them on (`listedElsewhere`): the core
+  compares them with what earlier listings showed as ours, against the version it commits, and
+  decides nothing on a payment that changed hands. An unread row with our reference is passed as
+  an `unsure` payment when its id, customer and amount can be read. Before 2026-12-16 every such row of the
   company kept every checkout in its window open: one manual charge was enough.
 - A page over 1000 rows, a payment listed twice (every version is kept), a row of any checkout,
   read or not, not shown inside the window asked for (dated outside it, or with no instant), or an empty page after one that

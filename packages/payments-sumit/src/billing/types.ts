@@ -193,6 +193,8 @@ export interface UnreadRow {
   /** As sent, a negative amount included. Null when it could not be read; so is `currency`. */
   amountMinor: number | null;
   currency: string | null;
+  customerId: string | null;
+  date: string | null;
 }
 
 /** The payments a checkout's window shows, by reference. */

@@ -39,7 +39,11 @@ async function judge(rows: Row[], paid: boolean) {
   const observation = await createSumitCheckoutProvider(billing(), { now: () => READ_AT_MS }).observe(before);
   if (observation.status !== 'read') throw new Error('expected a listing');
   const { checkout } = decideCheckout(before, observation, READ_AT_MS);
-  return { outcome, complete: observation.complete, state: checkout.state, closedReason: checkout.closedReason, winner: checkout.winningPaymentId };
+  // The same listing again, on the checkout as an earlier listing of our own payment (or none) left it.
+  const settled = decideCheckout(before, { status: 'read', readAtMs: READ_AT_MS - 1, complete: true, payments: observation.payments.filter((p) => p.payment.paymentId === '1').map((p) => ({ ...p, shown: 'succeeded' as const })) }, READ_AT_MS).checkout;
+  const again = decideCheckout(settled, observation, READ_AT_MS);
+  const stored = { before: settled.state, after: again.checkout.state, decisions: again.checkout.payments.map((p) => [p.payment.paymentId, p.decision]), effects: again.writes.filter((w) => w.type !== 'checkout') };
+  return { stored, outcome, complete: observation.complete, state: checkout.state, closedReason: checkout.closedReason, winner: checkout.winningPaymentId };
 }
 
 const elsewhere: Array<[string, Row]> = [
@@ -66,10 +70,10 @@ const elsewhere: Array<[string, Row]> = [
 
 describe('a payment made elsewhere in the company', () => {
   it.each(elsewhere)('%s lets an unpaid checkout close', async (_, row) => {
-    expect(await judge([row], false)).toMatchObject({ outcome: { status: 'not_paid' }, complete: true, closedReason: 'unpaid' });
+    expect(await judge([row], false)).toMatchObject({ outcome: { status: 'not_paid' }, complete: true, closedReason: 'unpaid', stored: { before: 'closed', after: 'closed', decisions: [], effects: [] } });
   });
   it.each(elsewhere)('%s leaves a paid checkout paid', async (_, row) => {
-    expect(await judge([row], true)).toMatchObject({ outcome: { status: 'paid', payment: { paymentId: '1' } }, complete: true, state: 'paid', winner: '1' });
+    expect(await judge([row], true)).toMatchObject({ outcome: { status: 'paid', payment: { paymentId: '1' } }, complete: true, state: 'paid', winner: '1', stored: { before: 'paid', after: 'paid', decisions: [['1', 'fulfilled']], effects: [] } });
   });
 });
 
@@ -98,10 +102,10 @@ const maybeOurs: Array<[string, Row]> = [
 
 describe('a payment that may be ours', () => {
   it.each(maybeOurs)('%s keeps an unpaid checkout open', async (_, row) => {
-    expect(await judge([row], false)).toMatchObject({ outcome: { status: 'unknown' }, complete: false, closedReason: null });
+    expect(await judge([row], false)).toMatchObject({ outcome: { status: 'unknown' }, complete: false, closedReason: null, stored: { before: 'closed', after: 'closed', decisions: [], effects: [] } });
   });
-  it.each(maybeOurs)('%s keeps a paid listing incomplete', async (_, row) => {
-    expect(await judge([row], true)).toMatchObject({ outcome: { status: 'unknown' }, complete: false });
+  it.each(maybeOurs)('%s keeps a paid listing incomplete, and a paid checkout paid', async (_, row) => {
+    expect(await judge([row], true)).toMatchObject({ outcome: { status: 'unknown' }, complete: false, stored: { before: 'paid', after: 'paid', decisions: [['1', 'fulfilled']], effects: [] } });
   });
   it('stays a candidate, and one of another amount does not', async () => {
     const { outcome } = await judge([stranger(), stranger({ ID: 10, Amount: 10 })], false);
@@ -132,6 +136,7 @@ describe('what a row elsewhere cannot hide', () => {
 it('reads one text in any case as one reference', () => {
   for (const r of ['ß', 'ẞ', 'ss', 'Ss', ' SS ', '\u200fSS']) expect(isOtherReference(r, 'SS'), r).toBe(false);
   for (const r of ['s', 'SSS', 'S S', 'הזמנה']) expect(isOtherReference(r, 'SS'), r).toBe(true);
+  expect(isOtherReference('sc:credıts', 'sc:credits')).toBe(true);
 });
 
 it('decides nothing without the total the page asked for', async () => {

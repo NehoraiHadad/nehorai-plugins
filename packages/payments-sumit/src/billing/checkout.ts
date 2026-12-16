@@ -20,10 +20,10 @@
  * valid attempts are a double charge, reported as such. Granting, holding and refunding are the
  * app's policy, not this adapter's.
  */
-import { approvalSign, completesRow, factProblem, isId, judgedStatus, paymentContradiction } from './payment.js';
+import { approvalSign, completesRow, factProblem, judgedStatus, paymentContradiction } from './payment.js';
 import { snapshot } from './plain.js';
 import { JsonNumber, JsonObject, field, type JsonTree } from './json.js';
-import { DOCUMENT_CURRENCY, datedWithin, hundredths, is, readBool, readEnum, readId, readIdList, readString, snapshotMoney, valueOrNull } from './read.js';
+import { DOCUMENT_CURRENCY, datedWithin, hundredths, is, isId, readBool, readDate, readEnum, readId, readIdList, readString, snapshotMoney, valueOrNull } from './read.js';
 import type { CheckoutOutcome, CheckoutPayments, SumitMoney, SumitBillingPayment, SumitReportedMoney, UnreadRow } from './types.js';
 
 /**
@@ -42,8 +42,9 @@ function folded(r: string): string {
   let to = chars.length;
   while (from < to && silent(chars[from])) from++;
   while (to > from && silent(chars[to - 1])) to--;
-  // Down, up and down again: ß, ẞ and SS are one text in any case.
-  return chars.slice(from, to).join('').toLowerCase().toUpperCase().toLowerCase();
+  // Down, up and down again: ß, ẞ and SS are one text in any case. Dotless ı is the one letter this
+  // would change into another (i), which Unicode case folding keeps apart.
+  return chars.slice(from, to).join('').split('ı').map((part) => part.toLowerCase().toUpperCase().toLowerCase()).join('ı');
 }
 
 /**
@@ -109,6 +110,8 @@ export function unreadRow(raw: JsonTree, reference: string): UnreadRow {
     paymentId: valueOrNull(readId(p('ID'))),
     amountMinor: Number.isSafeInteger(minor) ? minor : null,
     currency: valueOrNull(readEnum(p('Currency'), DOCUMENT_CURRENCY)),
+    customerId: valueOrNull(readId(p('CustomerID'))),
+    date: valueOrNull(readDate(p('Date'))),
   };
   const named = valueOrNull(readString(p('ExternalIdentifier')));
   if (named === reference) return { ...row, ours: 'maybe' };
@@ -159,15 +162,19 @@ function attemptContradiction(p: SumitBillingPayment, from: number, to: number, 
 const mayBeMoney = (a: { amountMinor: number | null; currency: string | null }, expected: SumitMoney) =>
   (a.amountMinor === null || a.amountMinor === expected.amountMinor) && (a.currency === null || a.currency === expected.currency);
 
+const REPORTED_CURRENCIES: ReadonlySet<unknown> = new Set(DOCUMENT_CURRENCY.values());
+
 /** Whether a value is an UnreadRow in form: the listing may be one the app stored or built. */
 function isUnreadRow(v: unknown): boolean {
   if (!v || typeof v !== 'object') return false;
-  const { paymentId, ours, amountMinor, currency } = v as Record<string, unknown>;
+  const { paymentId, ours, amountMinor, currency, customerId, date } = v as Record<string, unknown>;
   return (
     (paymentId === null || isId(paymentId)) &&
     (ours === 'maybe' || ours === 'by_total' || ours === 'no') &&
     (amountMinor === null || Number.isSafeInteger(amountMinor)) &&
-    (currency === null || (typeof currency === 'string' && currency !== ''))
+    (currency === null || REPORTED_CURRENCIES.has(currency)) &&
+    (customerId === null || isId(customerId)) &&
+    (date === null || typeof date === 'string')
   );
 }
 
@@ -215,7 +222,7 @@ export function judgeListing(given: CheckoutPayments, expected: SumitMoney, opti
   const from = timeOf(listing.window?.from);
   const to = timeOf(listing.window?.to);
   const listedFrom = timeOf(listing.listedFrom);
-  if (from === null || to === null || listedFrom === null) return invalid('the listing has no valid times', facts, listing.attempts);
+  if (from === null || to === null || from > to || listedFrom === null) return invalid('the listing has no valid times', facts, listing.attempts);
   const customers = new Set(listing.attempts.map((p) => p.customerId));
   const conflict = customers.size > 1 ? `attempts on one page name customers ${[...customers].join(', ')}` : undefined;
   const { unread, elsewhereIds } = listing;
@@ -229,8 +236,9 @@ export function judgeListing(given: CheckoutPayments, expected: SumitMoney, opti
   for (const id of [...unread.map((r) => r.paymentId), ...elsewhereIds]) if (id !== null) differ.add(id);
   const unattributed = listing.unattributed.filter((p) => differ.has(p.paymentId) || mayBeMoney(p.amount, total));
   const open = unread.filter((r) => r.paymentId === null || r.ours === 'maybe' || (r.ours === 'by_total' && mayBeMoney(r, total)));
-  // Every row answers the window asked for, whosever it is.
-  const whole = listing.complete === true && listing.unattributed.every((p) => datedWithin(p.date, from, to));
+  // Every row answers the window asked for, whosever it is, and is listed once.
+  const once = new Set(elsewhereIds).size === elsewhereIds.length;
+  const whole = listing.complete === true && once && listing.unattributed.every((p) => datedWithin(p.date, from, to));
   // A missing page, or an unread row that may be ours, could contradict any attempt.
   const shadowAll = !whole || open.length > 0;
   if (shadowAll) for (const p of listing.attempts) differ.add(p.paymentId);
@@ -251,8 +259,7 @@ export function judgeListing(given: CheckoutPayments, expected: SumitMoney, opti
     seen.add(key);
   }
   const complete = !conflict && !reason && !shadowAll && unattributed.length === 0;
-  const otherIds = [...elsewhereIds, ...unread.flatMap((r) => r.paymentId ?? []), ...listing.unattributed.map((p) => p.paymentId)];
-  return { status: 'judged' as const, total, otherIds, listedFrom, unattributed, open, whole, facts, conflict, attempts, contradicted, reason, complete };
+  return { status: 'judged' as const, listing, total, listedFrom, unattributed, open, whole, facts, conflict, attempts, contradicted, reason, complete };
 }
 
 /**
