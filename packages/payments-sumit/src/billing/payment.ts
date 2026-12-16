@@ -199,7 +199,7 @@ const DECLINE_DESCRIPTION = /^ ?\(קוד (\d{3})\)$/;
  */
 const APPROVAL_DESCRIPTION = /^(?: |מאושר )?\(קוד 000\)$/;
 
-const isId = (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,18}$/.test(v);
+export const isId = (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,18}$/.test(v);
 const isNullable = (v: unknown, check: (x: unknown) => boolean) => v === null || check(v);
 const isText = (v: unknown) => typeof v === 'string';
 const isWhole = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v);

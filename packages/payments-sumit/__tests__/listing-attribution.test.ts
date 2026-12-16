@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { decideCheckout, openCheckout } from '@nehorai/payments/core';
 import { faultFetch, reply } from '@nehorai/payments-conformance';
 import { SumitBilling, checkoutOutcome, createSumitCheckoutProvider } from '../src/index.js';
+import { isOtherReference } from '../src/billing/checkout.js';
 import { AMOUNT, REFERENCE, envelope, listData, listedForm, pagePayment, standingOrderPayment, validPagePayment } from './fixtures/sumit-billing.js';
 import { liveBillingApprovalListed, liveRenewalDeclineListed } from './fixtures/sumit-live.js';
 
@@ -49,6 +50,9 @@ const elsewhere: Array<[string, Row]> = [
   ['a payment in instalments, of another amount', stranger({ Amount: 10, ...instalments })],
   ['an identifier in Hebrew, for the same amount', stranger({ ExternalIdentifier: 'הזמנה 5' })],
   ['an identifier in Hebrew on a row that cannot be read whole', stranger({ ExternalIdentifier: 'הזמנה 5', ...instalments })],
+  ['an identifier of symbols', stranger({ ExternalIdentifier: '😀' })],
+  ['our reference in another case, for another amount', stranger({ ExternalIdentifier: REFERENCE.toUpperCase(), Amount: 10 })],
+  ['our reference in another case, for another amount, not read whole', stranger({ ExternalIdentifier: REFERENCE.toUpperCase(), Amount: 10, Extra: 1 })],
   ['an identifier longer than any of ours', stranger({ ExternalIdentifier: 'x'.repeat(1001) })],
   ['another checkout’s row that cannot be read whole', stranger({ ExternalIdentifier: 'sc:other', Amount: 1.005 })],
   ['the recorded decline of a scheduled renewal', liveRenewalDeclineListed],
@@ -82,10 +86,13 @@ const maybeOurs: Array<[string, Row]> = [
   ['our reference in another case', stranger({ ExternalIdentifier: REFERENCE.toUpperCase() })],
   ['our reference between direction marks', stranger({ ExternalIdentifier: `\u200f${REFERENCE}\u200f` })],
   ['our reference with a space after it', stranger({ ExternalIdentifier: `${REFERENCE} ` })],
-  ['no statement of whether it is valid', stranger({ ValidPayment: null })],
+  ['our reference damaged on the way', stranger({ ExternalIdentifier: `${REFERENCE}\ufffd` })],
+  ['our reference with half a surrogate pair', stranger({ ExternalIdentifier: `${REFERENCE}\ud800` })],
+  ['a decline but for no statement of whether it is valid', pagePayment({ ID: 9, ExternalIdentifier: null, ValidPayment: null })],
   ['a decline that names an authorization', pagePayment({ ID: 9, ExternalIdentifier: null, AuthNumber: '123' })],
   ['a decline that names a document and cannot be read whole', pagePayment({ ID: 9, ExternalIdentifier: null, DocumentID: 4, Extra: 1 })],
-  ['a decline with the approval status', pagePayment({ ID: 9, ExternalIdentifier: null, Status: '000' })],
+  ['a decline with the approval status', pagePayment({ ID: 9, ExternalIdentifier: null, Status: '000', StatusDescription: null })],
+  ['a decline whose text is an approval’s', pagePayment({ ID: 9, ExternalIdentifier: null, StatusDescription: ' (קוד 000)' })],
   ['another amount, with an id that cannot be read', stranger({ ID: 'x', Amount: 10 })],
 ];
 
@@ -113,15 +120,25 @@ describe('what a row elsewhere cannot hide', () => {
     expect(await judge([row], true)).toMatchObject({ outcome: { status: 'unknown' }, complete: false });
   });
   it('a listing cut short', async () => {
+    const short = envelope(listData([stranger({ Amount: 10 })], true));
+    const found = await new SumitBilling({ companyId: 7, apiKey: 'test', fetch: faultFetch([reply(short)]).fetch }).findPaymentsByReference(REFERENCE, { from: new Date(OPENED_AT_MS), to: new Date(READ_AT_MS) });
+    expect(found.ok && checkoutOutcome(found.value, AMOUNT)).toMatchObject({ status: 'unknown', reason: 'the listing is incomplete' });
+  });
+  it('a row dated outside the window asked for', async () => {
     expect(await judge([stranger({ Amount: 10, Date: '2001-01-01T00:00:00Z' })], false)).toMatchObject({ outcome: { status: 'unknown' }, complete: false });
   });
+});
+
+it('reads one text in any case as one reference', () => {
+  for (const r of ['ß', 'ẞ', 'ss', 'Ss', ' SS ', '\u200fSS']) expect(isOtherReference(r, 'SS'), r).toBe(false);
+  for (const r of ['s', 'SSS', 'S S', 'הזמנה']) expect(isOtherReference(r, 'SS'), r).toBe(true);
 });
 
 it('decides nothing without the total the page asked for', async () => {
   const billing = new SumitBilling({ companyId: 7, apiKey: 'test', fetch: faultFetch([reply(envelope(listData([])))]).fetch });
   const found = await billing.findPaymentsByReference(REFERENCE, { from: new Date(OPENED_AT_MS), to: new Date(READ_AT_MS) });
   if (!found.ok) throw new Error(found.error.message);
-  for (const expected of [undefined, null, {}, { amountMinor: 1.5, currency: 'ILS' }, { amountMinor: 100 }]) {
+  for (const expected of [undefined, null, {}, { amountMinor: 1.5, currency: 'ILS' }, { amountMinor: 100 }, { amountMinor: 0, currency: 'ILS' }, { amountMinor: -1, currency: 'ILS' }, { amountMinor: 100, currency: '' }, { amountMinor: 100, currency: 'ils' }]) {
     expect(checkoutOutcome(found.value, expected as never), JSON.stringify(expected)).toMatchObject({ status: 'unknown' });
   }
 });

@@ -91,12 +91,17 @@ Assumed today: `beginCheckout` moves no money and is safe to repeat (`idempotenc
       nothing charged (`Payment` and `DocumentID` null), one id in `RecurringCustomerItemIDs`,
       the item listed with status 12 (2026-12-15, item 2758875622; `liveRecurringLater`). Harness:
       `subscribe <customerId> <paymentMethodId> <YYYY-MM-DD>`.
-- [ ] That item's first scheduled charge: its date, the card it took, and how the listing shows it.
+- [x] That item's first scheduled charge (2026-12-16, 07:05:03+02:00, payment 2767632180): on its
+      `Date_Start`, on ****4982, declined with code 003. `payments/list` names the standing order on
+      it and `payments/get` does not (`liveRenewalDeclineListed`). After that one decline the item
+      has status 3 and its `Date_NextBilling` is unchanged. A scheduled approval is not recorded.
 - [x] A new card replaces the active one: after the approval on ****9154, `getforcustomer` shows it
       alone, with `InactivePaymentMethods` null; the declined ****4982, active the day before, is
       not shown at all (2026-12-15).
-- [ ] It charges the pinned method, not the customer's active one, and still does after a later
-      declined attempt makes another card the active one.
+- [x] **It does not keep the method it was created with.** Created on 2757603145 (****9154); a later
+      declined attempt made 2756977052 (****4982) the customer's active card, and the scheduled
+      charge ran on that one (2026-12-16). So any declined attempt on the same customer can break
+      a subscription: new ones must not launch on a customer shared with other checkouts.
 - [x] Without `Date_Start`: charged at once, a valid payment of the amount on the method we
       named (also the customer's active one, so this does not show which of the two decided),
       with the one created id in `Payment.RecurringCustomerItemIDs`; the document's id is beside the

@@ -193,12 +193,12 @@ describe('checkoutOutcome', () => {
 
   it('a payment in a currency we do not sell in is read, and is a wrong amount', async () => {
     const { listing, outcome: o } = await outcome(page([validPagePayment({ Currency: 5 })]));
-    expect(listing.unreadable).toBe(0);
+    expect(listing.unread).toHaveLength(0);
     expect(o).toMatchObject({ status: 'paid_wrong_amount', payments: [{ amount: { amountMinor: 100, currency: 'GBP' } }] });
   });
 
   it('a currency code the swagger does not list is unreadable', async () => {
-    expect((await outcome(page([validPagePayment({ Currency: 7 })]))).listing.unreadable).toBe(1);
+    expect((await outcome(page([validPagePayment({ Currency: 7 })]))).listing.unread).toHaveLength(1);
   });
 });
 
@@ -309,7 +309,7 @@ describe('round 2: every variant of a contradiction keeps the outcome open', () 
 
   it('a payment without its non-nullable CustomerID or DocumentID cannot be read', async () => {
     for (const change of [{ CustomerID: null }, { CustomerID: 0 }, { DocumentID: null }]) {
-      expect((await outcome(page([validPagePayment(change)]))).listing.unreadable, JSON.stringify(change)).toBe(1);
+      expect((await outcome(page([validPagePayment(change)]))).listing.unread, JSON.stringify(change)).toHaveLength(1);
     }
   });
 
@@ -714,7 +714,7 @@ describe('round 7', () => {
     expect((await outcome(page([a, b, validPagePayment({ ID: 2, DocumentID: 12 })]))).outcome.status).toBe('unknown');
     const { listing } = await outcome(page([a, b]));
     // b carries our reference: an attempt of ours that cannot be read shadows every payment.
-    expect(listing).toMatchObject({ unreadable: 1, unreadableIds: [] });
+    expect(listing).toMatchObject({ unread: [{ ours: 'maybe' }] });
   });
 
   it('a key that SUMIT echoes as its Status is not in the provider code', async () => {
@@ -739,7 +739,7 @@ describe('round 9', () => {
 
   it('a first instalment of 0 contradicts the amount', async () => {
     const { listing, outcome: o } = await outcome(page([validPagePayment({ FirstPaymentAmount: 0 })]));
-    expect(listing.unreadable).toBe(1);
+    expect(listing.unread).toHaveLength(1);
     expect(o.status).toBe('unknown');
   });
 });
@@ -758,7 +758,7 @@ describe('round 11', () => {
   it('an unreadable row not shown inside the window makes the listing incomplete', async () => {
     const stray = { ...pagePayment({ ID: 9, Date: '2001-01-01T00:00:00Z', ExternalIdentifier: 'sc:other' }), Amount: 1.005 };
     const { listing, outcome: o } = await outcome(page([validPagePayment({ ID: 1, Amount: 2 }), stray]));
-    expect(listing).toMatchObject({ unreadable: 1, unreadableIds: ['9'], complete: false });
+    expect(listing).toMatchObject({ unread: [{ paymentId: '9', ours: 'no' }], complete: false });
     expect(o.status).toBe('unknown');
   });
 });
@@ -767,7 +767,7 @@ describe('round 12', () => {
   it('an unreadable attempt of ours hides no customer contradiction', async () => {
     const other = validPagePayment({ ID: 2, CustomerID: 8, DocumentID: 12, Amount: 1.005 });
     const { listing, outcome: o } = await outcome(page([validPagePayment({ ID: 1, Amount: 2 }), other]));
-    expect(listing).toMatchObject({ unreadable: 1, unreadableIds: [] });
+    expect(listing).toMatchObject({ unread: [{ ours: 'maybe' }] });
     expect(o.status).toBe('unknown');
     const both = await outcome(page([validPagePayment({ ID: 1 }), validPagePayment({ ID: 3, DocumentID: 13 }), other]));
     expect(both.outcome.status).toBe('unknown');
@@ -776,7 +776,7 @@ describe('round 12', () => {
   it('an unreadable row of another checkout still lists its id', async () => {
     const stray = { ...validPagePayment({ ID: 9, ExternalIdentifier: 'sc:other' }), Amount: 1.005 };
     const { listing } = await outcome(page([validPagePayment({ ID: 1 }), stray]));
-    expect(listing).toMatchObject({ unreadable: 1, unreadableIds: ['9'] });
+    expect(listing).toMatchObject({ unread: [{ paymentId: '9', ours: 'no' }] });
   });
 });
 
@@ -785,7 +785,7 @@ describe('round 13', () => {
     for (const ref of [REFERENCE.toUpperCase(), '', `${REFERENCE} `]) {
       const other = { ...validPagePayment({ ID: 2, CustomerID: 8, DocumentID: 12, ExternalIdentifier: ref }), Amount: 1.005 };
       const { listing, outcome: o } = await outcome(page([validPagePayment({ ID: 1, Amount: 2 }), other]));
-      expect(listing).toMatchObject({ unreadable: 1, unreadableIds: [] });
+      expect(listing).toMatchObject({ unread: [{ ours: 'by_total', amountMinor: null }] });
       expect(o.status).toBe('unknown');
     }
   });

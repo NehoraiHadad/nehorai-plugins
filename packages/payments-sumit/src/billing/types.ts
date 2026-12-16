@@ -162,11 +162,9 @@ interface PaymentListing {
   window: { from: Date; to: Date };
   /**
    * Every page was read, ending in `HasNextPage: false`, with no page over 1000 rows and no payment
-   * listed twice. Says nothing of whether each row could be read: see `unreadable`.
+   * listed twice. Says nothing of whether each row could be read.
    */
   complete: boolean;
-  /** Rows that could not be read, including checkout attempts that could not be read whole. */
-  unreadable: number;
 }
 
 /** Every readable payments/list row on the account, before any payments/get calls. */
@@ -174,16 +172,24 @@ export interface AccountPayments extends PaymentListing {
   /** Unreadable rows with enough information to track a possible renewal. */
   partial?: import('@nehorai/payments/core').RenewalRow[];
   payments: SumitBillingPayment[];
+  /** Rows that could not be read. */
+  unreadable: number;
   /** Unreadable rows whose payment id could still be read. */
   unreadableIds: string[];
 }
 
-/**
- * A payments/list row that could not be read whole, does not say whose it is, and may have moved
- * money outside a standing order: only its amount can still tell it from a checkout's payment.
- */
-export interface UnreadCandidate {
-  paymentId: string;
+/** A payments/list row that could not be read whole, by what it still says on its own. */
+export interface UnreadRow {
+  /** Null when it could not be read: the row may then be a version of any payment. */
+  paymentId: string | null;
+  /**
+   * Whether it may be money paid on this checkout's page:
+   * - `maybe`: it carries our reference;
+   * - `by_total`: only if its amount is the checkout's total;
+   * - `no`: it says it is not (another reference, a standing order, a decline).
+   * Whichever it is, it may be another version of the payment its id names.
+   */
+  ours: 'maybe' | 'by_total' | 'no';
   /** As sent, a negative amount included. Null when it could not be read; so is `currency`. */
   amountMinor: number | null;
   currency: string | null;
@@ -192,16 +198,16 @@ export interface UnreadCandidate {
 /** The payments a checkout's window shows, by reference. */
 export interface CheckoutPayments extends PaymentListing {
   /**
-   * The ids of those rows that say on their own they are not ours (another reference, a standing
-   * order, a decline): each may still be a version of the payment it names. Also the ids of valid
-   * attempts of ours that payments/get could not read whole.
+   * The rows that could not be read whole. A valid attempt of ours that payments/get could not
+   * confirm is here too, as a second version of itself.
    */
-  unreadableIds: string[];
+  unread: UnreadRow[];
   /**
-   * Those rows that are ours only if their amount is the checkout's total. An unreadable row in
-   * neither list may be an attempt of ours, of any payment, so it decides no money outcome.
+   * The ids of the payments read whole that are not ours whatever the total (another reference, a
+   * standing order, a decline without our reference). A payment seen as ours in an earlier
+   * listing and here in this one contradicts itself.
    */
-  unreadCandidates: UnreadCandidate[];
+  elsewhereIds: string[];
   /**
    * Every payment carrying our reference, valid or not: every attempt on the page. A valid one is
    * completed by payments/get (a listing leaves out its authorization number and document); one
@@ -242,8 +248,9 @@ export interface SubscribeOnSavedMethodParams {
   /** The SUMIT customer of the first payment. */
   customerId: string;
   /**
-   * The id of the first payment's method (`SumitBillingPayment.paymentMethod.id`), never the customer's
-   * current one: a later declined attempt makes the declined card the customer's active method.
+   * The id of the first payment's method (`SumitBillingPayment.paymentMethod.id`). It does not bind
+   * later charges: a scheduled one ran on the customer's active card, which a declined attempt had
+   * changed (recorded 2026-12-16).
    */
   paymentMethodId: string;
   /** The final amount of each charge, VAT included. */

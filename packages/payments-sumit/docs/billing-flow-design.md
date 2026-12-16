@@ -131,8 +131,10 @@ Judgement:
   text, Hebrew included, is another system's); and its amount and currency are the checkout's
   total, or cannot be read. The same parts are read on their own from a row that cannot be read
   whole (`unreadRow`), and a part that cannot be read never rules it out. The total is known only
-  to the judges, so the listing keeps these rows (`unattributed`, `unreadCandidates`) and
-  `checkoutOutcome` and the core provider apply it. Before 2026-12-16 every such row of the
+  to the judges, so the listing keeps these rows (`unattributed`, `unread`) and
+  `checkoutOutcome` and the core provider apply it. The listing also keeps the ids of what it
+  rules out (`elsewhereIds`): when an earlier listing showed such a payment as ours, the core
+  provider reports it `unsure`, so nothing is decided on the earlier sight of it. Before 2026-12-16 every such row of the
   company kept every checkout in its window open: one manual charge was enough.
 - A page over 1000 rows, a payment listed twice (every version is kept), a row of any checkout,
   read or not, not shown inside the window asked for (dated outside it, or with no instant), or an empty page after one that
@@ -211,9 +213,10 @@ copied time, a bound of 0 valid.
 Answered on 2026-12-15 (checklist section 1): the page closes after a successful payment, and the
 approved payment carries our reference, a document, the customer and the saved card.
 
-- The first scheduled charge of an order with `Date_Start` ahead: which card it takes. (Creating it
+- The first scheduled charge of an order with `Date_Start` ahead: which card it takes. Answered on
+  2026-12-16: the customer's active one. (Creating it
   charges nothing, and a charge at once took the method we named, which was also the customer's active one:
   2026-12-15, checklist section 2.)
 - After a later decline makes another card the customer's active one, the standing order still
-  charges its pinned method.
+  charges its pinned method. Answered on 2026-12-16: it does not (`liveRenewalDeclineListed`).
 - Which test card the test terminal approves (the published list documents none).

@@ -9,7 +9,7 @@
  * text, so nothing is ever rounded.
  */
 import { JsonNumber, JsonObject, type JsonTree } from './json.js';
-import type { SumitCurrency } from './types.js';
+import { SUMIT_MAX_AMOUNT_MINOR, type SumitCurrency, type SumitMoney } from './types.js';
 
 export type Read<T> = { state: 'absent' } | { state: 'value'; value: T } | { state: 'unreadable' };
 export const ABSENT = Object.freeze({ state: 'absent' } as const);
@@ -211,3 +211,14 @@ export const PAYMENT_METHOD_TYPE: ReadonlyMap<number, 'other' | 'credit_card' | 
   [1, 'credit_card'],
   [2, 'direct_debit'],
 ]);
+
+/** An amount this adapter can ask for, as a plain copy, or why it is not one. */
+export function snapshotMoney(m: unknown): SumitMoney | string {
+  if (!m || typeof m !== 'object') return 'amount is required';
+  const { amountMinor, currency } = m as SumitMoney;
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > SUMIT_MAX_AMOUNT_MINOR) {
+    return `amount.amountMinor must be an integer from 1 to ${SUMIT_MAX_AMOUNT_MINOR}`;
+  }
+  if (!CURRENCY_CODE.has(currency)) return `currency must be one of ${[...CURRENCY_CODE.keys()].join(', ')}`;
+  return { amountMinor, currency };
+}

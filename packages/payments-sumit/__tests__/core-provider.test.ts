@@ -3,7 +3,7 @@ import { decideCheckout, openCheckout, type Shown } from '@nehorai/payments/core
 import { faultFetch, reply } from '@nehorai/payments-conformance';
 import {
   SumitBilling, checkoutOutcome, createSumitCheckoutProvider,
-  type CheckoutPayments, type SumitBillingPayment, type SumitPage,
+  type CheckoutPayments, type SumitBillingPayment, type SumitPage, type UnreadRow,
 } from '../src/index.js';
 import { listingToObservation } from '../src/billing/core-provider.js';
 import { AMOUNT, CUSTOMER_ID, REFERENCE, envelope, listData, technicalError } from './fixtures/sumit-billing.js';
@@ -192,9 +192,8 @@ function baseListing(over: Partial<CheckoutPayments> = {}): CheckoutPayments {
     listedFrom: new Date(OBSERVE_AT_MS),
     window: WINDOW,
     complete: true,
-    unreadable: 0,
-    unreadableIds: [],
-    unreadCandidates: [],
+    unread: [],
+    elsewhereIds: [],
     attempts: [],
     unattributed: [],
     ...over,
@@ -210,6 +209,7 @@ const approved = fact();
 const declined = declinedFact();
 const other = fact({ paymentId: '2' });
 const unattributed = [fact({ paymentId: '9', reference: null })];
+const unread = (paymentId: string | null, ours: UnreadRow['ours'] = 'no', amountMinor: number | null = null): UnreadRow => ({ paymentId, ours, amountMinor, currency: 'ILS' });
 const cases: PinCase[] = [
   ['empty complete listing', {}, 'not_paid', true, []],
   ['only a clean declined attempt', { attempts: [declined] }, 'not_paid', true, [['2', 'declined']]],
@@ -230,40 +230,48 @@ const cases: PinCase[] = [
   ['incomplete listing (cut short / overlap), empty', { complete: false }, 'unknown', false, []],
   ['incomplete listing shadows a valid attempt', { complete: false, attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
   ['incomplete listing shadows a declined attempt', { complete: false, attempts: [declined] }, 'unknown', false, [['2', 'unsure']]],
-  ['unreadable row without foreign id (may be ours), empty', { unreadable: 1, unreadableIds: [] }, 'unknown', false, []],
+  ['unreadable row without foreign id (may be ours), empty', { unread: [unread(null)] }, 'unknown', false, []],
   ['unreadable row without foreign id shadows every attempt',
-    { unreadable: 1, unreadableIds: [], attempts: [approved, declined] },
+    { unread: [unread(null)], attempts: [approved, declined] },
     'unknown', false, [['1', 'unsure'], ['2', 'unsure']]],
-  ['unreadableIds names our attempt (payments/get failed or unreadable version)',
-    { unreadable: 1, unreadableIds: ['1'], attempts: [approved] },
+  ['an unread row names our attempt (payments/get failed or unreadable version)',
+    { unread: [unread('1')], attempts: [approved] },
     'unknown', false, [['1', 'unsure']]],
-  ['unreadableIds names one of two attempts',
-    { unreadable: 1, unreadableIds: ['2'], attempts: [approved, other] },
+  ['an unread row names one of two attempts',
+    { unread: [unread('2')], attempts: [approved, other] },
     'unknown', false, [['1', 'succeeded'], ['2', 'unsure']]],
   ['unreadable foreign row alone',
-    { unreadable: 1, unreadableIds: ['9'], attempts: [] },
+    { unread: [unread('9')], attempts: [] },
     'not_paid', true, []],
   ['unreadable foreign row with a decline',
-    { unreadable: 1, unreadableIds: ['9'], attempts: [declined] },
+    { unread: [unread('9')], attempts: [declined] },
     'not_paid', true, [['2', 'declined']]],
   ['unreadable foreign row with an approval',
-    { unreadable: 1, unreadableIds: ['9'], attempts: [approved] },
+    { unread: [unread('9')], attempts: [approved] },
     'paid', true, [['1', 'succeeded']]],
   ['unreadable foreign row with two approvals',
-    { unreadable: 1, unreadableIds: ['9'], attempts: [approved, other] },
+    { unread: [unread('9')], attempts: [approved, other] },
     'paid_more_than_once', true, [['1', 'succeeded'], ['2', 'succeeded']]],
-  ['unread row of another amount alone', { unreadable: 1, unreadCandidates: [{ paymentId: '9', amountMinor: 200, currency: 'ILS' }] }, 'not_paid', true, []],
-  ['unread row of our total alone', { unreadable: 1, unreadCandidates: [{ paymentId: '9', amountMinor: 100, currency: 'ILS' }] }, 'unknown', false, []],
+  ['unread row of another amount alone', { unread: [unread('9', 'by_total', 200)] }, 'not_paid', true, []],
+  ['unread row of our total alone', { unread: [unread('9', 'by_total', 100)] }, 'unknown', false, []],
   ['unread row of an unknown amount shadows an approval',
-    { unreadable: 1, unreadCandidates: [{ paymentId: '9', amountMinor: null, currency: 'ILS' }], attempts: [approved] },
+    { unread: [unread('9', 'by_total', null)], attempts: [approved] },
     'unknown', false, [['1', 'unsure']]],
   ['unread row of another amount names our attempt',
-    { unreadable: 1, unreadCandidates: [{ paymentId: '1', amountMinor: 200, currency: 'ILS' }], attempts: [approved] },
+    { unread: [unread('1', 'by_total', 200)], attempts: [approved] },
     'unknown', false, [['1', 'unsure']]],
-  ['a listing that does not say what its unread rows are', { unreadCandidates: undefined as never, attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
-  ['malformed unreadable < unreadableIds.length shadows attempts and is incomplete',
-    { unreadable: 0, unreadableIds: ['9'], attempts: [approved] },
+  ['a listing that does not say what its unread rows are', { unread: undefined as never, attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
+  ['unread row of our total names our attempt',
+    { unread: [unread('9'), unread('1', 'by_total', 100)], attempts: [approved] },
     'unknown', false, [['1', 'unsure']]],
+  ['unread row under our reference, whatever its amount', { unread: [unread('9', 'maybe', 200)] }, 'unknown', false, []],
+  ['unread row whose id is not in form', { unread: [unread('01')], attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
+  ['a hole in the unread rows', { unread: new Array(1), attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
+  ['a listing that does not say whose the other payments are', { elsewhereIds: undefined as never, attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
+  ['a payment listed elsewhere names our attempt', { elsewhereIds: ['1'], attempts: [approved] }, 'unknown', false, [['1', 'unsure']]],
+  ['a payment of another amount dated outside the window',
+    { unattributed: [fact({ paymentId: '9', reference: null, amount: { amountMinor: 200, currency: 'ILS' }, date: '2001-01-01T00:00:00Z' })] },
+    'unknown', false, []],
   ['unattributed payment without our reference, empty attempts', { unattributed }, 'unknown', false, []],
   ['unattributed payment alongside a declined attempt', { attempts: [declined], unattributed }, 'unknown', false, [['2', 'declined']]],
   ['unattributed payment alongside an approval',
@@ -338,4 +346,54 @@ it('remembers a customer conflict even when only one version appears on the next
   expect(seen.customerIds).toContain('20');
   const later = listingToObservation(baseListing({ attempts: [approved] }), AMOUNT, OBSERVE_AT_MS + 1);
   expect(decideCheckout(seen, later, OBSERVE_AT_MS + 1).checkout.state).not.toBe('paid');
+});
+
+describe('a payment seen as ours that a later listing shows as not ours', () => {
+  const LATER_MS = OBSERVE_AT_MS + 2 * DAY_MS;
+  const ours = { ...liveBillingApprovalListed, ID: 1, ExternalIdentifier: REFERENCE };
+  const observing = (billing: SumitBilling, atMs: number) => createSumitCheckoutProvider(billing, { now: () => atMs });
+  const answering = (...bodies: unknown[]) => new SumitBilling({ companyId: 7, apiKey: 'test', fetch: faultFetch(bodies.map((body) => reply(body))).fetch });
+
+  /** Closed unpaid, then an approval appears beside a payment that may be ours: nothing is decided yet. */
+  async function waiting() {
+    const closed = decideCheckout(checkout(), await observing(answering(envelope(listData([]))), LATER_MS).observe(checkout()), LATER_MS).checkout;
+    expect(closed.closedReason).toBe('unpaid');
+    const stranger = { ...ours, ID: 9, ExternalIdentifier: null };
+    const whole = envelope({ Payment: { ...liveBillingApproval, ID: 1, ExternalIdentifier: REFERENCE } });
+    const second = await observing(answering(envelope(listData([ours, stranger])), whole), LATER_MS + 1).observe(closed);
+    const checkout2 = decideCheckout(closed, second, LATER_MS + 1).checkout;
+    expect(checkout2).toMatchObject({ state: 'closed', payments: [{ shown: 'succeeded', decision: null }] });
+    return checkout2;
+  }
+
+  it.each([
+    ['under another reference', { ...ours, ExternalIdentifier: 'sc:other' }],
+    ['under another reference, not read whole', { ...ours, ExternalIdentifier: 'sc:other', Extra: 1 }],
+    ['of another amount, without a reference', { ...ours, ExternalIdentifier: null, Amount: 10 }],
+    ['of another amount, without a reference, not read whole', { ...ours, ExternalIdentifier: null, Amount: 10, Extra: 1 }],
+  ])('%s is never granted', async (_, row) => {
+    const before = await waiting();
+    const third = await observing(answering(envelope(listData([row]))), LATER_MS + 2).observe(before);
+    expect(third).toMatchObject({ complete: false, payments: [{ shown: 'unsure', payment: { paymentId: '1' } }] });
+    const { checkout: after, writes } = decideCheckout(before, third, LATER_MS + 2);
+    expect(after.state).toBe('closed');
+    expect(writes.some((w) => w.type === 'effect' && w.task.kind === 'fulfil')).toBe(false);
+  });
+
+  it('still ours in a clean listing is granted', async () => {
+    const before = await waiting();
+    const whole = envelope({ Payment: { ...liveBillingApproval, ID: 1, ExternalIdentifier: REFERENCE } });
+    const third = await observing(answering(envelope(listData([ours])), whole), LATER_MS + 2).observe(before);
+    expect(decideCheckout(before, third, LATER_MS + 2).checkout.state).toBe('paid');
+  });
+});
+
+it('judges by the total the checkout had when the read began', async () => {
+  const before = checkout();
+  const stranger = { ...liveBillingApprovalListed, ID: 9, ExternalIdentifier: null };
+  const billing = new SumitBilling({ companyId: 7, apiKey: 'test', fetch: async () => {
+    before.order.amountMinor = 200;
+    return new Response(JSON.stringify(envelope(listData([stranger]))));
+  } });
+  expect(await createSumitCheckoutProvider(billing, { now: () => OBSERVE_AT_MS }).observe(before)).toMatchObject({ complete: false });
 });

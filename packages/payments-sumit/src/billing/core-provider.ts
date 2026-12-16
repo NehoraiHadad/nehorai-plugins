@@ -1,5 +1,5 @@
 import { providerError, providerOk, type MutationResult } from '@nehorai/payments';
-import type { CheckoutObservation, CheckoutProvider, OpenedPage, ProviderPayment, Shown } from '@nehorai/payments/core';
+import type { CheckoutObservation, CheckoutProvider, OpenedPage, ProviderPayment, SeenPayment, Shown } from '@nehorai/payments/core';
 import type { SumitBilling } from './billing.js';
 import { judgeListing } from './checkout.js';
 import { snapshot } from './plain.js';
@@ -33,19 +33,26 @@ export function toProviderPayment(p: SumitBillingPayment): ProviderPayment {
   };
 }
 
-export function listingToObservation(given: CheckoutPayments, expected: SumitMoney, readAtMs?: number): CheckoutObservation {
+/**
+ * `seen`: what earlier listings showed as payments of this checkout. One still undecided that this
+ * listing shows as not ours contradicts itself: it is reported unsure, so that the core does not
+ * decide on what it saw before.
+ */
+export function listingToObservation(given: CheckoutPayments, expected: SumitMoney, readAtMs?: number, seen: readonly SeenPayment[] = []): CheckoutObservation {
   const result = judgeListing(given, expected);
   const at = readAtMs ?? result.listedFrom ?? Date.now();
   if (result.status === 'unknown' && !result.attempts.length) return { status: 'unreadable', readAtMs: at };
-  return {
-    status: 'read',
-    readAtMs: at,
-    complete: result.complete,
-    payments: result.attempts.map(({ payment, status }) => {
-      const shown: Shown = status === 'succeeded' ? 'succeeded' : status === 'failed' ? 'declined' : 'unsure';
-      return { payment: toProviderPayment(payment), shown };
-    }),
-  };
+  const payments = result.attempts.map(({ payment, status }) => {
+    const shown: Shown = status === 'succeeded' ? 'succeeded' : status === 'failed' ? 'declined' : 'unsure';
+    return { payment: toProviderPayment(payment), shown };
+  });
+  const listedAsOurs = new Set(payments.map(({ payment }) => payment.paymentId));
+  const listedOtherwise = new Set(result.status === 'judged' ? result.otherIds : []);
+  for (const { payment, decision } of seen) {
+    const id = payment.paymentId;
+    if (decision === null && !listedAsOurs.has(id) && listedOtherwise.has(id)) payments.push({ payment, shown: 'unsure' });
+  }
+  return { status: 'read', readAtMs: at, complete: result.complete && payments.every(({ shown }) => shown !== 'unsure'), payments };
 }
 
 export function createSumitCheckoutProvider(
@@ -84,14 +91,16 @@ export function createSumitCheckoutProvider(
       try {
         const start = now();
         if (Number.isSafeInteger(start)) readAtMs = start;
+        // Before the read: the caller's checkout may change while it runs.
+        const total = { amountMinor: checkout.order.amountMinor, currency: checkout.order.currency as SumitCurrency };
+        const seen = [...checkout.payments];
         // A day's margin on both sides because SUMIT's time zone is unverified.
         const result = await billing.findPaymentsByReference(checkout.reference, {
           from: new Date(checkout.page.openedAtMs - DAY_MS),
           to: new Date(readAtMs + DAY_MS),
           maxPages,
         });
-        const { amountMinor, currency } = checkout.order;
-        if (result.ok) return listingToObservation(result.value, { amountMinor, currency: currency as SumitCurrency }, readAtMs);
+        if (result.ok) return listingToObservation(result.value, total, readAtMs, seen);
       } catch {
         // A failed read proves nothing about payments.
       }
