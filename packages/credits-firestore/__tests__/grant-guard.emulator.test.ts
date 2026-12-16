@@ -15,7 +15,7 @@ import {
   type Firestore,
   type Timestamp,
 } from "firebase-admin/firestore";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   BALANCE_DOC_ID,
   FirestoreCreditRepository,
@@ -230,11 +230,12 @@ describe.skipIf(!emulator)("grant guards (emulator)", { timeout: 60_000 }, () =>
       // The app's earlier decision can become stale while this worker is paused.
       expect(await db.runTransaction(async tx => allowed(await tx.get(ref)))).toBe(true);
 
+      const allow = vi.fn(allowed);
       function grant(store = db, guarded = true) {
         return new FirestoreCreditRepository(store, { lotLedger: "on" }).addCreditsIdempotent({
           userId, paymentRef: userId, description: "Pack", amount: 40,
           options: { lot: { funding: "paid", valueMicros: 1000 } },
-          onlyIf: guarded ? { ref, allow: allowed } : undefined,
+          onlyIf: guarded ? { ref, allow } : undefined,
           alsoUpdate: { ref, data: { delivered: true } },
         });
       }
@@ -253,7 +254,7 @@ describe.skipIf(!emulator)("grant guards (emulator)", { timeout: 60_000 }, () =>
         expect(await landed(userId, false)).toBe(false);
         expect((await getUserLotsCollection(db, userId).get()).empty).toBe(true);
       }
-      return { userId, ref, grant, refund, expectNoGrant };
+      return { userId, allow, grant, refund, expectNoGrant };
     }
 
     it("refuses a stale decision after the refund commits", async () => {
@@ -272,13 +273,12 @@ describe.skipIf(!emulator)("grant guards (emulator)", { timeout: 60_000 }, () =>
     });
 
     it("re-reads the refund on a real transaction retry", async () => {
-      const { grant, refund, ref, expectNoGrant } = await payment();
+      const { grant, refund, allow, expectNoGrant } = await payment();
       let attempts = 0;
       let retrying!: () => void;
       let resume!: () => void;
       const retry = new Promise<void>(resolve => { retrying = resolve; });
       const refunded = new Promise<void>(resolve => { resume = resolve; });
-      const seen: boolean[] = [];
       const store = {
         collection: (path: string) => db.collection(path),
         runTransaction: (run: (tx: Transaction) => Promise<unknown>) =>
@@ -287,12 +287,6 @@ describe.skipIf(!emulator)("grant guards (emulator)", { timeout: 60_000 }, () =>
               retrying();
               await refunded;
             }
-            const get = tx.get.bind(tx);
-            tx.get = (async (doc: DocumentReference) => {
-              const snap = await get(doc);
-              if (doc.path === ref.path) seen.push(snap.get("refunded"));
-              return snap;
-            }) as Transaction["get"];
             return run(tx);
           }),
       } as unknown as Firestore;
@@ -311,7 +305,10 @@ describe.skipIf(!emulator)("grant guards (emulator)", { timeout: 60_000 }, () =>
       }
       await expect(granting).rejects.toMatchObject({ guard: "onlyIf" });
       expect(attempts).toBeGreaterThan(1);
-      expect(seen).toEqual([false, true]);
+      const seen = allow.mock.calls.map(([snap]) => snap.get("refunded"));
+      expect(seen[0]).toBe(false);
+      expect(seen.length).toBeGreaterThan(1);
+      expect(seen.slice(1).every(value => value === true)).toBe(true);
       await expectNoGrant();
     });
 

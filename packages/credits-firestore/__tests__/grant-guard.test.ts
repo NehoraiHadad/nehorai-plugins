@@ -176,16 +176,17 @@ describe.each(paths)("%s with unlessExists", (_name, run, hasAccount) => {
   });
 });
 
-describe.each([...paths, [
-  "ordered cycle",
-  (repo: Repo, guard?: Guard) => cycle(repo, guard, { order: { sequence: 1, period: 0 } }),
-  true,
-] as (typeof paths)[number]])("%s with onlyIf", (_name, run, hasAccount) => {
+const guardedPaths: typeof paths = [
+  ...paths,
+  ["ordered cycle", (repo, guard) => cycle(repo, guard, { order: { sequence: 1, period: 0 } }), true],
+];
+
+describe.each(guardedPaths)("%s with onlyIf", (name, run, hasAccount) => {
   const setup = () => {
     const seed: Record<string, Doc> = { [GUARD]: { reversed: false } };
     if (hasAccount) seed[BALANCE] = account();
-    const db = makeFakeDb(seed);
-    return { ...db, repo: new FirestoreCreditRepository(db.db, { lotLedger: "on" }) };
+    const fixture = makeFakeDb(seed);
+    return { ...fixture, repo: new FirestoreCreditRepository(fixture.db, { lotLedger: "on" }) };
   };
 
   it("requires literal true and writes nothing on refusal", async () => {
@@ -205,12 +206,13 @@ describe.each([...paths, [
     const options: Guard = { unlessExists, onlyIf: { ref: guard, allow: snap => snap.get("reversed") === false } };
     store.set(unlessExists.path, {});
     const before = new Map(store);
-    if (_name === "ordered cycle") expect(await run(repo, options)).toBe("blocked");
+    if (name === "ordered cycle") expect(await run(repo, options)).toBe("blocked");
     else await expect(run(repo, options)).rejects.toMatchObject({ guard: "unlessExists" });
     expect(store).toEqual(before);
     store.delete(unlessExists.path);
     await run(repo, options);
-    expect(store.get(BALANCE)).not.toBe(before.get(BALANCE));
+    const stored = store.get(BALANCE) as { balance: number; bonusCredits: number };
+    expect(stored.balance + stored.bonusCredits).toBeGreaterThan(5);
   });
 
   it("propagates the predicate's own error unchanged", async () => {
@@ -220,6 +222,13 @@ describe.each([...paths, [
     await expect(run(repo, { onlyIf: { ref: guard, allow: () => { throw failure; } } })).rejects.toBe(failure);
     expect(store).toEqual(before);
   });
+});
+
+it("passes a missing document to the predicate", async () => {
+  const { db, guard } = makeFakeDb();
+  const allow = vi.fn(snap => !snap.exists);
+  await idempotent(new FirestoreCreditRepository(db), { onlyIf: { ref: guard, allow } });
+  expect(allow).toHaveBeenCalledWith(expect.objectContaining({ exists: false }));
 });
 
 it("reads the same document it updates and checks it again on retry", async () => {
