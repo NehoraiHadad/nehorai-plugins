@@ -35,7 +35,7 @@ import {
 } from "./shared.js";
 import {
   applyCallerDocUpdate,
-  assertGrantNotBlocked,
+  grantRefusal,
   assertMayCreateAccount,
   deterministicDocId,
   readStoredCredits,
@@ -166,7 +166,7 @@ export async function getTransactions(
   });
 }
 
-/** The core options and the Firestore-only `unlessExists`. */
+/** The core options and the Firestore grant guards. */
 export interface FirestoreAddCreditsOptions extends AddCreditsAtomicOptions, GrantGuardOptions {}
 
 /**
@@ -194,7 +194,8 @@ export async function addCreditsAtomic(
   await db.runTransaction(async (transaction) => {
     report.begin();
     const balanceDoc = await transaction.get(balanceRef);
-    await assertGrantNotBlocked(transaction, options);
+    const refusal = await grantRefusal(transaction, options);
+    if (refusal) throw refusal;
     if (!balanceDoc.exists) assertMayCreateAccount(userId, seedOptions);
     const raw = balanceDoc.exists ? (balanceDoc.data() as FirestoreUserCredits) : null;
     const current = raw ? readStoredCredits(raw) : null;
@@ -369,7 +370,8 @@ export async function addCreditsIdempotent(
         : { outcome: "conflict", paymentRef, existing, mismatch };
     }
 
-    await assertGrantNotBlocked(transaction, input);
+    const refusal = await grantRefusal(transaction, input);
+    if (refusal) throw refusal;
     if (!balanceDoc.exists) assertMayCreateAccount(userId, seedOptions);
     const raw = balanceDoc.exists ? (balanceDoc.data() as FirestoreUserCredits) : null;
     const current = raw ? readStoredCredits(raw) : null;

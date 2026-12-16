@@ -1,5 +1,5 @@
 /**
- * `unlessExists` against a real Firestore (the emulator): a guard document written while
+ * Grant guards against a real Firestore (the emulator): a guard document written while
  * the grant's transaction runs either commits after the grant or refuses it.
  *
  * Run with `pnpm test:emulator` (needs Java for the emulator). Skipped when
@@ -10,6 +10,8 @@ import { deleteApp, initializeApp, type App } from "firebase-admin/app";
 import {
   getFirestore,
   type DocumentReference,
+  type DocumentSnapshot,
+  type Transaction,
   type Firestore,
   type Timestamp,
 } from "firebase-admin/firestore";
@@ -21,6 +23,7 @@ import {
   getUserCreditsCollection,
   getUserTransactionsCollection,
 } from "../src";
+import { getUserLotsCollection } from "../src/repository/lots.js";
 import { getUserJournalCollection } from "../src/repository/journal.js";
 import { retryEmulatorClosedTransactions } from "./emulator-transactions.js";
 
@@ -70,7 +73,7 @@ const paths: Array<{ name: string; hasAccount: boolean; grant: Grant }> = [
   },
 ];
 
-describe.skipIf(!emulator)("unlessExists (emulator)", { timeout: 60_000 }, () => {
+describe.skipIf(!emulator)("grant guards (emulator)", { timeout: 60_000 }, () => {
   let app: App;
   let db: Firestore;
 
@@ -216,5 +219,109 @@ describe.skipIf(!emulator)("unlessExists (emulator)", { timeout: 60_000 }, () =>
 
     expect(await grant(repo, userId, guard)).toMatchObject({ outcome: "replayed" });
     expect((await getUserJournalCollection(db, userId).get()).size).toBe(1);
+  });
+
+  describe("onlyIf and a refund", () => {
+    async function payment() {
+      const userId = randomUUID();
+      const ref = db.collection("deliveries").doc(userId);
+      await ref.create({ refunded: false, delivered: false });
+      const allowed = (snap: DocumentSnapshot) => snap.get("refunded") === false;
+      // The app's earlier decision can become stale while this worker is paused.
+      expect(await db.runTransaction(async tx => allowed(await tx.get(ref)))).toBe(true);
+
+      function grant(store = db, guarded = true) {
+        return new FirestoreCreditRepository(store, { lotLedger: "on" }).addCreditsIdempotent({
+          userId, paymentRef: userId, description: "Pack", amount: 40,
+          options: { lot: { funding: "paid", valueMicros: 1000 } },
+          onlyIf: guarded ? { ref, allow: allowed } : undefined,
+          alsoUpdate: { ref, data: { delivered: true } },
+        });
+      }
+
+      function refund(afterRead?: () => Promise<void>) {
+        return db.runTransaction(async tx => {
+          const before = await tx.get(ref);
+          await afterRead?.();
+          tx.update(ref, { refunded: true });
+          return before.get("delivered");
+        });
+      }
+
+      async function expectNoGrant() {
+        expect((await ref.get()).data()).toEqual({ refunded: true, delivered: false });
+        expect(await landed(userId, false)).toBe(false);
+        expect((await getUserLotsCollection(db, userId).get()).empty).toBe(true);
+      }
+      return { userId, ref, grant, refund, expectNoGrant };
+    }
+
+    it("refuses a stale decision after the refund commits", async () => {
+      const { grant, refund, expectNoGrant } = await payment();
+      expect(await refund()).toBe(false);
+      await expect(grant()).rejects.toMatchObject({ guard: "onlyIf" });
+      await expectNoGrant();
+    });
+
+    it("without onlyIf the stale worker delivers the refunded payment", async () => {
+      const { userId, grant, refund } = await payment();
+      expect(await refund()).toBe(false);
+      expect((await grant(db, false)).outcome).toBe("created");
+      expect(await landed(userId, false)).toBe(true);
+      expect((await getUserLotsCollection(db, userId).get()).size).toBe(1);
+    });
+
+    it("re-reads the refund on a real transaction retry", async () => {
+      const { grant, refund, ref, expectNoGrant } = await payment();
+      let attempts = 0;
+      let retrying!: () => void;
+      let resume!: () => void;
+      const retry = new Promise<void>(resolve => { retrying = resolve; });
+      const refunded = new Promise<void>(resolve => { resume = resolve; });
+      const seen: boolean[] = [];
+      const store = {
+        collection: (path: string) => db.collection(path),
+        runTransaction: (run: (tx: Transaction) => Promise<unknown>) =>
+          db.runTransaction(async tx => {
+            if (++attempts > 1) {
+              retrying();
+              await refunded;
+            }
+            const get = tx.get.bind(tx);
+            tx.get = (async (doc: DocumentReference) => {
+              const snap = await get(doc);
+              if (doc.path === ref.path) seen.push(snap.get("refunded"));
+              return snap;
+            }) as Transaction["get"];
+            return run(tx);
+          }),
+      } as unknown as Firestore;
+
+      // The refund holds a read lock. The grant can read the same document,
+      // but its alsoUpdate cannot commit until the refund releases that lock.
+      // Only the SDK/emulator may retry the grant. Do not inject a conflict.
+      let granting: ReturnType<typeof grant> | undefined;
+      try {
+        expect(await refund(async () => {
+          granting ??= grant(store);
+          await Promise.race([retry, granting.then(() => { throw Error("Grant committed before retry"); })]);
+        })).toBe(false);
+      } finally {
+        resume();
+      }
+      await expect(granting).rejects.toMatchObject({ guard: "onlyIf" });
+      expect(attempts).toBeGreaterThan(1);
+      expect(seen).toEqual([false, true]);
+      await expectNoGrant();
+    });
+
+    it("the refund sees the delivery when the grant commits first", async () => {
+      const { userId, grant, refund } = await payment();
+      expect((await grant()).outcome).toBe("created");
+      expect(await refund()).toBe(true);
+      expect((await grant()).outcome).toBe("replayed");
+      expect(await landed(userId, false)).toBe(true);
+      expect((await getUserLotsCollection(db, userId).get()).size).toBe(1);
+    });
   });
 });

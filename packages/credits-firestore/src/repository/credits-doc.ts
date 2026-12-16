@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import type {
   DocumentData,
   DocumentReference,
+  DocumentSnapshot,
   Transaction,
   UpdateData,
 } from "firebase-admin/firestore";
@@ -131,7 +132,7 @@ export function applyCallerDocUpdate(transaction: Transaction, update?: CallerDo
 }
 
 /**
- * A grant guarded by one of the caller's own documents.
+ * Conditions checked inside the grant transaction, after replay detection.
  */
 export interface GrantGuardOptions {
   /**
@@ -141,34 +142,40 @@ export interface GrantGuardOptions {
    * with nothing written. A repeat of a grant that already landed does not read it.
    */
   unlessExists?: DocumentReference;
+  /**
+   * Require exactly true, including when the document is missing. Firestore may
+   * retry the transaction, so allow must be pure. A thrown error aborts the grant.
+   */
+  onlyIf?: { ref: DocumentReference; allow: (snap: DocumentSnapshot) => boolean };
 }
 
-/**
- * The `unlessExists` document exists, so nothing was written. A retry gives the same
- * answer for as long as that document exists.
- */
+/** A guard refused the grant before any write. */
 export class GrantBlockedError extends Error {
-  /** The path of the document that refused the grant. */
-  readonly guardPath: string;
-
-  constructor(guardPath: string) {
-    super("Grant refused: its unlessExists document exists. Nothing was written.");
+  constructor(
+    readonly guardPath: string,
+    readonly guard: "unlessExists" | "onlyIf" = "unlessExists"
+  ) {
+    super(
+      guard === "unlessExists"
+        ? "Grant refused: its unlessExists document exists. Nothing was written."
+        : "Grant refused: onlyIf did not return true. Nothing was written."
+    );
     this.name = "GrantBlockedError";
-    this.guardPath = guardPath;
   }
 }
 
-/**
- * Call inside the transaction, before any write: after the check for a repeat, which keeps
- * its result, and before the missing-account check, because a deletion that removed the
- * account must not read as an account that may still appear.
- */
-export async function assertGrantNotBlocked(
+/** Return a refusal separately from errors thrown by the caller's predicate. */
+export async function grantRefusal(
   transaction: Transaction,
   guard?: GrantGuardOptions
-): Promise<void> {
+): Promise<GrantBlockedError | null> {
   const ref = guard?.unlessExists;
-  if (ref && (await transaction.get(ref)).exists) throw new GrantBlockedError(ref.path);
+  if (ref && (await transaction.get(ref)).exists) return new GrantBlockedError(ref.path);
+  const condition = guard?.onlyIf;
+  if (condition && condition.allow(await transaction.get(condition.ref)) !== true) {
+    return new GrantBlockedError(condition.ref.path, "onlyIf");
+  }
+  return null;
 }
 
 /** A document id for a caller key, which may contain `/`. */

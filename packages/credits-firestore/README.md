@@ -160,13 +160,43 @@ try {
 }
 ```
 
-The paths that pay out credits or can create the account take it: `addCreditsIdempotent`
+#### Refusing a grant: `onlyIf`
+
+Use `onlyIf` when a document always exists and its contents decide whether
+delivery is safe. An earlier check in the app can go stale before the grant.
+Read the reversal state and mark delivery in the same transaction:
+
+```typescript
+await repo.addCreditsIdempotent({
+  userId, amount, description, paymentRef,
+  options: { lot: { funding: "paid", valueMicros } },
+  unlessExists: erasedRef,
+  onlyIf: {
+    ref: paymentRefDoc,
+    allow: snap => snap.exists && snap.get("refunded") === false,
+  },
+  alsoUpdate: { ref: paymentRefDoc, data: { delivered: true } },
+});
+```
+
+Firestore can retry the transaction. Keep `allow` pure, synchronous and free of
+side effects. It receives the document snapshot even if the document is missing.
+Only the boolean `true` permits the write. A refusal throws `GrantBlockedError`
+with `guard === "onlyIf"` and `guardPath`, including on ordered cycles. An error
+thrown by the predicate propagates unchanged. Neither case writes anything.
+
+With both guards, `unlessExists` runs first. Its refusal has
+`guard === "unlessExists"` or returns `"blocked"` for ordered cycles as before.
+A landed grant replays before either guard. If the grant wins the race, the
+refund transaction must read the delivery marker and handle the credits.
+
+The paths that pay out credits or can create the account take both guards: `addCreditsIdempotent`
 and `grantSubscriptionCycle` (on the input), `addCreditsAtomic` and `initializeUserCredits`
 (on the options). A repeat of a grant that already landed, and `initializeUserCredits` on
 an existing account, return as before without reading the document. A missing account
-throws `GrantBlockedError`, not `USER_NOT_FOUND`, when the document exists.
+is checked after the guards.
 
-`updateUserTier`, `updateUserCredits` and the monthly reset do not take it: they only
+`updateUserTier`, `updateUserCredits` and the monthly reset do not take guards: they only
 change an existing account. The reserve calls do not either, so set
 `seedMissingAccounts: false` if a reserve must not recreate an account.
 `@nehorai/credits-drizzle` has no equivalent: PostgreSQL does not lock a row that is
