@@ -1,5 +1,13 @@
 # @nehorai/payments-postgres
 
+## 0.3.1
+
+### Patch Changes
+
+- 8dd8a0a: Upgrade with payments 0.9 for versioned provider activity. Allow server access to Firestore's `<prefix>_provider_activity` collection. No new Firestore index or Postgres migration is required.
+- Updated dependencies [8dd8a0a]
+  - @nehorai/payments@0.9.0
+
 ## 0.3.0
 
 ### Minor Changes

@@ -1,5 +1,13 @@
 # @nehorai/payments-drizzle
 
+## 0.2.5
+
+### Patch Changes
+
+- 8dd8a0a: Update the payments peer range. Upgrade this adapter together with `@nehorai/payments` 0.9.
+- Updated dependencies [8dd8a0a]
+  - @nehorai/payments@0.9.0
+
 ## 0.2.4
 
 ### Patch Changes
