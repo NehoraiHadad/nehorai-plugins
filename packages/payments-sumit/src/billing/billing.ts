@@ -19,7 +19,7 @@ import { JsonObject, field, unknownKeys, type JsonTree } from './json.js';
 import { snapshot } from './plain.js';
 import { withoutSecret } from './secret.js';
 import { partialRenewal, readPayment } from './payment.js';
-import { CURRENCY_CODE, datedWithin, snapshotMoney } from './read.js';
+import { CURRENCY_CODE, datedWithin } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
 import { RawAmount, RawId, callSumit, type SumitTransportConfig } from './transport.js';
 import {
@@ -114,6 +114,16 @@ function latestToday(now: Date): string {
   const utc = now.toISOString().slice(0, 10);
   const israel = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   return israel > utc ? israel : utc;
+}
+
+function snapshotMoney(m: unknown): SumitMoney | string {
+  if (!m || typeof m !== 'object') return 'amount is required';
+  const { amountMinor, currency } = m as SumitMoney;
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > SUMIT_MAX_AMOUNT_MINOR) {
+    return `amount.amountMinor must be an integer from 1 to ${SUMIT_MAX_AMOUNT_MINOR}`;
+  }
+  if (!CURRENCY_CODE.has(currency)) return `currency must be one of ${[...CURRENCY_CODE.keys()].join(', ')}`;
+  return { amountMinor, currency };
 }
 
 function customerBody(c: unknown): Record<string, unknown> | string {

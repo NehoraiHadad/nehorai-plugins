@@ -112,7 +112,7 @@ export interface SumitCheckoutReturn {
 
 /** swagger `Typed.PaymentMethod` of a payment, as far as this flow uses it. */
 export interface SumitBillingPaymentMethod {
-  /** The saved method's id: what a standing order is pinned to. */
+  /** The saved method's id: the card a standing order is created with, not a binding one (see `paymentMethodId`). */
   id: string | null;
   type: 'credit_card' | 'direct_debit' | 'other' | null;
   lastDigits: string | null;

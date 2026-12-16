@@ -6,11 +6,10 @@
  * the payment, when available"; seen on the test organization on a declined attempt, 2026-12-14).
  * References are operation keys no other checkout uses, so:
  * - a payment carrying our reference is an attempt on our page (valid or declined);
- * - a payment carrying another well-formed reference is another checkout's;
- * - any other payment that is valid, or that contradicts itself (a decline showing an approval, an
- *   approval showing none), may be ours (that SUMIT always marks a page payment is not verified
- *   yet), so it keeps the outcome open. A clean payment of a standing order is billed by SUMIT,
- *   not made on a page.
+ * - a payment carrying any other readable identifier is another checkout's, and one billed for a
+ *   standing order was not made on a page;
+ * - any other payment that may have moved money keeps the outcome open when its amount is the total
+ *   the page asked for, or cannot be read (that SUMIT always marks a page payment is not verified).
  * - an attempt is judged only when it is consistent: approved in Shva's form or cleanly declined,
  *   of no standing order, dated inside the window listed, and for the one customer the page was
  *   opened for (every attempt names the same customer, and the expected one when the app knows it).
@@ -23,7 +22,7 @@
 import { approvalSign, completesRow, factProblem, isId, judgedStatus, paymentContradiction } from './payment.js';
 import { snapshot } from './plain.js';
 import { JsonNumber, JsonObject, field, type JsonTree } from './json.js';
-import { DOCUMENT_CURRENCY, datedWithin, hundredths, is, readBool, readEnum, readId, readIdList, readString, snapshotMoney, valueOrNull } from './read.js';
+import { DOCUMENT_CURRENCY, datedWithin, hundredths, is, readBool, readEnum, readId, readIdList, readString, valueOrNull } from './read.js';
 import type { CheckoutOutcome, CheckoutPayments, SumitMoney, SumitBillingPayment, SumitReportedMoney, UnreadRow } from './types.js';
 
 /**
@@ -41,7 +40,8 @@ export function isWellFormedReference(v: unknown): v is string {
  */
 export function isOtherReference(r: string | null, ours: string): boolean {
   const text = r?.trim() ?? '';
-  return text !== '' && !/[\ufffd\p{C}]/u.test(text) && text.toLowerCase() !== ours.toLowerCase();
+  const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  return text !== '' && !/[\ufffd\p{C}]/u.test(text) && fold(text) !== fold(ours);
 }
 
 /** Why a payment proves nothing either way, or undefined. Checked on SUMIT's own fields, whoever built the fact. */
@@ -188,13 +188,15 @@ export function judgeListing(given: CheckoutPayments, expected: SumitMoney, opti
   });
   // Judged on a plain copy: no getter, Proxy or overridden method of the caller's decides it.
   const listing = snapshot(given);
-  const total = snapshotMoney(snapshot(expected));
+  // In form only, not "can SUMIT sell it": an order no page could be opened for must still close.
+  const { amountMinor, currency } = expected ?? {};
+  const total = Number.isSafeInteger(amountMinor) && amountMinor > 0 && /^[A-Z]{3}$/.test(currency) ? { amountMinor, currency } : null;
   const customerId = snapshot(options)?.customerId;
   if (listing === null || !Array.isArray(listing.attempts) || !Array.isArray(listing.unattributed)) {
     return invalid('the listing is not plain data');
   }
   if (customerId !== undefined && (typeof customerId !== 'string' || customerId === '')) return invalid('the expected customer is not an id');
-  if (typeof total === 'string') return invalid(`the total the page asked for: ${total}`);
+  if (total === null) return invalid('the total the page asked for is not an amount');
   // Every entry is a payment fact in form (a hole, a missing field, an undefined is never "none").
   const facts = [...listing.attempts, ...listing.unattributed];
   const malformed = facts.map(factProblem).filter((why) => why !== undefined);

@@ -12,7 +12,9 @@ the built adapter). Swagger: the copy published on 2026-12-14.
    checkout reference as `ExternalIdentifier`, `ExpirationHours`, `MaximumPayments: 1` (no
    instalments: the swagger's "Set to 0 to disable payments" does not say whether 0 also
    disables paying, so 1, one payment, is sent), `RedirectURL` and `CancelRedirectURL`. The buyer sees the amount and the items
-   and pays on SUMIT's page; we never see card data (SAQ A). One SUMIT customer per user. The
+   and pays on SUMIT's page; we never see card data (SAQ A). One SUMIT customer per user,
+   which is not safe for a subscription: its scheduled charges take the customer's active card
+   (2026-12-16, docs/sandbox-checklist.md). The
    checkout takes a `saveCard` flag: a subscription's first payment saves the card
    (`PreventSavingPaymentMethod` false); a one-time purchase sends
    `PreventSavingPaymentMethod: true`.
@@ -22,7 +24,7 @@ the built adapter). Swagger: the copy published on 2026-12-14.
 3. **Confirmation**: by reading the payment from SUMIT (`payments/get` with the returned id, or a
    lookup by our reference). Only a judged answer grants credits: a valid payment of exactly the
    checkout's amount and currency, for our customer, naming our reference.
-4. **Subscription**: `recurring/charge` for that customer with `PaymentMethod: { ID }` pinned to
+4. **Subscription**: `recurring/charge` for that customer with `PaymentMethod: { ID }` set to
    the payment method of the judged valid first payment, and `Date_Start` one period ahead when
    the first period was paid on the checkout page. `PaymentMethod` is never omitted: omitting it
    charges the customer's *active* method, and a later declined attempt makes the declined card

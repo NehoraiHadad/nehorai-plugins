@@ -135,7 +135,7 @@ describe('what a row elsewhere cannot hide', () => {
 
 it('tells our reference in another form from another identifier', () => {
   for (const r of ['sc:A', ' SC:a ', '', ' ', 'sc:a\ufffd', '\u200fsc:a']) expect(isOtherReference(r, 'sc:a'), JSON.stringify(r)).toBe(false);
-  for (const r of ['sc:b', 'sc: a', 'הזמנה', '😀']) expect(isOtherReference(r, 'sc:a'), r).toBe(true);
+  for (const r of ['sc:b', 'sc: a', 'הזמנה', '😀', 'ſc:a']) expect(isOtherReference(r, 'sc:a'), r).toBe(true);
 });
 
 it('decides nothing without the total the page asked for', async () => {
@@ -145,4 +145,18 @@ it('decides nothing without the total the page asked for', async () => {
   for (const expected of [undefined, null, {}, { amountMinor: 1.5, currency: 'ILS' }, { amountMinor: 100 }, { amountMinor: 0, currency: 'ILS' }, { amountMinor: -1, currency: 'ILS' }, { amountMinor: 100, currency: '' }, { amountMinor: 100, currency: 'ils' }]) {
     expect(checkoutOutcome(found.value, expected as never), JSON.stringify(expected)).toMatchObject({ status: 'unknown' });
   }
+});
+
+it.each([
+  ['a currency SUMIT pages do not take', { amountMinor: 100, currency: 'GBP' }],
+  ['more than a page can ask for', { amountMinor: 10_000_000_001, currency: 'ILS' }],
+])('a checkout in %s, left opening by a crash, still closes', async (_, total) => {
+  const opened = openCheckout({
+    app: 'sc', account: { provider: 'sumit', merchantAccount: 'test-org' }, latest: null, nowMs: OPENED_AT_MS, validForMs: 60 * 60_000,
+    order: { id: 'ord-1', kind: 'credits', subjectId: 'user-1', ...total, latePayment: 'grant', details: {} },
+  });
+  if (opened.status !== 'open') throw new Error('expected an open checkout');
+  const billing = new SumitBilling({ companyId: 7, apiKey: 'test', fetch: faultFetch([reply(envelope(listData([])))]).fetch });
+  const observation = await createSumitCheckoutProvider(billing, { now: () => READ_AT_MS }).observe(opened.checkout);
+  expect(decideCheckout(opened.checkout, observation, READ_AT_MS).checkout).toMatchObject({ state: 'closed', closedReason: 'unpaid' });
 });
