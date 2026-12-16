@@ -43,8 +43,8 @@ getPayment(paymentId)
   : Promise<ReadResult<SumitBillingPayment>>            // the whole payment, read closed
 findPaymentsByReference(reference, { from, to, maxPages? })
   : Promise<ReadResult<CheckoutPayments>>               // every attempt with our reference, judged
-findPaymentsByReferences([{ reference, from }], to, maxPages?)
-  : Promise<ReadResult<CheckoutPayments>[]>             // one company, results in input order
+listCheckouts({ from, to, maxPages? })
+  : Promise<ReadResult<{ complete: boolean, find(reference, startMs?): Promise<ReadResult<CheckoutPayments>> }>>
 checkoutOutcome(listing, expected: SumitMoney, { customerId? })   // pure, on a plain copy
   : paid | paid_more_than_once | paid_wrong_amount | not_paid { listedFrom, declined } | unknown
 subscribeOnSavedMethod({ reference, customerId, paymentMethodId, amount, item, dateStart? })
@@ -74,11 +74,20 @@ plus a margin (below).
 
 ## Checkout batches
 
-`observe` takes an array even on return. One sweep reads each company's
-listing from the oldest opening minus one day to the read start plus one
-day. The single-reference API uses the same code. The pager advances by
-1000 only on a full page promising more. A broken sequence, including a
-truncated page, makes all its results incomplete.
+The adapter checks the provider and `String(billing.companyId)` before
+reading. A mismatch yields `unreadable` and follows the incomplete alert path.
+`const judge = await provider.observe(checkouts)` reads the company's listing
+from the oldest opening minus one day to the read start plus one day.
+Returns pass a one-element array. The sweep claims one checkout at a time,
+calls `await judge(checkout)` and commits the result before the next claim.
+The observation carries the listing start time.
+
+The pager advances by 1000 only on a full page promising more. If the
+sequence is incomplete, each claimed checkout with a strictly later window
+start gets a separate listing, timed from that read. The earliest windows
+keep the shared evidence. A failed first page yields `unreadable` for all.
+A missing page defers manual review of open checkouts. A contradiction on
+a fully listed payment can still trigger a hold.
 
 For each checkout, exclude rows proven to be inside the union and strictly
 before its own lower bound, including partial rows and duplicate versions.

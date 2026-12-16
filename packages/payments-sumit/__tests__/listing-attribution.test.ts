@@ -31,16 +31,17 @@ async function judge(rows: Row[], paid: boolean) {
   const outcome = checkoutOutcome(found.value, AMOUNT);
 
   const opened = openCheckout({
-    app: 'sc', account: { provider: 'sumit', merchantAccount: 'test-org' }, latest: null, nowMs: OPENED_AT_MS, validForMs: 60 * 60_000,
+    app: 'sc', account: { provider: 'sumit', merchantAccount: '7' }, latest: null, nowMs: OPENED_AT_MS, validForMs: 60 * 60_000,
     order: { id: 'ord-1', kind: 'credits', subjectId: 'user-1', ...AMOUNT, latePayment: 'grant', details: {} },
   });
   if (opened.status !== 'open') throw new Error('expected an open checkout');
   const before = { ...opened.checkout, reference: REFERENCE };
   const provider = () => createSumitCheckoutProvider(billing(), { now: () => READ_AT_MS });
-  const [observation] = await provider().observe([before]);
+  const observation = await (await provider().observe([before]))(before);
   const other = { ...before, reference: 'sc:unrelated' };
   const batch = await provider().observe([other, before]);
-  expect(batch).toEqual([(await provider().observe([other]))[0], observation]);
+  expect(await batch(other)).toEqual(await (await provider().observe([other]))(other));
+  expect(await batch(before)).toEqual(observation);
   if (observation.status !== 'read') throw new Error('expected a listing');
   const { checkout } = decideCheckout(before, observation, READ_AT_MS);
   // The same listing again, on the checkout as an earlier listing of our own payment (or none) left it.
@@ -156,11 +157,11 @@ it.each([
   ['more than a page can ask for', { amountMinor: 10_000_000_001, currency: 'ILS' }],
 ])('a checkout in %s, left opening by a crash, still closes', async (_, total) => {
   const opened = openCheckout({
-    app: 'sc', account: { provider: 'sumit', merchantAccount: 'test-org' }, latest: null, nowMs: OPENED_AT_MS, validForMs: 60 * 60_000,
+    app: 'sc', account: { provider: 'sumit', merchantAccount: '7' }, latest: null, nowMs: OPENED_AT_MS, validForMs: 60 * 60_000,
     order: { id: 'ord-1', kind: 'credits', subjectId: 'user-1', ...total, latePayment: 'grant', details: {} },
   });
   if (opened.status !== 'open') throw new Error('expected an open checkout');
   const billing = new SumitBilling({ companyId: 7, apiKey: 'test', fetch: faultFetch([reply(envelope(listData([])))]).fetch });
-  const [observation] = await createSumitCheckoutProvider(billing, { now: () => READ_AT_MS }).observe([opened.checkout]);
-  expect(decideCheckout(opened.checkout, observation, READ_AT_MS).checkout).toMatchObject({ state: 'closed', closedReason: 'unpaid' });
+  const judge = await createSumitCheckoutProvider(billing, { now: () => READ_AT_MS }).observe([opened.checkout]);
+  expect(decideCheckout(opened.checkout, await judge(opened.checkout), READ_AT_MS).checkout).toMatchObject({ state: 'closed', closedReason: 'unpaid' });
 });

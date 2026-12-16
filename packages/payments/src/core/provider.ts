@@ -25,8 +25,9 @@ export interface CheckoutProvider<Page> {
   openPage(checkout: Checkout, page: Page): Promise<MutationResult<OpenedPage>>;
 
   /**
-   * One account per batch, one observation per checkout in input order. Never throw.
+   * Read the account listing once. The returned function reads details only for the given
+   * checkout from this batch. Stamp each observation when its listing began. Never throw.
    * Report failed reads as `unreadable` and preserve each reference's own evidence and window.
    */
-  observe(checkouts: readonly Checkout[]): Promise<CheckoutObservation[]>;
+  observe(checkouts: readonly Checkout[]): Promise<(checkout: Checkout) => Promise<CheckoutObservation>>;
 }

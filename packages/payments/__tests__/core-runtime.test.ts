@@ -9,7 +9,7 @@ it('rechecks a payable page before reuse, a change of terms and cancellation', a
   expect(await runtime.startCheckout(input)).toEqual(link);
   expect(await runtime.startCheckout({ ...input, order: { ...order, amountMinor: 1 } })).toEqual({ status: 'order_changed' });
   const observe = provider.observe;
-  provider.observe = async () => [{ status: 'unreadable', readAtMs: 1_800_000_000_000 }];
+  provider.observe = async () => async () => ({ status: 'unreadable', readAtMs: 1_800_000_000_000 });
   expect(await runtime.startCheckout(input)).toEqual({ status: 'checking' });
   provider.observe = observe;
   payments.push(listed());

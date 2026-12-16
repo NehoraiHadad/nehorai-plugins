@@ -116,7 +116,8 @@ export class SubscriptionWorld extends Sumit {
         },
         observe: async (checkouts: readonly Checkout[]) => {
           this.observations++;
-          return checkouts.map(c => this.list(c.id, 'complete'));
+          const listing = new Map(checkouts.map(c => [c.id, this.list(c.id, 'complete')]));
+          return async (c: Checkout) => listing.get(c.id)!;
         },
       }),
       subscriptions: { account: ACCOUNT, policy: this.policy, salesEnabled: true, provider: wrap(this.provider) },

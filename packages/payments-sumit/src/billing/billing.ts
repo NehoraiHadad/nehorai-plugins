@@ -397,34 +397,29 @@ export class SumitBilling {
    */
   async findPaymentsByReference(reference: string, window: ListWindow): Promise<ReadResult<CheckoutPayments>> {
     if (!window || typeof window !== 'object') return invalid('the window is required');
-    const [result] = await this.findPaymentsByReferences([{ reference, from: window.from }], window.to, window.maxPages);
-    return result;
+    if (!isWellFormedReference(reference)) return invalid('reference must be a well-formed reference');
+    const listing = await this.listCheckouts(window);
+    return listing.ok ? listing.value.find(reference) : listing;
   }
 
   private list(from: number | null, to: number | null, maxPages = 20) {
     return readListing(from, to, maxPages, body => callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.LIST_PAYMENTS, body));
   }
 
-  /** One listing for windows ending together. Keep the evidence and result of each lookup independent. */
-  async findPaymentsByReferences(
-    queries: readonly { reference: string; from: Date }[], to: Date, maxPages?: number
-  ): Promise<ReadResult<CheckoutPayments>[]> {
-    const end = timeOf(to);
-    const lookups = queries.map(({ reference, from }) => ({ reference, start: timeOf(from) }));
-    let earliest = Infinity;
-    for (const { reference, start } of lookups) {
-      if (isWellFormedReference(reference) && start !== null) earliest = Math.min(earliest, start);
-    }
-    const listing = await this.list(earliest === Infinity ? null : earliest, end, maxPages);
-    const lookup = listing.ok ? providerOk(indexCheckouts(listing.value)) : this.hide(listing);
-    const results: ReadResult<CheckoutPayments>[] = [];
-    for (const { reference, start } of lookups) {
-      if (!isWellFormedReference(reference)) results.push(invalid('reference must be a well-formed reference'));
-      else if (start === null || end === null || start > end) results.push(invalid('from and to must be valid dates with from <= to'));
-      else if (!lookup.ok) results.push(lookup);
-      else results.push(providerOk(await lookup.value(reference, start, id => this.getPaymentUnsafe(id))));
-    }
-    return results;
+  /** Read once, then fetch payment details only when a reference is requested. */
+  async listCheckouts(window: ListWindow) {
+    const listing = await this.list(timeOf(window?.from), timeOf(window?.to), window?.maxPages);
+    if (!listing.ok) return this.hide(listing);
+    const { from, to } = listing.value.window;
+    const lookup = indexCheckouts(listing.value);
+    const find = async (reference: string, start = from.getTime()): Promise<ReadResult<CheckoutPayments>> => {
+      if (!isWellFormedReference(reference)) return invalid('reference must be a well-formed reference');
+      if (!Number.isSafeInteger(start) || start < from.getTime() || start > to.getTime()) {
+        return invalid('checkout start must be within the listing window');
+      }
+      return providerOk(await lookup(reference, start, id => this.getPaymentUnsafe(id)));
+    };
+    return providerOk({ complete: listing.value.complete, find });
   }
 
   /**

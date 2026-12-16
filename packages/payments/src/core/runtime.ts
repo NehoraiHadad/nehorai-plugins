@@ -171,7 +171,8 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
   }
 
   async function reconcile(checkout: Checkout, onRead?: (account: ProviderAccount) => void) {
-    const [observation] = await provider.observe([checkout]);
+    const judge = await provider.observe([checkout]);
+    const observation = await judge(checkout);
     if (observation.status === 'read') onRead?.(checkout.account);
     return applyObservation(checkout, observation);
   }

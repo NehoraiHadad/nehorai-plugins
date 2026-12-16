@@ -198,6 +198,11 @@ export interface UnreadRow {
 /** The payments a checkout's window shows, by reference. */
 export interface CheckoutPayments extends PaymentListing {
   /**
+   * On an incomplete listing: whether a page is missing. False when every page was read and the
+   * rows contradict each other, which no later page can settle.
+   */
+  truncated?: boolean;
+  /**
    * The rows that could not be read whole. A valid attempt of ours that payments/get could not
    * confirm is here too, as a second version of itself.
    */

@@ -2,7 +2,7 @@
 "@nehorai/payments": minor
 ---
 
-Custom providers must replace the single-checkout `observe` with `observe(checkouts: readonly Checkout[]): Promise<CheckoutObservation[]>`. Return results in input order without throwing. Each sweep reads one batch per merchant account and commits each checkout independently. Single settlements pass one element.
+Implement `observe(checkouts: readonly Checkout[]): Promise<(checkout: Checkout) => Promise<CheckoutObservation>>`. Read the account listing once. Fetch details only when called for a checkout. The sweep checks its deadline, claims, judges and commits one checkout at a time. Single settlements pass one element. Stamp observations at listing start. Return `unreadable` on failure. Set `complete: false, truncated: true` only when a page is missing. Contradictions alone still go to manual review.
 
 Run `runDue` every five minutes and settle returns and webhooks immediately. Checks are due at 5, 15 and 30 minutes, 2 and 6 hours, then 1, 3 and 7 days through expiry inclusive. Only the sweep maintains key activity, after queued effects. Definitive page refusals queue a separate daily alert after closing.
 

@@ -16,15 +16,25 @@ or webhook. A read covers only slots due when it began. Later slots stay
 fixed. Failed, incomplete or undecided reads retry in five minutes while
 open or within a day during late watch, even beyond the last slot.
 
-**Custom providers must change `observe`** to
-`observe(checkouts: readonly Checkout[]): Promise<CheckoutObservation[]>`.
-Return one observation per input in the same order, including for a single
-settlement. Never throw. Return `unreadable` for a failed read and mark a
-partial listing incomplete for every affected checkout. Preserve each
-checkout's own time window, reference and ambiguous evidence. Each sweep
-claims due checkouts individually and reads one batch per provider and
-merchant account. It finishes started claims even past the deadline and
-commits decisions independently.
+**Custom providers must change `observe`** to return a function.
+
+```ts
+observe(checkouts: readonly Checkout[]): Promise<(checkout: Checkout) => Promise<CheckoutObservation>>
+```
+
+Read one listing per account, then fetch details only when called for a
+checkout. The sweep checks the deadline before each claim, skips lost claims
+and commits each decision before claiming the next. A return or webhook calls
+`const judge = await provider.observe([checkout])` then `await judge(checkout)`.
+Use the checkout's reference and own time window. Stamp `readAtMs` when its
+listing begins, even if the detail reads happen much later.
+
+Neither step should throw. Return `unreadable` for a failed listing. Set
+`complete: false` when the evidence is incomplete or contradictory. Also set
+`truncated: true` for a missing page so an open checkout waits for a full
+listing before manual review. Conflicting customers can require immediate
+review. An unresolved payment goes to review when the watch ends. Only a
+complete read can prove nonpayment.
 
 When upgrading, replace `sweepEveryMs` with `afterOpenMs` and both
 `lateWatchEveryMs` and `lateWatchForMs` with `lateWatchMs` in custom

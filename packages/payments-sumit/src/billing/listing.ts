@@ -32,6 +32,8 @@ interface Listing {
   rows: Row[];
   duplicates: Set<string>;
   complete: boolean;
+  /** Not every page was read. An incomplete listing can also be whole but contradictory. */
+  truncated: boolean;
 }
 
 function parseRow(raw: JsonTree, index: number, from: number, to: number): Row {
@@ -55,7 +57,7 @@ export async function readListing(
   const seen = new Set<string>();
   const duplicates = new Set<string>();
   const rows: Row[] = [];
-  const listing = { listedFrom: new Date(), window, rows, duplicates, complete: false };
+  const listing = { listedFrom: new Date(), window, rows, duplicates, complete: false, truncated: true };
   for (let index = 0; index < maxPages; index++) {
     const result = await request({ ...range, StartIndex: index * PAGE_ROWS });
     const page = result.ok ? listPage(result.value) : null;
@@ -72,11 +74,13 @@ export async function readListing(
       if (seen.has(row.id)) duplicates.add(row.id);
       seen.add(row.id);
     }
-    if (invalidDate || page.rows.length > PAGE_ROWS) break;
+    if (page.rows.length > PAGE_ROWS) break;
     if (!page.next) {
-      listing.complete = index === 0 || page.rows.length > 0;
+      listing.truncated = index > 0 && page.rows.length === 0;
+      listing.complete = !listing.truncated && !invalidDate;
       break;
     }
+    if (invalidDate) break;
     // Only a full, non-overlapping page can be continued at the next offset.
     if (page.rows.length !== PAGE_ROWS || duplicates.size) break;
   }
@@ -150,5 +154,5 @@ async function checkoutListing(
     if (whole.ok) payments = withWholePayment(payments, whole.value);
     else unread.push({ paymentId: id, ours: 'no', amountMinor: null, currency: null });
   }
-  return { listedFrom, window, complete, unread, ...classifyCheckoutPayments(reference, payments) };
+  return { listedFrom, window, complete, ...(!complete && { truncated: listing.truncated }), unread, ...classifyCheckoutPayments(reference, payments) };
 }

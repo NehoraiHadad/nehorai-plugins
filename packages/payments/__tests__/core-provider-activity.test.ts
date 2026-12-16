@@ -60,7 +60,7 @@ it('does not renew activity on a failed observation', async () => {
   await f.sweep();
   const before = await f.activity();
   f.clock.ms += 2 * day;
-  f.provider.observe = async () => [{ status: 'unreadable', readAtMs: f.clock.ms }];
+  f.provider.observe = async () => async () => ({ status: 'unreadable', readAtMs: f.clock.ms });
   await f.sweep();
   expect(await f.activity()).toEqual(before);
 });

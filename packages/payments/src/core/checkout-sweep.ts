@@ -30,32 +30,24 @@ export async function sweepCheckouts<Page>(run: DueRun, sweep: Sweep<Page>) {
   }
 
   for (const group of groups.values()) {
-    const claimed: Checkout[] = [];
-    for (const checkout of group) {
-      const at = now();
-      if (at >= deadlineMs) break;
-      try {
-        const claim = claimCheckout(checkout, at, leaseMs);
-        if (claim && (await storage.commit([claim]))) claimed.push(claim);
-      } catch (error) {
-        failed(checkout, error);
-      }
-    }
-    if (!claimed.length) continue;
-
-    // Once leased, finish the whole group even if the deadline passes during a claim or read.
-    let observations: CheckoutObservation[];
+    if (now() >= deadlineMs) return;
+    let judge: (checkout: Checkout) => Promise<CheckoutObservation>;
     try {
-      observations = await provider.observe(claimed);
-      if (observations.length !== claimed.length) throw Error('Expected one observation per checkout');
+      judge = await provider.observe(group);
     } catch (error) {
-      for (const checkout of claimed) failed(checkout, error);
+      for (const checkout of group) failed(checkout, error);
       continue;
     }
-    if (observations.some(o => o?.status === 'read')) onRead(claimed[0].account);
-    for (const [index, checkout] of claimed.entries()) {
+
+    for (const checkout of group) {
+      const at = now();
+      if (at >= deadlineMs) return;
       try {
-        await applyObservation(checkout, observations[index]);
+        const claim = claimCheckout(checkout, at, leaseMs);
+        if (!claim || !(await storage.commit([claim]))) continue;
+        const observation = await judge(claim);
+        if (observation.status === 'read') onRead(claim.account);
+        await applyObservation(claim, observation);
         run.checkouts++;
       } catch (error) {
         failed(checkout, error);

@@ -60,8 +60,11 @@ it('continues past a crashed observation and waits for the lease to expire', asy
   await runtime.startCheckout({ ...input, account: { ...input.account, merchantAccount: 'other' }, order: { ...order, id: 'b' } });
   const observe = provider.observe;
   provider.observe = async (checkouts) => {
-    if (checkouts[0].id === 'a.1') throw new Error('crash');
-    return observe(checkouts);
+    const judge = await observe(checkouts);
+    return async checkout => {
+      if (checkout.id === 'a.1') throw new Error('crash');
+      return judge(checkout);
+    };
   };
   clock.ms += 5 * minute;
   expect(await sweep()).toEqual({ checkouts: 1, effects: 0, errors: [{ id: 'a.1', message: 'crash' }] });

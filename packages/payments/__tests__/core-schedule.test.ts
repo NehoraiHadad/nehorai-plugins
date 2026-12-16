@@ -93,8 +93,8 @@ it('retries failed, partial and still undecided reads each sweep, then resumes t
   const observe = f.provider.observe;
   f.provider.observe = async (checkouts) => {
     const answer = await observe(checkouts);
-    if (f.reads.length === 1) return [{ status: 'unreadable', readAtMs: f.clock.ms }];
-    if (f.reads.length === 2) return [{ readAtMs: f.clock.ms, status: 'read', payments: [listed('1', 500, 'unsure')], complete: false }];
+    if (f.reads.length === 1) return async () => ({ status: 'unreadable', readAtMs: f.clock.ms });
+    if (f.reads.length === 2) return async () => ({ readAtMs: f.clock.ms, status: 'read', payments: [listed('1', 500, 'unsure')], complete: false });
     return answer;
   };
   await f.sweep(0, 15);
@@ -108,7 +108,7 @@ it('retries a failed late listing the next day without moving the last slot', as
   await f.runtime.startCheckout(input);
   await f.sweep(0, 60 + day);
   const observe = f.provider.observe;
-  f.provider.observe = async () => [{ status: 'unreadable', readAtMs: f.clock.ms }];
+  f.provider.observe = async () => async () => ({ status: 'unreadable', readAtMs: f.clock.ms });
   f.at(60 + 3 * day);
   expect((await f.runtime.runDue({ limit: 10, deadlineMs: f.clock.ms + minute })).checkouts).toBe(1);
   f.provider.observe = observe;
