@@ -30,7 +30,7 @@ import {
   tierChangeJournalInput,
 } from "@nehorai/credits";
 import {
-  assertGrantNotBlocked,
+  grantRefusal,
   readStoredCredits,
   toPortableCredits,
   type FirestoreUserCredits,
@@ -67,7 +67,7 @@ export async function getUserCredits(
 
 /**
  * Options for `initializeUserCredits`: the core `signupBonus` and the Firestore-only
- * `signupGrantClaim` and `unlessExists`.
+ * `signupGrantClaim` and grant guards.
  */
 export interface InitializeUserCreditsOptions
   extends CoreInitializeUserCreditsOptions,
@@ -125,7 +125,8 @@ export async function initializeUserCredits(
       return toPortableCredits(balanceDoc.data() as FirestoreUserCredits);
     }
 
-    await assertGrantNotBlocked(transaction, options);
+    const refusal = await grantRefusal(transaction, options);
+    if (refusal) throw refusal;
     const claimTaken = claimRef ? (await transaction.get(claimRef)).exists : false;
     // The grant the claim guards: the bonus when there is one, else the legacy balance.
     const balance = signupBonus === undefined && claimTaken ? 0 : initialBalance;

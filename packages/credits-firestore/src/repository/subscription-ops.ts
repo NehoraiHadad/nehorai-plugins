@@ -41,8 +41,7 @@ import {
 } from "./shared.js";
 import {
   applyCallerDocUpdate,
-  assertGrantNotBlocked,
-  GrantBlockedError,
+  grantRefusal,
   deterministicDocId,
   readStoredCredits,
   toPortableCredits,
@@ -548,11 +547,10 @@ export async function grantSubscriptionCycle(
         : { outcome: "replayed", journalEntryId: entryRef.id };
     }
 
-    try {
-      await assertGrantNotBlocked(transaction, input);
-    } catch (error) {
-      if (order !== undefined && error instanceof GrantBlockedError) return "blocked";
-      throw error;
+    const refusal = await grantRefusal(transaction, input);
+    if (refusal) {
+      if (order !== undefined && refusal.guard === "unlessExists") return "blocked";
+      throw refusal;
     }
     if (!balanceDoc.exists) {
       throw new CreditError(

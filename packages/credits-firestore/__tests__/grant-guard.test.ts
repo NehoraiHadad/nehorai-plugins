@@ -1,5 +1,5 @@
 /**
- * `unlessExists` on every grant path, on a fake Firestore that buffers writes until
+ * Grant guards on every grant path, on a fake Firestore that buffers writes until
  * commit, refuses a read after a write, and re-runs an attempt the way the SDK does.
  * Real contention is covered by `grant-guard.emulator.test.ts`.
  */
@@ -11,7 +11,7 @@ vi.mock("firebase-admin/firestore", () => ({
   },
 }));
 
-import { FirestoreCreditRepository, GrantBlockedError, isCreditError } from "../src";
+import { FirestoreCreditRepository, GrantBlockedError, type GrantGuardOptions, isCreditError } from "../src";
 
 type Doc = Record<string, unknown>;
 
@@ -85,7 +85,7 @@ const account = (): Doc => ({
   subscriptionExpiresAt: null,
 });
 
-type Guard = { unlessExists?: any };
+type Guard = GrantGuardOptions;
 type Repo = FirestoreCreditRepository;
 
 const idempotent = (repo: Repo, guard: Guard = {}, overrides = {}) =>
@@ -134,7 +134,7 @@ describe.each(paths)("%s with unlessExists", (_name, run, hasAccount) => {
     );
 
     expect(error).toBeInstanceOf(GrantBlockedError);
-    expect(error).toMatchObject({ name: "GrantBlockedError", guardPath: GUARD });
+    expect(error).toMatchObject({ name: "GrantBlockedError", guardPath: GUARD, guard: "unlessExists" });
     expect(isCreditError(error)).toBe(false);
     expect(store).toEqual(before);
   });
@@ -176,6 +176,75 @@ describe.each(paths)("%s with unlessExists", (_name, run, hasAccount) => {
   });
 });
 
+const guardedPaths: typeof paths = [
+  ...paths,
+  ["ordered cycle", (repo, guard) => cycle(repo, guard, { order: { sequence: 1, period: 0 } }), true],
+];
+
+describe.each(guardedPaths)("%s with onlyIf", (name, run, hasAccount) => {
+  const setup = () => {
+    const seed: Record<string, Doc> = { [GUARD]: { reversed: false } };
+    if (hasAccount) seed[BALANCE] = account();
+    const fixture = makeFakeDb(seed);
+    return { ...fixture, repo: new FirestoreCreditRepository(fixture.db, { lotLedger: "on" }) };
+  };
+
+  it("requires literal true and writes nothing on refusal", async () => {
+    const { repo, store, guard } = setup();
+    const before = new Map(store);
+    for (const value of [false, 1, undefined]) {
+      const error = await run(repo, { onlyIf: { ref: guard, allow: () => value as boolean } }).catch(e => e);
+      expect(error).toBeInstanceOf(GrantBlockedError);
+      expect(error).toMatchObject({ guard: "onlyIf", guardPath: GUARD });
+      expect(store).toEqual(before);
+    }
+  });
+
+  it("honours both guards and passes the snapshot", async () => {
+    const { repo, db, store, guard } = setup();
+    const unlessExists = db.collection("deleted").doc(USER);
+    const options: Guard = { unlessExists, onlyIf: { ref: guard, allow: snap => snap.get("reversed") === false } };
+    store.set(unlessExists.path, {});
+    const before = new Map(store);
+    if (name === "ordered cycle") expect(await run(repo, options)).toBe("blocked");
+    else await expect(run(repo, options)).rejects.toMatchObject({ guard: "unlessExists" });
+    expect(store).toEqual(before);
+    store.delete(unlessExists.path);
+    await run(repo, options);
+    const stored = store.get(BALANCE) as { balance: number; bonusCredits: number };
+    expect(stored.balance + stored.bonusCredits).toBeGreaterThan(5);
+  });
+
+  it("propagates the predicate's own error unchanged", async () => {
+    const { repo, guard, store } = setup();
+    const before = new Map(store);
+    const failure = new GrantBlockedError("from-the-caller");
+    await expect(run(repo, { onlyIf: { ref: guard, allow: () => { throw failure; } } })).rejects.toBe(failure);
+    expect(store).toEqual(before);
+  });
+});
+
+it("passes a missing document to the predicate", async () => {
+  const { db, guard } = makeFakeDb();
+  const allow = vi.fn(snap => !snap.exists);
+  await idempotent(new FirestoreCreditRepository(db), { onlyIf: { ref: guard, allow } });
+  expect(allow).toHaveBeenCalledWith(expect.objectContaining({ exists: false }));
+});
+
+it("reads the same document it updates and checks it again on retry", async () => {
+  const { db, fake, guard, store } = makeFakeDb({ [GUARD]: { reversed: false } });
+  const repo = new FirestoreCreditRepository(db, { lotLedger: "on" });
+  const options: Guard = { onlyIf: { ref: guard, allow: snap => snap.get("reversed") === false } };
+  const extra = {
+    options: { lot: { funding: "paid", valueMicros: 1000 } },
+    alsoUpdate: { ref: guard, data: { delivered: true } },
+  };
+  fake.conflictOnce = () => store.set(GUARD, { reversed: true });
+  await expect(idempotent(repo, options, extra)).rejects.toMatchObject({ guard: "onlyIf" });
+  expect(fake.reads.filter(path => path === GUARD)).toHaveLength(2);
+  expect(store).toEqual(new Map([[GUARD, { reversed: true }]]));
+});
+
 describe("a grant that already landed", () => {
   it.each([
     ["addCreditsIdempotent", idempotent, { amount: 41 }],
@@ -183,20 +252,33 @@ describe("a grant that already landed", () => {
   ] as const)("%s still answers replayed or conflict", async (_name, run, changed) => {
     const { db, store, guard } = makeFakeDb({ [BALANCE]: account() });
     const repo = new FirestoreCreditRepository(db);
-    const option = { unlessExists: guard };
+    const allow = vi.fn(() => true);
+    const option = { unlessExists: guard, onlyIf: { ref: guard, allow } };
     await run(repo, option);
     store.set(GUARD, { startedAtMs: 1 });
     const landed = new Map(store);
 
     expect((await run(repo, option)).outcome).toBe("replayed");
     expect((await run(repo, option, changed)).outcome).toBe("conflict");
+    expect(allow).toHaveBeenCalledTimes(1);
     expect(store).toEqual(landed);
+  });
+
+  it("ordered cycles replay before either guard", async () => {
+    const { db, guard, fake } = makeFakeDb({ [BALANCE]: account() });
+    const repo = new FirestoreCreditRepository(db);
+    const order = { order: { sequence: 1, period: 0 } };
+    expect(await cycle(repo, {}, order)).toBe("granted");
+    expect(await cycle(repo, { onlyIf: { ref: guard, allow: () => false } }, order)).toBe("granted");
+    expect(fake.reads).not.toContain(GUARD);
   });
 
   it("initializeUserCredits still returns the existing account", async () => {
     const { db, guard } = makeFakeDb({ [BALANCE]: account(), [GUARD]: { startedAtMs: 1 } });
 
-    const credits = await initialize(new FirestoreCreditRepository(db), { unlessExists: guard });
+    const allow = vi.fn(() => false);
+    const credits = await initialize(new FirestoreCreditRepository(db), { onlyIf: { ref: guard, allow }, unlessExists: guard });
+    expect(allow).not.toHaveBeenCalled();
 
     expect(credits).toMatchObject({ balance: 5, bonusCredits: 0 });
   });
