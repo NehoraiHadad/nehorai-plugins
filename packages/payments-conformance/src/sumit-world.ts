@@ -34,7 +34,7 @@ export class Sumit extends World {
   loseCancel = false;
   decline = false;
   retryAfter = 24 * HOUR;
-  otherCard = false;
+  activeMethodId = '22';
   incomplete = false;
   visibleAfter = 0;
   hideIdUntil = 0;
@@ -46,7 +46,7 @@ export class Sumit extends World {
   }
 
   pay(over: Parameters<World['makePayment']>[2] = {}, page = 'first.1') {
-    this.makePayment(String(this.made.length + 1), page, { date: new Date(this.nowMs).toISOString(), customerId: '11', paymentMethodId: '22', ...over });
+    this.makePayment(String(this.made.length + 1), page, { date: new Date(this.nowMs).toISOString(), customerId: '11', paymentMethodId: this.activeMethodId, ...over });
   }
 
   apply(terms: OrderTerms, ours = true): Item {
@@ -73,7 +73,7 @@ export class Sumit extends World {
     const id = String(this.made.length + 1);
     this.makePayment(id, [], {
       date: new Date(at).toISOString(),
-      paymentMethodId: this.otherCard ? '33' : item.terms.paymentMethodId,
+      paymentMethodId: this.activeMethodId,
       customerId: item.terms.customerId,
       amountMinor: item.amountMinor!,
       currency: item.currency ?? item.terms.currency,

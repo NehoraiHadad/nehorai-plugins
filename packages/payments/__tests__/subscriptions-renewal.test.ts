@@ -106,16 +106,29 @@ it('keeps unproven holds due after dismissal and alerts again on proof', () => {
     readAtMs: feb + 8 * DAY,
   });
 });
-it('keeps grace through midnight, takes an in-period retry and reports method changes and lapses', () => {
+it('keeps grace through midnight, takes an in-period retry and reports only the lapse after a card replacement', () => {
   const { subscriber: s } = live();
   const r = row(feb + 4 * DAY);
   r.payment.paymentMethodId = 'other';
   expect(s.subscriptions[0].entitledUntilMs).toBeGreaterThan(feb);
   const result = decide(s, r, r, feb + 4 * DAY);
-  expect(result.alerts).toEqual(['method_changed', 'late_grant']);
+  expect(result.alerts).toEqual(['late_grant']);
+  expect(result.subscriber.subscriptions[0]).toMatchObject({
+    paymentMethodId: 'other',
+    order: { terms: { paymentMethodId: 'card' }, termsMismatch: false },
+  });
   expect(result.subscriber.owed[0].kind).toBe('late_grant');
   expect(result.subscriber.subscriptions[0].periods.map((p) => p.index)).toEqual([0, 1]);
   expect(decide(result.subscriber, row(feb, '3')).fact.disposition).toMatchObject({ hold: { reason: 'duplicate' } });
+});
+it('uses the listed method when lookup omits it and keeps the saved method when both omit it', () => {
+  const { subscriber } = live();
+  const listed = row();
+  const lookup = row();
+  lookup.payment.paymentMethodId = null;
+  listed.payment.paymentMethodId = 'replacement';
+  expect(decide(subscriber, listed, lookup).subscriber.subscriptions[0].paymentMethodId).toBe('replacement');
+  expect(decide(subscriber, lookup).subscriber.subscriptions[0].paymentMethodId).toBe('card');
 });
 it('holds gaps, ambiguous ids, offsetless dates, mismatches and charges at creation', () => {
   const { subscriber: s } = live();

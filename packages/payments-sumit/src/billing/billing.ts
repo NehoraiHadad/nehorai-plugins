@@ -1,7 +1,7 @@
 /**
  * SUMIT billing (design D18 option B, docs/billing-flow-design.md): the buyer pays on SUMIT's
- * hosted billing page; our server confirms by reading the payment, and bills a subscription on
- * the card that payment saved.
+ * hosted billing page; our server confirms by reading the payment, and creates the standing order
+ * with the saved method. Scheduled charges use the customer's active method.
  *
  * Every method returns a typed result and never throws for a provider failure. Field names are
  * from the swagger published on 2026-12-14; each request names its schema. Inputs are copied
@@ -47,6 +47,8 @@ export const SUMIT_BILLING_ENDPOINTS = Object.freeze({
   BEGIN_CHECKOUT: '/billing/payments/beginredirect/',
   /** swagger `Payments_Get_Request` → Data.Payment */
   GET_PAYMENT: '/billing/payments/get/',
+  /** Data.CustomerHistoryURL */
+  GET_CUSTOMER_PAGE_URL: '/accounting/customers/getdetailsurl/',
   /** swagger `Payments_List_Request` → Data.Payments, Data.HasNextPage (pages of 1000) */
   LIST_PAYMENTS: '/billing/payments/list/',
   /** swagger `Recurring_Charge_Request` → Data.Payment, RecurringCustomerItemIDs, CustomerID, DocumentID, DocumentDownloadURL */
@@ -382,6 +384,19 @@ export class SumitBilling {
   /** One payment (`/billing/payments/get/`), read whole; `unavailable` when it cannot be. */
   async getPayment(paymentId: string): Promise<ReadResult<SumitBillingPayment>> {
     return this.hide(await this.getPaymentUnsafe(paymentId));
+  }
+
+  /** Bearer link for the authenticated customer's history and card replacement. Never log it. */
+  async getCustomerPageUrl(customerId: string): Promise<ReadResult<string>> {
+    if (!isId(customerId)) return invalid('customerId must be a positive integer id, as a string');
+    const r = await callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.GET_CUSTOMER_PAGE_URL, { CustomerID: new RawId(customerId) });
+    if (!r.ok) return this.hide(r);
+    const data = r.value;
+    const url = data instanceof JsonObject ? parseUrl(field(data, 'CustomerHistoryURL')) : null;
+    if (!url || url.protocol !== 'https:' || !(url.hostname === 'sumit.co.il' || url.hostname.endsWith('.sumit.co.il'))) {
+      return providerError('unavailable', 'SUMIT customers/getdetailsurl: invalid CustomerHistoryURL');
+    }
+    return providerOk(url.href);
   }
 
   /** All customers and references. A full read requires complete and zero unreadable rows. */

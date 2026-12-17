@@ -12,9 +12,8 @@ the built adapter). Swagger: the copy published on 2026-12-14.
    checkout reference as `ExternalIdentifier`, `ExpirationHours`, `MaximumPayments: 1` (no
    instalments: the swagger's "Set to 0 to disable payments" does not say whether 0 also
    disables paying, so 1, one payment, is sent), `RedirectURL` and `CancelRedirectURL`. The buyer sees the amount and the items
-   and pays on SUMIT's page; we never see card data (SAQ A). One SUMIT customer per user,
-   which is not safe for a subscription: its scheduled charges take the customer's active card
-   (2026-12-16, docs/sandbox-checklist.md). The
+   and pays on SUMIT's page; we never see card data (SAQ A). All standing orders for one SUMIT customer
+   charge that customer's active card (2026-12-16, docs/sandbox-checklist.md). The
    checkout takes a `saveCard` flag: a subscription's first payment saves the card
    (`PreventSavingPaymentMethod` false); a one-time purchase sends
    `PreventSavingPaymentMethod: true`.
@@ -41,6 +40,8 @@ readCheckoutReturn(query: URLSearchParams | string)
   : { paymentId: string | null; customerId: string | null; reference: string | null }  // untrusted hint
 getPayment(paymentId)
   : Promise<ReadResult<SumitBillingPayment>>            // the whole payment, read closed
+getCustomerPageUrl(customerId: string)
+  : Promise<ReadResult<string>>                        // hosted customer history and card replacement
 findPaymentsByReference(reference, { from, to, maxPages? })
   : Promise<ReadResult<CheckoutPayments>>               // every attempt with our reference, judged
 listCheckouts({ from, to, maxPages? })
@@ -54,6 +55,12 @@ cancelRecurring({ customerId, recurringItemId })
 findRecurringByReference(reference, { id } | { externalIdentifier })
   : Promise<ReadResult<Lookup<SumitStandingOrder>>>
 ```
+
+For card replacement, POST `/accounting/customers/getdetailsurl/` with credentials and
+numeric `CustomerID` (SUMIT help 5797462, verified 2026-12-17). Redirect only the authenticated
+owner to `Data.CustomerHistoryURL`. Never log this bearer link. A missing URL, non-HTTPS
+scheme or host outside `sumit.co.il` yields `unavailable`. An unknown customer yields
+`rejected` even on HTTP 200. Changing the active method affects every order for that customer.
 
 Ids are strings of digits (int64, never a `Number`); amounts are minor units. `paymentMethodId`
 comes from the judged valid first payment (`payment.paymentMethod.id`), never from

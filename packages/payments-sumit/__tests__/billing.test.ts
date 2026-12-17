@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { customerPage, unknownCustomer } from './fixtures/customer-page.js';
 import { lookupPermitsCreate } from '@nehorai/payments';
 import { SUMIT_BILLING_CAPABILITIES, SUMIT_BILLING_ENDPOINTS, SumitBilling, checkoutOutcome, renewalOutcome, type SumitBillingPayment } from '../src/index.js';
 import { parseStrict, JsonNumber, JsonObject } from '../src/billing/json.js';
@@ -154,6 +155,31 @@ describe('readCheckoutReturn', () => {
   it('drops anything that is not one well-formed value', () => {
     expect(client.readCheckoutReturn('OG-PaymentID=0&OG-CustomerID=1&OG-CustomerID=2&OG-ExternalIdentifier=')).toEqual({ paymentId: null, customerId: null, reference: null });
     expect(client.readCheckoutReturn(new URLSearchParams('OG-PaymentID=12abc'))).toEqual({ paymentId: null, customerId: null, reference: null });
+  });
+});
+
+describe('getCustomerPageUrl', () => {
+  it('requests the hosted page with an exact numeric customer id', async () => {
+    const r = recorder(customerPage);
+    expect(await r.client.getCustomerPageUrl('9007199254740993')).toEqual({ ok: true, value: customerPage.Data.CustomerHistoryURL });
+    expect(r.sent[0].url).toMatch(/\/accounting\/customers\/getdetailsurl\/$/);
+    expect(r.sent[0].body).toContain('"CustomerID":9007199254740993');
+    expect(JSON.parse(r.sent[0].body).Credentials).toMatchObject({ CompanyID: 7, APIKey: 'key' });
+  });
+
+  it('rejects invalid ids locally and maps a business error on HTTP 200', async () => {
+    const r = recorder(unknownCustomer);
+    expect(await r.client.getCustomerPageUrl('0')).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
+    expect(r.sent).toHaveLength(0);
+    expect(await r.client.getCustomerPageUrl('123')).toMatchObject({ ok: false, error: { kind: 'rejected', providerCode: '1' } });
+  });
+
+  it('rejects missing or untrusted links without echoing them', async () => {
+    for (const CustomerHistoryURL of [undefined, 'bad', 'http://pay.sumit.co.il/private', 'https://notsumit.co.il/private', 'https://sumit.co.il.evil.test/private']) {
+      const result = await recorder(envelope({ CustomerHistoryURL })).client.getCustomerPageUrl('123');
+      expect(result).toMatchObject({ ok: false, error: { kind: 'unavailable' } });
+      expect(JSON.stringify(result)).not.toContain('private');
+    }
   });
 });
 

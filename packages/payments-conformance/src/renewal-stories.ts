@@ -122,13 +122,18 @@ export function renewalStories(story: DefineStory) {
   story(
     'replacement card',
     async (w) => {
-      w.otherCard = true;
-      await live(w);
+      await w.start();
+      w.activeMethodId = '33';
+      w.advance(february);
     },
     scans,
     async (w) => {
       await renewed(w);
-      assert(w.alertsFor('method_changed').length);
+      const sub = await w.first();
+      assert.equal(sub.paymentMethodId, '33');
+      assert.equal(sub.order?.terms?.paymentMethodId, '22');
+      assert.equal(sub.order?.termsMismatch, false);
+      assert.equal(w.alerts.size, 0);
     }
   );
   story(

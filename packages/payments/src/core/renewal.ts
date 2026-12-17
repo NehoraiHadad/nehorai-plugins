@@ -50,8 +50,7 @@ function judge(s: Subscriber, sub: Subscription, evidence: RenewalEvidence, peri
 
 function admit(change: Change, sub: Subscription, fact: PaymentFact, period: number, now: number, policy: SubscriptionPolicy) {
   const paymentMethodId = fact.payment.paymentMethodId ?? fact.evidence!.listed.payment.paymentMethodId;
-  const { paymentId } = fact.payment;
-  if (paymentMethodId && paymentMethodId !== sub.paymentMethodId) alert(change, 'method_changed', fact.id, now, sub, paymentId);
+  if (paymentMethodId) sub.paymentMethodId = paymentMethodId;
   // publish() ends it again once the paid time is over.
   sub.status = 'live';
   sub.endedReason = null;
