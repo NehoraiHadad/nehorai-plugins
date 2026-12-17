@@ -93,6 +93,14 @@ The remaining queries use Firestore's automatic ascending single-field indexes (
 - `dueSubscribers`: `payments_core_subscribers` on `nextCheckAtMs` (`ASC`)
 - `duePending`: `payments_core_pending` on `nextCheckAtMs` (`ASC`)
 
+## Subscription scans
+
+Use `@nehorai/payments` 0.9.1 or later for bounded renewal scans. The worker
+splits pending renewals before calling `commit` and saves the cursor with the last
+batch. A failed batch leaves the previous cursor available for replay. Each
+adapter commit remains atomic. Order review data is stored in the subscriber
+JSON and needs no additional index or migration.
+
 ## Testing
 
 ```bash

@@ -3,7 +3,7 @@ import { available, checkoutRefusal, type HoldResult } from './holds.js';
 import { closeUndelivered, finishBlocked, reportLateDelivery } from './delivery.js';
 import { manualRefunds, remindOperators } from './refunds.js';
 import { fullyReversed, readPayment, type RefundHandlers } from './reversals.js';
-import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOwed, type Change } from './lifecycle.js';
+import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOrder, resolveOwed, type Change } from './lifecycle.js';
 import { retryOrder } from './orders.js';
 import { admitHeld, type Override } from './renewal.js';
 import { startScan } from './scan.js';
@@ -461,6 +461,11 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       const ok = await updateSubscriber(subjectId, async (s) => s && resolveOwed(s, paymentKey, kind, { ...resolution, atMs: now() }));
       return ok ? { ok: true } : { ok: false, reason: 'unavailable' };
     },
+    resolveOrder: (subjectId: string, sequence: number, ids: string[], decision: { by: string; note: string }) =>
+      updateSubscriber(subjectId, async (s) => {
+        if (!s || !subscriptions) return null;
+        return resolveOrder(s, sequence, ids, decision.by, decision.note, now(), subscriptions.policy);
+      }),
     retryOrder: (subjectId: string, attemptId: string) =>
       updateSubscriber(subjectId, async (s) => {
         const failed = await storage.get('attempt', attemptId);

@@ -32,6 +32,9 @@ export interface StandingOrder {
   providerStatus: number | null;
   statusReadAtMs: number | null;
   termsMismatch: boolean;
+  /** Possibly billable ids under review, including any live bound item. */
+  observedIds?: string[];
+  resolution?: { ids: string[]; by: string; note: string; atMs: number };
   quietAfterMs: number | null;
   nextReadAtMs: number | null;
   retryAtMs: number | null;
