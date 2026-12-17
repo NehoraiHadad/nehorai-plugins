@@ -145,8 +145,8 @@ export function grant(change: Change, sub: Subscription, key: string, index: num
 
 export function stop(sub: Subscription, reason: Stop) {
   const alreadyStopped = !!sub.stop;
-  // A withdrawn resume starts a new stop, so a replayed resume request cannot match it.
-  if (sub.resume) sub.stop = reason;
+  // Keep the first stop time, which decides what later charges owe, and mark the withdrawal.
+  if (sub.resume) sub.stop = { ...reason, atMs: sub.stop!.atMs, withdrawnAtMs: reason.atMs };
   else if (reason.by === 'admin' && sub.stop?.by === 'user') sub.stop = { ...reason, atMs: sub.stop.atMs };
   if (sub.resume) sub.resume = null;
   sub.stop ??= reason;

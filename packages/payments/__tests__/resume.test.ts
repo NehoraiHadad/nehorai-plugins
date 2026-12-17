@@ -218,5 +218,27 @@ it('a request that lost a commit race never takes back a later cancel', async ()
     return commit(writes);
   };
   expect(await f.resume()).toBe(false);
-  expect((await f.sub()).resume).toBeNull();
+  expect(await f.sub()).toMatchObject({ resume: null, stop: { atMs: f.clock.ms - 1000, withdrawnAtMs: f.clock.ms } });
+});
+
+it('proves the old order cancelled in the same pass that replaces it', async () => {
+  const f = await stopped();
+  await f.resume();
+  vi.spyOn(f.provider, 'activePaymentMethod').mockResolvedValueOnce(providerError('unavailable', 'lost'));
+  await f.sweep();
+  f.items[0].status = 'active';
+  f.clock.ms += 300_000;
+  await f.sweep();
+  expect(f.calls.at(-1)).toBe('cancel:r');
+  expect(f.calls.filter(c => c === 'cancel:r')).toHaveLength(2);
+});
+
+it('does not take an old order missing from the list as cancelled', async () => {
+  const f = await stopped();
+  f.clock.ms += 2 * DAY;
+  await f.resume();
+  f.items.length = 0;
+  await f.sweep();
+  expect(f.calls.at(-1)).toBe('cancel:r');
+  expect((await f.sub()).resume).toBeTruthy();
 });

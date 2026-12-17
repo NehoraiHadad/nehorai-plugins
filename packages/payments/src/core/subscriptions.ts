@@ -48,6 +48,8 @@ export interface Stop {
   by: 'user' | 'admin' | 'system' | 'erasure' | 'customer_at_sumit';
   reason: string;
   atMs: number;
+  /** When a pending resume of this stop was withdrawn. */
+  withdrawnAtMs?: number;
 }
 
 export interface Subscription {

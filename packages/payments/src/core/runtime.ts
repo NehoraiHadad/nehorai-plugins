@@ -473,11 +473,12 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       }),
     requestResume: (subjectId: string, sequence: number) => {
       // A commit retry may take back only the stop this request first saw, never a later cancel.
-      let stopAtMs: number | undefined;
+      let requested: number | undefined;
       return updateSubscriber(subjectId, async (s) => {
-        const at = s?.subscriptions[sequence - 1]?.stop?.atMs;
-        stopAtMs ??= at;
-        return s && at === stopAtMs ? requestResume(s, sequence, now(), subscriptions!.policy) : null;
+        const stop = s?.subscriptions[sequence - 1]?.stop;
+        const at = stop?.withdrawnAtMs ?? stop?.atMs;
+        requested ??= at;
+        return s && at === requested ? requestResume(s, sequence, now(), subscriptions!.policy) : null;
       });
     },
     requestCancel: (subjectId: string, sequence: number, by: 'user' | 'admin', reason: string) => stop(subjectId, { sequence, by, reason }),

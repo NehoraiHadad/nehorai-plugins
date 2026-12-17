@@ -30,9 +30,17 @@ export function reviewItems(change: Change, read: SubscriberRead, now: number) {
   }
 }
 
-/** An order that ended before the request may have come back since: read it again first. */
-export function unconfirmedEnd({ order, resume }: Subscription) {
-  return !!resume && order?.state === 'ended' && (order.statusReadAtMs === null || order.statusReadAtMs < resume.atMs);
+/** An ended order may come back. Read it again in every pass that could replace it. */
+export function mustConfirmEnd({ order, resume }: Subscription) {
+  return !!resume && order?.state === 'ended';
+}
+
+/** Only a list read in this pass that shows the order unable to bill. Its absence proves nothing. */
+function shownEnded(sub: Subscription, read: SubscriberRead) {
+  const { recurringItemId, terms } = sub.order!;
+  const items = read.orders.find(r => r.customerId === sub.customerId)?.items ?? [];
+  const ours = items.filter(i => i.id === recurringItemId || i.description === terms!.reference);
+  return ours.length > 0 && ours.every(i => !recurringMayBill(i.status)) && (recurringItemId === null || ours.some(i => i.id === recurringItemId));
 }
 
 function ready(s: Subscriber, sub: Subscription, read: SubscriberRead, now: number) {
@@ -42,7 +50,7 @@ function ready(s: Subscriber, sub: Subscription, read: SubscriberRead, now: numb
     sub.status === 'live' &&
     now < sub.paidEndMs! &&
     !pastMayBill(s, sub, now) &&
-    (order.state === 'never' || (order.state === 'ended' && !unconfirmedEnd(sub))) &&
+    (order.state === 'never' || (order.state === 'ended' && shownEnded(sub, read))) &&
     !observedIds(s, order).length &&
     (order.quietAfterMs === null || now > order.quietAfterMs) &&
     !read.attempts.some(a => order.attemptKeys.includes(a.id) && a.operation === 'create_order' && (a.state === 'sent' || a.state === 'unknown'))
