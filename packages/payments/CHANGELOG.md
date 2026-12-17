@@ -1,5 +1,11 @@
 # @nehorai/payments
 
+## 0.9.2
+
+### Patch Changes
+
+- 8feb7ac: Record the payment method of an admitted renewal on the subscription instead of raising `method_changed` on every renewal. Replacing a card is an ordinary act of the customer. The standing order keeps the terms it was created with. The `method_changed` alert reason is removed.
+
 ## 0.9.1
 
 ### Patch Changes
