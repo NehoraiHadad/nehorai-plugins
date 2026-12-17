@@ -36,9 +36,9 @@ function judge(s: Subscriber, sub: Subscription, evidence: RenewalEvidence, peri
   const terms = order.terms!;
   const at = instant(p.date);
   if (lookup.shown !== 'succeeded') return 'unclear';
+  if (!order.recurringItemId || !recurringItemIds.includes(order.recurringItemId)) return 'unclear';
   if (tooLate(s, sub, at)) return 'late';
   if (sub.stop && (at === null || instant(listed.payment.date) !== at)) return 'unclear';
-  if (!order.recurringItemId || !recurringItemIds.includes(order.recurringItemId)) return 'unclear';
   if (override !== 'evidence' && (listed.shown === 'declined' || !namesOrder(evidence, sub))) return 'unclear';
   if (order.termsMismatch && override !== 'terms') return 'unclear';
   if (period === null || (override !== 'period' && (at === null || periodAt(sub.schedule!, at) !== period))) return 'unclear';
@@ -57,6 +57,18 @@ function admit(change: Change, sub: Subscription, fact: PaymentFact, period: num
   sub.endedReason = null;
   grant(change, sub, fact.id, period, now);
   publish(change, sub, now, policy);
+}
+
+function renewalCandidates(customers: Subscriber[], { customerId, recurringItemIds }: PendingPayment) {
+  const subscriptions = customers.flatMap(s =>
+    s.subscriptions.flatMap(sub => sub.customerId === customerId && sub.order?.terms ? [{ s, sub, order: sub.order }] : [])
+  );
+  const bound = subscriptions.filter(({ order }) => order.recurringItemId && recurringItemIds.includes(order.recurringItemId));
+  if (bound.length) return bound;
+  // An observed id can route a payment to review. Only a binding can authorize a grant.
+  return subscriptions.filter(({ order }) =>
+    recurringItemIds.some(id => order.observedIds?.includes(id) || order.resolution?.ids.includes(id))
+  );
 }
 
 export function decidePayment(
@@ -78,11 +90,7 @@ export function decidePayment(
   const writes: PaymentsRecord[] = [pending];
   const { seen, recurringItemIds, id, account } = pending;
   const { paymentId } = seen.payment;
-  const candidates = customers.flatMap((s) =>
-    s.subscriptions
-      .filter((sub) => sub.customerId === pending.customerId && sub.order?.recurringItemId && recurringItemIds.includes(sub.order.recurringItemId))
-      .map((sub) => ({ s, sub }))
-  );
+  const candidates = renewalCandidates(customers, pending);
   if (candidates.length !== 1) {
     if (!pending.unattributedAlerted) {
       pending.unattributedAlerted = true;

@@ -1,3 +1,4 @@
+import { activeBinding } from './order-review.js';
 import { providerError } from '../types/provider-result.js';
 import { canSendCreate, checkSubscriber, orderAnswer, type OrderRead } from './orders.js';
 import { decidePayment } from './renewal.js';
@@ -43,7 +44,16 @@ export function subscriptionWorker(
       if (p) pending.push(p);
     }
     const decision = scanPayments(scan, { items, complete }, customers, pending, at);
-    await storage.commit(decision.writes);
+    // Keep the cursor and any incomplete-list alert together in the final transaction.
+    const rows = decision.writes.filter(w => w.type === 'pending');
+    const checkpoint = decision.writes.filter(w => w.type !== 'pending');
+    const batchSize = 500 - checkpoint.length;
+    let offset = 0;
+    while (rows.length - offset > batchSize) {
+      if (!(await storage.commit(rows.slice(offset, offset + batchSize)))) return;
+      offset += batchSize;
+    }
+    await storage.commit([...rows.slice(offset), ...checkpoint]);
   }
 
   async function send(subjectId: string, attempt: ProviderAttempt) {
@@ -51,7 +61,7 @@ export function subscriptionWorker(
     const sub = current.subscriptions.find((sub) => sub.order?.attemptKeys.at(-1) === attempt.id);
     if (!sub) return;
     const create = attempt.operation === 'create_order';
-    if (!create && (sub.order?.state !== 'exists' || sub.order.recurringItemId !== attempt.terms.recurringItemId)) return;
+    if (!create && (!sub.order || !activeBinding(sub.order) || sub.order.recurringItemId !== attempt.terms.recurringItemId)) return;
     const answer = create
       ? canSendCreate(current, attempt, now())
         ? await provider.createOrder(sub.order!.terms!, sub.plan.item)
@@ -61,8 +71,11 @@ export function subscriptionWorker(
       const latest = (await storage.get('subscriber', subjectId))!;
       const active = latest.subscriptions.find((s) => s.order?.attemptKeys.at(-1) === attempt.id);
       const stored = await storage.get('attempt', attempt.id);
-      if (!active || stored?.state !== 'sent') return;
-      const { writes } = orderAnswer(latest, attempt, answer, now(), policy);
+      // A list may have inferred success and even started a cancellation meanwhile.
+      if (!stored) return;
+      const authoritative = create && answer.ok;
+      if (!authoritative && (!active || stored.state !== 'sent')) return;
+      const { writes } = orderAnswer(latest, stored, answer, now(), policy);
       if (await storage.commit(writes)) return;
     }
     throw new Error(`Could not record answer for ${attempt.id}`);
@@ -89,7 +102,8 @@ export function subscriptionWorker(
       const order = sub.order;
       if (!order) continue;
       for (const key of order.attemptKeys) attempts.push((await storage.get('attempt', key))!);
-      if (order.nextReadAtMs !== null && order.nextReadAtMs <= now()) customers.add(sub.customerId!);
+      const verifyCancel = order.state === 'unresolved' && order.retryAtMs !== null && order.retryAtMs <= now();
+      if (verifyCancel || (order.nextReadAtMs !== null && order.nextReadAtMs <= now())) customers.add(sub.customerId!);
     }
     for (const customerId of customers) {
       const readAtMs = now();

@@ -1,3 +1,4 @@
+import { activeBinding, blocksBillingClearance, observedIds } from './order-review.js';
 import { normalizePayment, fullyReversed } from './reversals.js';
 import { cancelCheckout, openCheckout, type OpenCheckoutInput } from './checkout.js';
 import { alertEffect, newEffect, subscriptionIds } from './effects.js';
@@ -66,7 +67,7 @@ export function openSubscription(
     !input.salesEnabled ||
     before.erasedAtMs !== null ||
     before.subscriptions.some((sub) => sub.status !== 'ended') ||
-    before.subscriptions.some(({ order }) => order?.state === 'unresolved' && nowMs <= order.quietAfterMs!)
+    before.subscriptions.some(({ order }) => order && blocksBillingClearance(before, order, nowMs))
   )
     return null;
   const { amountMinor, currency, details } = plan;
@@ -104,7 +105,7 @@ export function publish(change: Change, sub: Subscription, now: number, policy: 
   const { subscriber: s, writes } = change;
   const order = sub.order;
   if (!order || sub.status !== 'live') return;
-  const expected = order.state === 'exists' && !order.termsMismatch && !sub.stop;
+  const expected = activeBinding(order) && !order.termsMismatch && !sub.stop;
   const reversed = sub.periods.at(-1)?.reversedAtMs;
   const until = reversed !== undefined && reversed < sub.paidEndMs! ? reversed : sub.paidEndMs! + (expected ? policy.graceDays * DAY : 0);
   if (sub.entitledUntilMs !== until) {
@@ -117,7 +118,7 @@ export function publish(change: Change, sub: Subscription, now: number, policy: 
       )
     );
   }
-  if (['never', 'not_created', 'unresolved', 'ended'].includes(order.state)) {
+  if (!activeBinding(order) && ['never', 'not_created', 'unresolved', 'ended'].includes(order.state)) {
     if (now < until) due(s, until);
     else {
       sub.status = 'ended';
@@ -150,13 +151,31 @@ export function stop(sub: Subscription, reason: Stop) {
     order.state = 'never';
     order.retryAtMs = null;
   }
-  if (order.state === 'exists' && order.retryAtMs === null) order.retryAtMs = reason.atMs;
+  if (activeBinding(order) && order.retryAtMs === null) order.retryAtMs = reason.atMs;
 }
 
 function stopAndPublish(change: Change, sub: Subscription, reason: Stop, policy: SubscriptionPolicy) {
   if (!sub.stop) stop(sub, reason);
   due(change.subscriber, reason.atMs);
   publish(change, sub, reason.atMs, policy);
+}
+
+export function resolveOrder(before: Subscriber, sequence: number, ids: string[], by: string, note: string, now: number, policy: SubscriptionPolicy) {
+  const change = edit(before);
+  const sub = change.subscriber.subscriptions[sequence - 1];
+  const order = sub?.order;
+  if (!order || !by.trim() || !note.trim()) return null;
+  const pending = order.state === 'exists' && order.missing && order.recurringItemId
+    ? [order.recurringItemId]
+    : order.state === 'unresolved' ? observedIds(before, order) : [];
+  if (!pending.length || pending.length !== ids.length || !pending.every(id => ids.includes(id))) return null;
+  order.retryAtMs = null;
+  order.resolution = { ids: pending, by, note, atMs: now };
+  order.observedIds = [];
+  order.state = 'ended';
+  order.nextReadAtMs = null;
+  stopAndPublish(change, sub, { by: 'admin', reason: note, atMs: now }, policy);
+  return change;
 }
 
 export function requestCancel(before: Subscriber, sequence: number, by: 'user' | 'admin', reason: string, now: number, policy: SubscriptionPolicy) {
@@ -253,6 +272,7 @@ export function firstPayment(change: Change, sub: Subscription, checkout: Checko
     providerStatus: null,
     statusReadAtMs: null,
     termsMismatch: false,
+    observedIds: [],
     quietAfterMs: null,
     nextReadAtMs: null,
     retryAtMs: terms ? now : null,

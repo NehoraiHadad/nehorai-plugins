@@ -58,7 +58,7 @@ export function scanPayments(before: Scan, listing: Listing<RenewalRow>, custome
       customerId,
       seen,
       unattributedAlerted: previous?.unattributedAlerted ?? false,
-      recurringItemIds: rows.has(key) ? [...new Set([...prior!.recurringItemIds, ...recurringItemIds])] : recurringItemIds,
+      recurringItemIds: [...new Set([...(prior?.recurringItemIds ?? []), ...recurringItemIds])],
       firstSeenAtMs: previous?.firstSeenAtMs ?? now,
       nextCheckAtMs: now,
     };

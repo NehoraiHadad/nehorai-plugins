@@ -96,14 +96,14 @@ it('invalid requests wait for an operator and never create on the start date', (
   expect(checkSubscriber(wanted, read, feb, policy).attempt).toBeNull();
   for (const s of [failed, wanted]) expect(requestCancel(s, 1, 'user', 'stop', now, policy)!.subscriber.subscriptions[0].order?.state).toBe('never');
 });
-it('keeps a lost create through absence, duplicate matches, deletion and a late binding', () => {
+it('keeps a lost create through absence, deletion and a late binding', () => {
   const { subscriber, read } = activate();
   const lost = recheck(subscriber, read, [], now + 60000).subscriber;
   expect(lost.subscriptions[0].order?.state).toBe('unresolved');
   const erased = requestErasure({ ...input, subscriber: lost, nowMs: now + 60001 }, policy)!.subscriber;
   const early = recheck(erased, read, [], now + 125000);
   expect(early.subscriber.nextCheckAtMs).toBe(now + 125001);
-  const quiet = recheck(early.subscriber, read, [item, { ...item, id: 'second' }], now + 125001);
+  const quiet = recheck(early.subscriber, read, [], now + 125001);
   expect(quiet.writes.some((r) => r.type === 'effect' && r.task.kind === 'provider_quiet')).toBe(true);
   expect(quiet.attempt).toBeNull();
   read.quietEmitted = true;

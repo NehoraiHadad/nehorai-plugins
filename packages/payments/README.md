@@ -205,3 +205,36 @@ and the business change together. A handler can be called concurrently or again 
   recovers that period's remaining grant. The core stops billing and shortens access for
   the latest period if proof took effect before its end, even when recorded later. Apply entitlement updates only in increasing subscription and version
   order. Leave later periods and newer subscriptions alone.
+
+### Standing order review
+
+An unanswered create with no observed order can become quiet after `quietAfterMs`.
+Matching items enter tracking even while creation is in progress. A successful
+create response takes precedence over an inferred id. Conflicts go to review,
+and a late answer reopens tracking unless its id was confirmed ended or covered
+by an operator decision.
+Duplicate references trigger alerts. A previously bound item keeps its renewal
+history and can still be cancelled when its id and reference match. A changed
+description withdraws that binding. A charge from an unproven item under review
+goes to an operator when it can be traced to a single subscription.
+The core tracks possibly billable ids separately in `order.observedIds`.
+A missing item, a failed or incomplete list, and an unknown
+status leave the id open. A terminal read clears that id even if its description
+changed. Any open id blocks `provider_quiet` and another subscription.
+
+After verifying every outstanding id at the provider, an authorized operator can
+call `payments.resolveOrder(subjectId, sequence, ids, { by, note })` on the server.
+Pass the exact outstanding set. For a bound order still missing after an
+`order_missing` alert, pass its id alone. Resolution preserves the binding and
+renewal history. A stale set or blank operator or note returns
+`false`. Success stores the ids, operator, note and time in `order.resolution`
+and ends local tracking without sending a cancellation. Existing paid time remains.
+For older unresolved orders, the next check recovers ids from subscriber-wide
+`order_unresolved` alerts and recorded attempts. Review these conservatively
+because legacy alerts lack a subscription sequence.
+
+Renewal scans write pending rows in batches of at most 500 writes including
+metadata. The last transaction stores the scan and any incomplete-list alert.
+A conflict leaves the scan due for replay. Until a decision is final, scans
+retain all recurring item ids seen for a payment so a replay cannot hide a
+conflict. Only complete listings advance cursors.
