@@ -206,6 +206,25 @@ and the business change together. A handler can be called concurrently or again 
   the latest period if proof took effect before its end, even when recorded later. Apply entitlement updates only in increasing subscription and version
   order. Leave later periods and newer subscriptions alone.
 
+### Resuming automatic renewal
+
+After a user cancellation, show the action when `canResume(subscriber, sub, nowMs)`
+is true. Call `payments.requestResume(subjectId, sequence)` for that authenticated
+subscriber. Requests close one hour before paid time ends, even with sales disabled.
+A true result records intent. Show renewal as pending while `sub.resume` is set.
+Paid access continues without grace until the replacement exists. Another cancellation,
+erasure, reversal of the last period or operator resolution withdraws the request.
+
+Keep running the worker. It verifies cancellation, waits for outstanding creates and
+reads the active method before scheduling the original renewal date. There is no
+immediate charge. Handle `order_failed` if the deadline passes or no method is active.
+Custom subscription providers must implement `activePaymentMethod(customerId)` and
+distinguish a successful null from an unavailable read.
+
+Replaced orders stay in `pastOrders`. Review charges on those items as holds.
+Investigate `order_unexpected` promptly if a retired item may bill again. Its id
+blocks billing clearance until a terminal read. Existing documents need no migration.
+
 ### Standing order review
 
 An admitted renewal updates `subscription.paymentMethodId` when the provider reports a

@@ -40,7 +40,8 @@ export async function checkLedger(w: SubscriptionWorld) {
       assert.equal(made.payment.currency, sub.plan.currency);
       if (period === 0) assert(made.references.includes(c.reference));
       else {
-        assert.equal(w.orderIds.get(made.payment.paymentId), order?.recurringItemId);
+        const itemId = w.orderIds.get(made.payment.paymentId);
+        assert(itemId && (order?.recurringItemId === itemId || sub.pastOrders?.some(o => o.recurringItemId === itemId)));
         const at = Date.parse(made.payment.date!);
         if (sub.stop) assert(at < sub.stop.atMs);
         // All stories start on January 15. Scheduled charges and retries are in the morning.

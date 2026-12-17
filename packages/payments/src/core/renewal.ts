@@ -1,3 +1,4 @@
+import { pastItem } from './resume.js';
 import { available, priceMismatch, type HoldRefusal } from './holds.js';
 import { normalizePayment, initialBalance } from './reversals.js';
 import { alertEffect } from './effects.js';
@@ -36,6 +37,7 @@ function judge(s: Subscriber, sub: Subscription, evidence: RenewalEvidence, peri
   const terms = order.terms!;
   const at = instant(p.date);
   if (lookup.shown !== 'succeeded') return 'unclear';
+  if ([...recurringItemIds, ...lookup.recurringItemIds].some(id => pastItem(sub, id))) return 'unclear';
   if (!order.recurringItemId || !recurringItemIds.includes(order.recurringItemId)) return 'unclear';
   if (tooLate(s, sub, at)) return 'late';
   if (sub.stop && (at === null || instant(listed.payment.date) !== at)) return 'unclear';
@@ -62,7 +64,8 @@ function renewalCandidates(customers: Subscriber[], { customerId, recurringItemI
   const subscriptions = customers.flatMap(s =>
     s.subscriptions.flatMap(sub => sub.customerId === customerId && sub.order?.terms ? [{ s, sub, order: sub.order }] : [])
   );
-  const bound = subscriptions.filter(({ order }) => order.recurringItemId && recurringItemIds.includes(order.recurringItemId));
+  const bound = subscriptions.filter(({ sub, order }) =>
+    recurringItemIds.some(id => id === order.recurringItemId || pastItem(sub, id)));
   if (bound.length) return bound;
   // An observed id can route a payment to review. Only a binding can authorize a grant.
   return subscriptions.filter(({ order }) =>

@@ -136,6 +136,7 @@ export class Sumit extends World {
       item.providerStatus = 9;
       return this.loseCancel ? providerError('unknown_outcome', 'timeout') : providerOk({});
     },
+    activePaymentMethod: async () => providerOk(this.activeMethodId),
     listOrders: async (customer) => providerOk(this.items.filter((i) => i.terms.customerId === customer).map((i) => ({ ...i }))),
     listPayments: async (from, through) => {
       this.windows.push([from, through]);

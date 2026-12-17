@@ -1,5 +1,6 @@
 import { alertItem, observe } from './observe.js';
-import { activeBinding, blocksBillingClearance, observedIds } from './order-review.js';
+import { planResume, refreshMethod, reviewItems, mustConfirmEnd } from './resume.js';
+import { activeBinding, blocksBillingClearance, observedIds, pastMayBill } from './order-review.js';
 import { recordAnswer } from './checkout.js';
 import { newEffect } from './effects.js';
 import { alert, due, edit, firstPayment, publish, stop, type Change } from './lifecycle.js';
@@ -19,6 +20,7 @@ export interface SubscriberRead {
   attempts: ProviderAttempt[];
   orders: OrderRead[];
   quietEmitted: boolean;
+  activeMethod?: { customerId: string; id: string | null };
 }
 
 function scheduleRead(order: StandingOrder, now: number) {
@@ -73,6 +75,7 @@ export function canSendCreate(s: Subscriber, attempt: ProviderAttempt, now: numb
       (sub) =>
         sub.status === 'live' &&
         !sub.stop &&
+        !pastMayBill(s, sub, now) &&
         sub.order?.state === 'creating' &&
         sub.order.attemptKeys.at(-1) === attempt.id &&
         sub.order.terms!.dateStart > israelDate(now)
@@ -85,20 +88,16 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
   const s = change.subscriber;
   s.nextCheckAtMs = null;
   let quiet = true;
+  let methodCustomerId: string | null = null;
   let attempt: ProviderAttempt | null = null;
   let relistFromMs: number | null = null;
-  for (const { customerId, items } of read.orders) {
-    for (const item of items) {
-      if (!s.subscriptions.some((sub) => sub.customerId === customerId && sub.order?.terms?.reference === item.description))
-        alertItem(change, 'order_unexpected', item.id, now);
-    }
-  }
+  reviewItems(change, read, now);
   for (const sub of s.subscriptions) {
     const checkout = read.checkouts.find((c) => c.id === sub.firstCheckoutId)!;
     firstPayment(change, sub, checkout, read.facts, now);
     if (sub.status === 'awaiting_first_payment') quiet = false;
-    const order = sub.order;
-    if (!order) continue;
+    if (!sub.order) continue;
+    let order = sub.order;
     if (!order.observedIds) {
       const ids = new Set(observedIds(before, order));
       if (order.state === 'unresolved') {
@@ -114,6 +113,13 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
       order.state = 'unresolved';
       alert(change, 'order_unresolved', order.terms!.reference, now, sub);
     }
+    if (list && mustConfirmEnd(sub)) {
+      observe(change, sub, list, read.attempts, now);
+      if (activeBinding(order)) {
+        order.retryAtMs = now;
+        alertItem(change, 'order_unexpected', order.recurringItemId!, now, sub);
+      }
+    }
     const earlyMatch = order.state === 'creating' && list?.items.some(item => item.description === order.terms!.reference);
     if (earlyMatch || order.state === 'unresolved' || order.state === 'exists') {
       const lost = order.recurringItemId === null;
@@ -128,15 +134,22 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
         alert(change, 'order_failed', `Unpaid ${order.terms!.reference}`, now, sub);
       }
     }
+    const resuming = !!sub.resume;
+    if (resuming) {
+      methodCustomerId = planResume(change, sub, read, now);
+      order = sub.order!;
+    }
     if (sendOrders && order.retryAtMs !== null && order.retryAtMs <= now && !attempt) {
       const verified = list?.items.some(item => item.id === order.recurringItemId && item.description === order.terms!.reference);
+      if (order.state === 'wanted' && sub.pastOrders?.length && !resuming) methodCustomerId = refreshMethod(change, sub, read, now);
       if (order.state === 'unresolved' && !verified) order.retryAtMs = order.nextReadAtMs;
-      else attempt = begin(change, sub, now, policy);
+      else if (order.retryAtMs !== null && order.retryAtMs <= now) attempt = begin(change, sub, now, policy);
     }
     due(s, order.retryAtMs);
     due(s, order.nextReadAtMs);
     publish(change, sub, now, policy);
-    if (blocksBillingClearance(s, order, now)) quiet = false;
+    if (blocksBillingClearance(s, sub, now)) quiet = false;
+    if (pastMayBill(s, sub, now)) due(s, now + DAY);
     if (order.quietAfterMs !== null && now <= order.quietAfterMs) {
       quiet = false;
       if (s.erasedAtMs !== null) due(s, order.quietAfterMs + 1);
@@ -147,7 +160,7 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
     if (quiet) change.writes.push(newEffect(`provider_quiet:${s.id}`, { kind: 'provider_quiet', subjectId: s.id }, now));
     else due(s, now + DAY);
   }
-  return { ...change, attempt, relistFromMs };
+  return { ...change, attempt, relistFromMs, methodCustomerId };
 }
 
 export function orderAnswer(
@@ -159,11 +172,23 @@ export function orderAnswer(
 ) {
   const change = edit(before);
   const s = change.subscriber;
-  const sub = s.subscriptions.find((sub) => sub.order?.attemptKeys.includes(attempt.id))!;
-  const order = sub.order!;
-  const create = attempt.operation === 'create_order';
+  const sub = s.subscriptions.find((sub) => sub.order?.attemptKeys.includes(attempt.id));
   const answered = recordAnswer(attempt, answer, now);
   change.writes.push(answered);
+  if (!sub) {
+    const past = s.subscriptions.flatMap(x => x.pastOrders ?? []).find(o => o.attemptKeys.includes(attempt.id));
+    if (past && attempt.operation === 'create_order') {
+      const id = answered.providerIds.recurringItemId;
+      if (id && id !== past.recurringItemId && !past.endedIds?.includes(id)) {
+        past.observedIds = [...new Set([...(past.observedIds ?? []), id])];
+        alertItem(change, 'order_unexpected', id, now);
+        due(s, now);
+      }
+    }
+    return change;
+  }
+  const order = sub.order!;
+  const create = attempt.operation === 'create_order';
   if (!create && !activeBinding(order)) return change;
   const observed = observedIds(before, order);
   if (create && (observed.length || order.recurringItemId || order.state === 'ended')) {

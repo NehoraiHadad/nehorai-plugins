@@ -3,7 +3,7 @@ import { available, checkoutRefusal, type HoldResult } from './holds.js';
 import { closeUndelivered, finishBlocked, reportLateDelivery } from './delivery.js';
 import { manualRefunds, remindOperators } from './refunds.js';
 import { fullyReversed, readPayment, type RefundHandlers } from './reversals.js';
-import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestErasure, resolveOrder, resolveOwed, type Change } from './lifecycle.js';
+import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestResume, requestErasure, resolveOrder, resolveOwed, type Change } from './lifecycle.js';
 import { retryOrder } from './orders.js';
 import { admitHeld, type Override } from './renewal.js';
 import { startScan } from './scan.js';
@@ -471,6 +471,16 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         const failed = await storage.get('attempt', attemptId);
         return s && failed && retryOrder(s, failed, now());
       }),
+    requestResume: (subjectId: string, sequence: number) => {
+      // A commit retry may take back only the stop this request first saw, never a later cancel.
+      let requested: number | undefined;
+      return updateSubscriber(subjectId, async (s) => {
+        const stop = s?.subscriptions[sequence - 1]?.stop;
+        const at = stop?.withdrawnAtMs ?? stop?.atMs;
+        requested ??= at;
+        return s && at === requested ? requestResume(s, sequence, now(), subscriptions!.policy) : null;
+      });
+    },
     requestCancel: (subjectId: string, sequence: number, by: 'user' | 'admin', reason: string) => stop(subjectId, { sequence, by, reason }),
     requestErasure: (subjectId: string) => stop(subjectId),
   };

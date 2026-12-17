@@ -85,6 +85,13 @@ server. Call `billing.getCustomerPageUrl(customerId)` and redirect that subscrib
 the URL. SUMIT stores the active method on the customer, so replacing it affects **all**
 their standing orders. The core records the method on each subscription at renewal.
 
+To undo a user cancellation, call `payments.requestResume(subjectId, sequence)`
+more than an hour before paid time ends. SUMIT cancellation is final. The worker
+verifies it and schedules a replacement for the original renewal date without
+charging now. It calls `billing.getActivePaymentMethodId(customerId)` before
+creation because supplying an older id can reactivate that card for the customer.
+Only the active id or an explicit null leaves the successful lookup.
+
 Schedule `runDue({ deadlineMs, limit })` even when sales are disabled. It checks standing
 orders and reconciles charges. A payment returned during a future-dated create leaves the
 outcome uncertain. The core keeps the returned IDs, watches the order and checks payments

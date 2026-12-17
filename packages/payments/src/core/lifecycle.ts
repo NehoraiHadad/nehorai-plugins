@@ -4,7 +4,7 @@ import { cancelCheckout, openCheckout, type OpenCheckoutInput } from './checkout
 import { alertEffect, newEffect, subscriptionIds } from './effects.js';
 import { DAY, HOUR, instant, periodEnd, scheduleFor } from './periods.js';
 import { paymentKey, type Alert, type Checkout, type PaymentFact, type PaymentsRecord, type ProviderAccount } from './records.js';
-import type { Owed, Plan, Stop, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
+import type { OrderTerms, Owed, Plan, StandingOrder, Stop, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
 
 interface Subject {
   app: string;
@@ -67,7 +67,7 @@ export function openSubscription(
     !input.salesEnabled ||
     before.erasedAtMs !== null ||
     before.subscriptions.some((sub) => sub.status !== 'ended') ||
-    before.subscriptions.some(({ order }) => order && blocksBillingClearance(before, order, nowMs))
+    before.subscriptions.some((sub) => blocksBillingClearance(before, sub, nowMs))
   )
     return null;
   const { amountMinor, currency, details } = plan;
@@ -144,6 +144,11 @@ export function grant(change: Change, sub: Subscription, key: string, index: num
 }
 
 export function stop(sub: Subscription, reason: Stop) {
+  const alreadyStopped = !!sub.stop;
+  // Keep the first stop time, which decides what later charges owe, and mark the withdrawal.
+  if (sub.resume) sub.stop = { ...reason, atMs: sub.stop!.atMs, withdrawnAtMs: reason.atMs };
+  else if (reason.by === 'admin' && sub.stop?.by === 'user') sub.stop = { ...reason, atMs: sub.stop.atMs };
+  if (sub.resume) sub.resume = null;
   sub.stop ??= reason;
   const order = sub.order;
   if (!order) return;
@@ -151,11 +156,11 @@ export function stop(sub: Subscription, reason: Stop) {
     order.state = 'never';
     order.retryAtMs = null;
   }
-  if (activeBinding(order) && order.retryAtMs === null) order.retryAtMs = reason.atMs;
+  if (!alreadyStopped && activeBinding(order) && order.retryAtMs === null) order.retryAtMs = reason.atMs;
 }
 
 function stopAndPublish(change: Change, sub: Subscription, reason: Stop, policy: SubscriptionPolicy) {
-  if (!sub.stop) stop(sub, reason);
+  stop(sub, reason);
   due(change.subscriber, reason.atMs);
   publish(change, sub, reason.atMs, policy);
 }
@@ -178,10 +183,28 @@ export function resolveOrder(before: Subscriber, sequence: number, ids: string[]
   return change;
 }
 
+export function canResume(s: Subscriber, sub: Subscription, now: number): boolean {
+  const last = sub.periods.at(-1);
+  return s.erasedAtMs === null && sub.status === 'live' && sub.stop?.by === 'user' && !sub.resume &&
+    !!last && last.reversedAtMs === undefined && !!sub.schedule && !!sub.customerId &&
+    !!sub.order?.terms && !sub.order.resolution && sub.paidEndMs !== null && now < sub.paidEndMs - HOUR;
+}
+
+export function requestResume(before: Subscriber, sequence: number, now: number, policy: SubscriptionPolicy) {
+  const change = edit(before);
+  const sub = change.subscriber.subscriptions[sequence - 1];
+  if (!sub || !canResume(before, sub, now)) return null;
+  sub.resume = { atMs: now };
+  due(change.subscriber, now);
+  publish(change, sub, now, policy);
+  return change;
+}
+
 export function requestCancel(before: Subscriber, sequence: number, by: 'user' | 'admin', reason: string, now: number, policy: SubscriptionPolicy) {
   const change = edit(before);
   const sub = change.subscriber.subscriptions[sequence - 1];
-  if (!sub || sub.stop || sub.status === 'ended') return null;
+  if (!sub || sub.status === 'ended') return null;
+  if (sub.stop && !sub.resume && !(by === 'admin' && sub.stop.by === 'user')) return null;
   stopAndPublish(change, sub, { by, reason, atMs: now }, policy);
   return change;
 }
@@ -263,7 +286,11 @@ export function firstPayment(change: Change, sub: Subscription, checkout: Checko
         }
       : null;
   if (!customerId || !paymentMethodId) alert(change, 'order_failed', `No saved method or customer for ${key}`, now, sub);
-  sub.order = {
+  sub.order = newOrder(terms, now);
+}
+
+export function newOrder(terms: OrderTerms | null, now: number): StandingOrder {
+  return {
     terms,
     state: terms ? 'wanted' : 'never',
     attemptKeys: [],

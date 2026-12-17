@@ -67,6 +67,7 @@ export async function applyReversal(
   const sub = s.subscriptions[link.sequence - 1];
   const period = sub.periods.find((p) => p.paymentKey === fact.id);
   if (period && period.reversedAtMs === undefined) {
+    if (period === sub.periods.at(-1) && sub.resume) sub.resume = null;
     period.reversedAtMs = r.proof!.effectiveAtMs;
     if (sub.status === 'live' && period === sub.periods.at(-1) && period.reversedAtMs < sub.paidEndMs!) {
       stop(sub, { by: 'system', reason: 'reversed', atMs: now });

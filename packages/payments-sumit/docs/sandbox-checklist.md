@@ -124,6 +124,15 @@ Assumed today: `beginCheckout` moves no money and is safe to repeat (`idempotenc
       whatever else is listed. Without it, any other item keeps the answer `unknown`: a person may
       have edited a description in SUMIT.
 
+- [x] 2026-12-17. Treat `recurring/cancel` as final. We never use `recurring/update`.
+  Creating with an old `PaymentMethod.ID` reactivates that card. Before resuming,
+  POST `/billing/paymentmethods/getforcustomer/` with `{ Customer: { ID }, IncludeInactive: false }`.
+  Data has `PaymentMethod` (an object with ID, CustomerID, CreditCard_* and DirectDebit_*
+  fields and Type 1, or null) and `InactivePaymentMethods: null`. Unknown customer 1
+  returns Data null, Status 1 and UserErrorMessage "Invalid Customer ID: 1".
+  Never record this raw response. It contains card tokens and a citizen id. Use only
+  synthetic fixtures and retain only the method id after matching the customer.
+
 ## 3. 3-D Secure
 
 - [ ] Does the hosted billing page perform 3-D Secure (with a 3DS test card)? On the approved

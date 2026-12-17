@@ -1,6 +1,7 @@
+import { pastItem, mustConfirmEnd } from './resume.js';
 import { activeBinding } from './order-review.js';
 import { providerError } from '../types/provider-result.js';
-import { canSendCreate, checkSubscriber, orderAnswer, type OrderRead } from './orders.js';
+import { canSendCreate, checkSubscriber, orderAnswer, type OrderRead, type SubscriberRead } from './orders.js';
 import { decidePayment } from './renewal.js';
 import { paymentKey, type Checkout, type ProviderAccount, type ProviderAttempt } from './records.js';
 import { scanPayments, scanWindows, startScan } from './scan.js';
@@ -74,7 +75,8 @@ export function subscriptionWorker(
       // A list may have inferred success and even started a cancellation meanwhile.
       if (!stored) return;
       const authoritative = create && answer.ok;
-      if (!authoritative && (!active || stored.state !== 'sent')) return;
+      const past = latest.subscriptions.some(sub => sub.pastOrders?.some(o => o.attemptKeys.includes(attempt.id)));
+      if (!past && !authoritative && (!active || stored.state !== 'sent')) return;
       const { writes } = orderAnswer(latest, stored, answer, now(), policy);
       if (await storage.commit(writes)) return;
     }
@@ -102,8 +104,9 @@ export function subscriptionWorker(
       const order = sub.order;
       if (!order) continue;
       for (const key of order.attemptKeys) attempts.push((await storage.get('attempt', key))!);
+      if (sub.pastOrders?.some(o => o.observedIds?.length)) customers.add(sub.customerId!);
       const verifyCancel = order.state === 'unresolved' && order.retryAtMs !== null && order.retryAtMs <= now();
-      if (verifyCancel || (order.nextReadAtMs !== null && order.nextReadAtMs <= now())) customers.add(sub.customerId!);
+      if (verifyCancel || mustConfirmEnd(sub) || (order.nextReadAtMs !== null && order.nextReadAtMs <= now())) customers.add(sub.customerId!);
     }
     for (const customerId of customers) {
       const readAtMs = now();
@@ -114,7 +117,18 @@ export function subscriptionWorker(
       }
     }
     const quietEmitted = !!(await storage.get('effect', `provider_quiet:${s.id}`));
-    const decision = checkSubscriber(s, { checkouts, facts, attempts, orders, quietEmitted }, now(), policy, sendOrders);
+    const read: SubscriberRead = { checkouts, facts, attempts, orders, quietEmitted };
+    let decision = checkSubscriber(s, read, now(), policy, sendOrders);
+    // Preview the observation before reading a card. Only the final decision is committed.
+    const { methodCustomerId: customerId } = decision;
+    if (sendOrders && customerId) {
+      const result = await provider.activePaymentMethod(customerId);
+      if (result.ok) {
+        onRead?.(account);
+        read.activeMethod = { customerId, id: result.value };
+      }
+      decision = checkSubscriber(s, read, now(), policy, sendOrders);
+    }
     if (decision.relistFromMs !== null) {
       const scan = (await storage.get('scan', scanId))!;
       decision.writes.push({
@@ -135,7 +149,7 @@ export function subscriptionWorker(
   async function decide(p: PendingPayment) {
     const { customerId } = p;
     let customers = await storage.subscribersByCustomer(account, customerId);
-    if (p.recurringItemIds.some((id) => !customers.some((s) => s.subscriptions.some((sub) => sub.order?.recurringItemId === id)))) {
+    if (p.recurringItemIds.some((id) => !customers.some((s) => s.subscriptions.some((sub) => sub.order?.recurringItemId === id || pastItem(sub, id))))) {
       for (const s of customers) await check(s, customerId);
       customers = await storage.subscribersByCustomer(account, customerId);
     }

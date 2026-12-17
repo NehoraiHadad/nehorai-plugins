@@ -272,3 +272,33 @@ describe('account payments', () => {
     });
   });
 });
+
+describe('active payment method', () => {
+  it('reads only the active id and sends an exact customer id', async () => {
+    const method = { ID: 55, CustomerID: 123, Type: 1, CreditCard_Token: 'fake-token', CreditCard_CitizenID: 'fake-citizen' };
+    const f = setup(reply(envelope({ PaymentMethod: method, InactivePaymentMethods: null })));
+    expect(await f.provider.activePaymentMethod('123')).toEqual({ ok: true, value: '55' });
+    expect(String(f.send.mock.calls[0][0])).toMatch(/\/billing\/paymentmethods\/getforcustomer\/$/);
+    expect(JSON.parse(await f.body())).toMatchObject({ Customer: { ID: 123 }, IncludeInactive: false });
+  });
+
+  it('distinguishes an explicit null from malformed or foreign methods', async () => {
+    const read = (data: Record<string, unknown>) => setup(reply(envelope(data))).billing.getActivePaymentMethodId('123');
+    expect(await read({ PaymentMethod: null, InactivePaymentMethods: null })).toEqual({ ok: true, value: null });
+    for (const PaymentMethod of [undefined, [], 1, { ID: 11 }, { CustomerID: 123 }, { CustomerID: 123, ID: '55' },
+      { ID: 55, CustomerID: 1, CreditCard_Token: 'fake-token' }]) {
+      const result = await read({ PaymentMethod });
+      expect(result).toMatchObject({ ok: false, error: { kind: 'unavailable' } });
+      expect(JSON.stringify(result)).not.toContain('fake-token');
+    }
+  });
+
+  it('rejects invalid ids locally and suppresses provider error text', async () => {
+    const f = setup(reply({ Status: 1, Data: null, UserErrorMessage: 'fake-sensitive', TechnicalErrorDetails: null }));
+    expect(await f.provider.activePaymentMethod('0')).toMatchObject({ ok: false, error: { kind: 'invalid_request' } });
+    expect(f.send).not.toHaveBeenCalled();
+    const result = await f.provider.activePaymentMethod('1');
+    expect(result).toMatchObject({ ok: false, error: { kind: 'rejected', providerCode: '1' } });
+    expect(JSON.stringify(result)).not.toContain('fake-sensitive');
+  });
+});

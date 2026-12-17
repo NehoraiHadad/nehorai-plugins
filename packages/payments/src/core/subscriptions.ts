@@ -48,6 +48,8 @@ export interface Stop {
   by: 'user' | 'admin' | 'system' | 'erasure' | 'customer_at_sumit';
   reason: string;
   atMs: number;
+  /** When a pending resume of this stop was withdrawn. */
+  withdrawnAtMs?: number;
 }
 
 export interface Subscription {
@@ -65,6 +67,8 @@ export interface Subscription {
   entitledUntilMs: number | null;
   order: StandingOrder | null;
   stop: Stop | null;
+  resume?: { atMs: number } | null;
+  pastOrders?: StandingOrder[];
 }
 
 export interface Owed {
@@ -167,6 +171,7 @@ export interface SubscriptionProvider {
   cancelOrder(recurringItemId: string, customerId: string): Promise<OrderResult<Record<string, string>>>;
   /** Return all items. An incomplete read cannot prove a unique reference. */
   listOrders(customerId: string): Promise<ReadResult<RecurringItem[]>>;
+  activePaymentMethod(customerId: string): Promise<ReadResult<string | null>>;
   listPayments(fromMs: number, throughMs: number): Promise<ReadResult<Listing<RenewalRow>>>;
   getPayment(pending: PendingPayment): Promise<ReadResult<RenewalLookup>>;
 }

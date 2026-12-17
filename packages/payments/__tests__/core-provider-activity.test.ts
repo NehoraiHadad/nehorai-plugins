@@ -176,7 +176,7 @@ it('counts a successful subscription scan even with checkout sales disabled', as
       account, salesEnabled: false,
       policy: { graceDays: 3, endUnpaidAfterDays: 10, requestTimeoutMs: 5000, maxRunMs: minute },
       provider: {
-        createOrder: unused, cancelOrder: unused, listOrders: unused, getPayment: unused,
+        createOrder: unused, cancelOrder: unused, listOrders: unused, activePaymentMethod: unused, getPayment: unused,
         async listPayments() { return providerOk({ items: [], complete: true }); },
       },
     },

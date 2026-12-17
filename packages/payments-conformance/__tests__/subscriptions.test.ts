@@ -219,3 +219,21 @@ describe('a charge before the stop, judged after the subscription ended', () => 
     await checkLedger(w);
   });
 });
+
+it('keeps February paid and renews once in March after replacing the order', async () => {
+  const w = new SubscriptionWorld(new InMemoryPaymentsStorage());
+  await w.start();
+  w.advance(february);
+  await w.drain();
+  await w.runtime().requestCancel('buyer', 1, 'user', 'stop');
+  w.activeMethodId = '33';
+  expect(await w.runtime().requestResume('buyer', 1)).toBe(true);
+  await w.drain();
+  expect(w.creates[1]).toMatchObject({ dateStart: '2026-03-15', paymentMethodId: '33' });
+  expect(w.made).toHaveLength(2);
+  w.advance(march);
+  await w.drain();
+  expect(w.made).toHaveLength(3);
+  expect((await w.first()).periods).toHaveLength(3);
+  await checkLedger(w);
+});

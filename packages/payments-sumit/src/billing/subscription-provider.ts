@@ -62,6 +62,14 @@ export function createSumitSubscriptionProvider(billing: SumitBilling): Subscrip
       }
     },
 
+    async activePaymentMethod(customerId) {
+      try {
+        return await billing.getActivePaymentMethodId(customerId);
+      } catch {
+        return providerError('unavailable', 'SUMIT active payment method lookup failed');
+      }
+    },
+
     async listOrders(customerId) {
       try {
         const result = await billing.listRecurringForCustomer({ id: customerId });
