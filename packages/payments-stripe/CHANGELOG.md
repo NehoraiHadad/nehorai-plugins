@@ -1,5 +1,12 @@
 # @nehorai/payments-stripe
 
+## 0.2.6
+
+### Patch Changes
+
+- Updated dependencies [035300b]
+  - @nehorai/payments@0.10.0
+
 ## 0.2.5
 
 ### Patch Changes

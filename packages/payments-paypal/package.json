@@ -1,6 +1,6 @@
 {
   "name": "@nehorai/payments-paypal",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "PayPal (Orders v2) payment provider adapter for @nehorai/payments",
   "type": "module",
   "main": "./dist/index.cjs",
