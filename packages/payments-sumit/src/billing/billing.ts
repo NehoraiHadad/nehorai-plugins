@@ -20,7 +20,7 @@ import { snapshot } from './plain.js';
 import { withoutSecret } from './secret.js';
 import { readListing, indexCheckouts, accountListing, timeOf } from './listing.js';
 import { readPayment } from './payment.js';
-import { CURRENCY_CODE } from './read.js';
+import { CURRENCY_CODE, idText } from './read.js';
 import { judgeRecurringCharge, readRecurringItem } from './recurring.js';
 import { RawAmount, RawId, callSumit, type SumitTransportConfig } from './transport.js';
 import {
@@ -47,6 +47,8 @@ export const SUMIT_BILLING_ENDPOINTS = Object.freeze({
   BEGIN_CHECKOUT: '/billing/payments/beginredirect/',
   /** swagger `Payments_Get_Request` → Data.Payment */
   GET_PAYMENT: '/billing/payments/get/',
+  /** Data.PaymentMethod.ID */
+  GET_ACTIVE_PAYMENT_METHOD: '/billing/paymentmethods/getforcustomer/',
   /** Data.CustomerHistoryURL */
   GET_CUSTOMER_PAGE_URL: '/accounting/customers/getdetailsurl/',
   /** swagger `Payments_List_Request` → Data.Payments, Data.HasNextPage (pages of 1000) */
@@ -384,6 +386,26 @@ export class SumitBilling {
   /** One payment (`/billing/payments/get/`), read whole; `unavailable` when it cannot be. */
   async getPayment(paymentId: string): Promise<ReadResult<SumitBillingPayment>> {
     return this.hide(await this.getPaymentUnsafe(paymentId));
+  }
+
+  /** Read only the active id. The rest of this response contains sensitive card and identity data. */
+  async getActivePaymentMethodId(customerId: string): Promise<ReadResult<string | null>> {
+    if (!isId(customerId)) return invalid('customerId must be a positive integer id, as a string');
+    const r = await callSumit(this.transport, 'read', SUMIT_BILLING_ENDPOINTS.GET_ACTIVE_PAYMENT_METHOD, {
+      Customer: { ID: new RawId(customerId) },
+      IncludeInactive: false,
+    });
+    if (!r.ok) return providerError(r.error.kind, 'SUMIT active payment method lookup failed', {
+      providerCode: r.error.providerCode,
+      httpStatus: r.error.httpStatus,
+    });
+    const method = r.value instanceof JsonObject ? field(r.value, 'PaymentMethod') : undefined;
+    if (method === null) return providerOk(null);
+    if (method instanceof JsonObject && idText(field(method, 'CustomerID')) === customerId) {
+      const id = idText(field(method, 'ID'));
+      if (id) return providerOk(id);
+    }
+    return providerError('unavailable', 'Invalid SUMIT active payment method');
   }
 
   /** Bearer link for the authenticated customer's history and card replacement. Never log it. */

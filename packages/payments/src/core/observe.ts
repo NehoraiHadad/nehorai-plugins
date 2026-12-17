@@ -80,7 +80,7 @@ export function observe(change: Change, sub: Subscription, read: OrderRead, atte
       order.state = outstanding.size ? 'unresolved' : 'ended';
       if (!outstanding.size) {
         order.nextReadAtMs = null;
-        stop(sub, { by: 'system', reason: 'orders ended', atMs: now });
+        if (!sub.stop) stop(sub, { by: 'system', reason: 'orders ended', atMs: now });
       }
       return;
     }
@@ -108,7 +108,8 @@ export function observe(change: Change, sub: Subscription, read: OrderRead, atte
     order.nextReadAtMs = null;
     if (!sub.stop) stop(sub, { by: item.providerStatus === 13 ? 'customer_at_sumit' : 'system', reason: 'order ended', atMs: stoppedAtMs });
   } else if (foundLate || (binding && (sub.stop || sub.status === 'ended'))) {
-    stop(sub, { by: 'system', reason: 'late order', atMs: stoppedAtMs });
+    if (sub.stop) order.retryAtMs ??= stoppedAtMs;
+    else stop(sub, { by: 'system', reason: 'late order', atMs: stoppedAtMs });
   }
   if (outstanding.size) order.state = 'unresolved';
 }

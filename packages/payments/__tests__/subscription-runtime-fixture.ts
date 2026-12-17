@@ -17,10 +17,12 @@ export function setup(recovery = true) {
   const delivered = new Map<string, GrantResult>();
   const state = { erased: false, last: -1, saveCard: false };
   const provider: SubscriptionProvider = {
+    activePaymentMethod: async () => providerOk('current'),
     async createOrder(terms) {
       calls.push(terms.reference);
-      items.push({ ...item, description: terms.reference });
-      return providerOk({ recurringItemId: 'r' });
+      const id = items.length ? 'r' + items.length : 'r';
+      items.push({ ...item, id, description: terms.reference });
+      return providerOk({ recurringItemId: id });
     },
     async cancelOrder(id, customerId) {
       expect(customerId).toBe('c');

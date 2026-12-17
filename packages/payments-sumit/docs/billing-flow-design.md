@@ -30,6 +30,12 @@ the built adapter). Swagger: the copy published on 2026-12-14.
    the active one (live fact below). The 2026-12-14 swagger says of `Typed.PaymentMethod.ID`:
    "When positive, supported operations select/reactivate that saved method".
 5. **Cancel**: `recurring/cancel` (`Customer`, `RecurringCustomerItemID`).
+6. **Resume** (2026-12-17): finish cancellation and verify terminal status before
+   replacing the order. Never use `recurring/update`. Read the active method via
+   `/billing/paymentmethods/getforcustomer/` immediately before creation and on retries.
+   An old id reactivates that card. An unreadable result waits, an explicit null
+   stops the request and alerts. Use a fresh reference ending in `-r1`, `-r2`, etc.
+   and the Israel calendar date of paid expiry. Preserve previous ids for review.
 
 ## Interface (`SumitBilling`, `src/billing/billing.ts`)
 
@@ -40,6 +46,8 @@ readCheckoutReturn(query: URLSearchParams | string)
   : { paymentId: string | null; customerId: string | null; reference: string | null }  // untrusted hint
 getPayment(paymentId)
   : Promise<ReadResult<SumitBillingPayment>>            // the whole payment, read closed
+getActivePaymentMethodId(customerId: string)
+  : Promise<ReadResult<string | null>>                 // active id for this customer only
 getCustomerPageUrl(customerId: string)
   : Promise<ReadResult<string>>                        // hosted customer history and card replacement
 findPaymentsByReference(reference, { from, to, maxPages? })

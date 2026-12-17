@@ -112,6 +112,7 @@ runConformance(
     },
     reads: {
       beginCheckout: (f) => client(f).beginCheckout(checkout),
+      getActivePaymentMethodId: (f) => client(f).getActivePaymentMethodId(CUSTOMER_ID),
       getCustomerPageUrl: (f) => client(f).getCustomerPageUrl(CUSTOMER_ID),
       getPayment: (f) => client(f).getPayment('2756977053'),
       findPaymentsByReference: (f) => client(f).findPaymentsByReference(REFERENCE, window),
