@@ -187,7 +187,11 @@ export function orderAnswer(
       order.state = answer.ok ? 'exists' : 'unresolved';
       if (answer.ok) order.recurringItemId = answer.value.recurringItemId;
       else alert(change, 'order_unresolved', attempt.id, now, sub);
-      if (sub.stop && answer.ok) order.retryAtMs = now;
+      if (answer.ok) {
+        // An answer may outlive its subscription: an order nobody waits for is cancelled, never left to bill.
+        if (sub.status === 'ended' && !sub.stop) stop(sub, { by: 'system', reason: 'late order', atMs: sub.paidEndMs! });
+        if (sub.stop) order.retryAtMs = now;
+      }
     } else answered.state = 'unknown';
     order.nextReadAtMs = now;
   } else if (answer.error.kind === 'not_sent' || answer.error.kind === 'unauthorized') {

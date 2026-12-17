@@ -96,3 +96,22 @@ it('tracks matching active items even before the create timeout', () => {
   const erased = requestErasure({ ...input, subscriber: early.subscriber, nowMs: now + DAY }, policy)!;
   expect(quiet(recheck(erased.subscriber, read, [], now + DAY))).toBe(false);
 });
+
+it.each([false, true])('cancels an order answered after its subscription ended (new subscription: %s)', resubscribed => {
+  const { subscriber, read, attempt } = activate();
+  const late = feb + 10 * DAY;
+  const gone = recheck(subscriber, read, [], late).subscriber;
+  expect(gone.subscriptions[0]).toMatchObject({ status: 'ended', stop: null, order: { state: 'unresolved' } });
+  const opened = openSubscription({ ...input, orderId: 'second', subscriber: gone, nowMs: late });
+  expect(opened).not.toBeNull();
+  const before = resubscribed ? opened!.subscriber : gone;
+  const answer = orderAnswer(before, attempt!, providerOk({ recurringItemId: item.id }), late + 1, policy);
+  expect(answer.subscriber.subscriptions[0]).toMatchObject({
+    status: 'ended',
+    stop: { by: 'system', reason: 'late order' },
+    order: { state: 'exists', recurringItemId: item.id, retryAtMs: late + 1 },
+  });
+  const both = { ...read, checkouts: [...read.checkouts, opened!.checkout] };
+  const cancel = recheck(answer.subscriber, both, [item], late + 2).attempt;
+  expect(cancel).toMatchObject({ operation: 'cancel_order', terms: { recurringItemId: item.id } });
+});
