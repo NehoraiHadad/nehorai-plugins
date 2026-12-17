@@ -181,3 +181,42 @@ it('does not send another cancel when the user withdraws intent during verificat
   expect(f.calls).toEqual(['app:sub:buyer.1', 'cancel:r']);
   expect((await f.sub()).resume).toBeNull();
 });
+
+it('reads the old order again after the request and cancels it once more when it came back', async () => {
+  const f = await stopped();
+  f.items[0].status = 'active';
+  f.clock.ms += 1000;
+  await f.resume();
+  await f.sweep();
+  expect(f.calls).toEqual(['app:sub:buyer.1', 'cancel:r', 'cancel:r']);
+  expect(f.alerts).toContain('order_unexpected');
+  await f.sweep();
+  expect(f.items[0].status).toBe('canceled');
+  expect(f.calls.at(-1)).toBe('app:sub:buyer.1-r1');
+});
+
+it('creates nothing while the old order cannot be read again', async () => {
+  const f = await stopped();
+  f.clock.ms += 1000;
+  await f.resume();
+  f.provider.listOrders = async () => providerError('unavailable', 'offline');
+  await f.sweep();
+  expect(f.calls.at(-1)).toBe('cancel:r');
+  expect((await f.subscriber()).nextCheckAtMs).toBe(f.clock.ms + 300_000);
+});
+
+it('a request that lost a commit race never takes back a later cancel', async () => {
+  const f = await stopped();
+  const commit = f.storage.commit.bind(f.storage);
+  let raced = false;
+  f.storage.commit = async writes => {
+    if (raced) return commit(writes);
+    raced = true;
+    expect(await f.resume()).toBe(true);
+    f.clock.ms += 1000;
+    expect(await f.cancel()).toBe(true);
+    return commit(writes);
+  };
+  expect(await f.resume()).toBe(false);
+  expect((await f.sub()).resume).toBeNull();
+});

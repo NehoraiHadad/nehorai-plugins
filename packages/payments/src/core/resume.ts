@@ -14,18 +14,7 @@ export function reviewItems(change: Change, read: SubscriberRead, now: number) {
   for (const { customerId, items } of read.orders) {
     const subs = change.subscriber.subscriptions.filter(sub => sub.customerId === customerId);
     for (const item of items) {
-      const current = subs.find(sub => sub.order?.terms?.reference === item.description);
-      if (current) {
-        const order = current.order!;
-        // A newer live observation invalidates earlier terminal evidence.
-        if (current.resume && ['ended', 'never'].includes(order.state) && recurringMayBill(item.status)) {
-          order.state = 'unresolved';
-          order.observedIds = [item.id];
-          order.nextReadAtMs = now;
-          alertItem(change, 'order_unexpected', item.id, now, current);
-        }
-        continue;
-      }
+      if (subs.some(sub => sub.order?.terms?.reference === item.description)) continue;
       const past = subs
         .flatMap(sub => sub.pastOrders ?? [])
         .find(o => o.terms?.reference === item.description || o.recurringItemId === item.id || o.observedIds?.includes(item.id));
@@ -41,6 +30,11 @@ export function reviewItems(change: Change, read: SubscriberRead, now: number) {
   }
 }
 
+/** An order that ended before the request may have come back since: read it again first. */
+export function unconfirmedEnd({ order, resume }: Subscription) {
+  return !!resume && order?.state === 'ended' && (order.statusReadAtMs === null || order.statusReadAtMs < resume.atMs);
+}
+
 function ready(s: Subscriber, sub: Subscription, read: SubscriberRead, now: number) {
   const order = sub.order!;
   return (
@@ -48,7 +42,7 @@ function ready(s: Subscriber, sub: Subscription, read: SubscriberRead, now: numb
     sub.status === 'live' &&
     now < sub.paidEndMs! &&
     !pastMayBill(s, sub, now) &&
-    (order.state === 'never' || (order.state === 'ended' && order.statusReadAtMs !== null)) &&
+    (order.state === 'never' || (order.state === 'ended' && !unconfirmedEnd(sub))) &&
     !observedIds(s, order).length &&
     (order.quietAfterMs === null || now > order.quietAfterMs) &&
     !read.attempts.some(a => order.attemptKeys.includes(a.id) && a.operation === 'create_order' && (a.state === 'sent' || a.state === 'unknown'))

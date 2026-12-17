@@ -1,4 +1,4 @@
-import { pastItem } from './resume.js';
+import { pastItem, unconfirmedEnd } from './resume.js';
 import { activeBinding } from './order-review.js';
 import { providerError } from '../types/provider-result.js';
 import { canSendCreate, checkSubscriber, orderAnswer, type OrderRead, type SubscriberRead } from './orders.js';
@@ -106,7 +106,7 @@ export function subscriptionWorker(
       for (const key of order.attemptKeys) attempts.push((await storage.get('attempt', key))!);
       if (sub.pastOrders?.some(o => o.observedIds?.length)) customers.add(sub.customerId!);
       const verifyCancel = order.state === 'unresolved' && order.retryAtMs !== null && order.retryAtMs <= now();
-      if (verifyCancel || (order.nextReadAtMs !== null && order.nextReadAtMs <= now())) customers.add(sub.customerId!);
+      if (verifyCancel || unconfirmedEnd(sub) || (order.nextReadAtMs !== null && order.nextReadAtMs <= now())) customers.add(sub.customerId!);
     }
     for (const customerId of customers) {
       const readAtMs = now();

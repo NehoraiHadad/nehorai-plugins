@@ -1,5 +1,5 @@
 import { alertItem, observe } from './observe.js';
-import { planResume, refreshMethod, reviewItems } from './resume.js';
+import { planResume, refreshMethod, reviewItems, unconfirmedEnd } from './resume.js';
 import { activeBinding, blocksBillingClearance, observedIds, pastMayBill } from './order-review.js';
 import { recordAnswer } from './checkout.js';
 import { newEffect } from './effects.js';
@@ -112,6 +112,13 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
     if (order.state === 'creating' && now >= order.nextReadAtMs!) {
       order.state = 'unresolved';
       alert(change, 'order_unresolved', order.terms!.reference, now, sub);
+    }
+    if (list && unconfirmedEnd(sub)) {
+      observe(change, sub, list, read.attempts, now);
+      if (activeBinding(order)) {
+        order.retryAtMs = now;
+        alertItem(change, 'order_unexpected', order.recurringItemId!, now, sub);
+      }
     }
     const earlyMatch = order.state === 'creating' && list?.items.some(item => item.description === order.terms!.reference);
     if (earlyMatch || order.state === 'unresolved' || order.state === 'exists') {

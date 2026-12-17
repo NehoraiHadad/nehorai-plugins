@@ -471,8 +471,15 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         const failed = await storage.get('attempt', attemptId);
         return s && failed && retryOrder(s, failed, now());
       }),
-    requestResume: (subjectId: string, sequence: number) =>
-      updateSubscriber(subjectId, async (s) => s && requestResume(s, sequence, now(), subscriptions!.policy)),
+    requestResume: (subjectId: string, sequence: number) => {
+      // A commit retry may take back only the stop this request first saw, never a later cancel.
+      let stopAtMs: number | undefined;
+      return updateSubscriber(subjectId, async (s) => {
+        const at = s?.subscriptions[sequence - 1]?.stop?.atMs;
+        stopAtMs ??= at;
+        return s && at === stopAtMs ? requestResume(s, sequence, now(), subscriptions!.policy) : null;
+      });
+    },
     requestCancel: (subjectId: string, sequence: number, by: 'user' | 'admin', reason: string) => stop(subjectId, { sequence, by, reason }),
     requestErasure: (subjectId: string) => stop(subjectId),
   };

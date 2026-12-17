@@ -145,8 +145,10 @@ export function grant(change: Change, sub: Subscription, key: string, index: num
 
 export function stop(sub: Subscription, reason: Stop) {
   const alreadyStopped = !!sub.stop;
+  // A withdrawn resume starts a new stop, so a replayed resume request cannot match it.
+  if (sub.resume) sub.stop = reason;
+  else if (reason.by === 'admin' && sub.stop?.by === 'user') sub.stop = { ...reason, atMs: sub.stop.atMs };
   if (sub.resume) sub.resume = null;
-  if (reason.by === 'admin' && sub.stop?.by === 'user') sub.stop = { ...reason, atMs: sub.stop.atMs };
   sub.stop ??= reason;
   const order = sub.order;
   if (!order) return;
