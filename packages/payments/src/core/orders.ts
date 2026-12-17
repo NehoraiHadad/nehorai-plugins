@@ -114,7 +114,8 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
       order.state = 'unresolved';
       alert(change, 'order_unresolved', order.terms!.reference, now, sub);
     }
-    if (order.state === 'unresolved' || order.state === 'exists') {
+    const earlyMatch = order.state === 'creating' && list?.items.some(item => item.description === order.terms!.reference);
+    if (earlyMatch || order.state === 'unresolved' || order.state === 'exists') {
       const lost = order.recurringItemId === null;
       if (list) observe(change, sub, list, read.attempts, now);
       if (lost && order.recurringItemId !== null) {
@@ -158,22 +159,30 @@ export function orderAnswer(
 ) {
   const change = edit(before);
   const s = change.subscriber;
-  const sub = s.subscriptions.find((sub) => sub.order?.attemptKeys.at(-1) === attempt.id)!;
+  const sub = s.subscriptions.find((sub) => sub.order?.attemptKeys.includes(attempt.id))!;
   const order = sub.order!;
   const create = attempt.operation === 'create_order';
   const answered = recordAnswer(attempt, answer, now);
   change.writes.push(answered);
   if (!create && !activeBinding(order)) return change;
   const observed = observedIds(before, order);
-  if (create && (observed.length || order.state === 'ended')) {
-    // A list read can precede the create response. Keep its ownership decision.
-    if (answer.ok && order.state === 'unresolved' && !observed.includes(answer.value.recurringItemId)) {
-      order.observedIds = [...observed, answer.value.recurringItemId];
-      alertItem(change, 'order_unresolved', answer.value.recurringItemId, now, sub);
-    }
-    return change;
-  }
-  if (answer.ok || answered.state === 'unknown') {
+  if (create && (observed.length || order.recurringItemId || order.state === 'ended')) {
+    if (!answer.ok) return change;
+    const id = answer.value.recurringItemId;
+    const bound = order.recurringItemId;
+    if (bound === id || order.resolution?.ids.includes(id)) return change;
+    const pending = new Set(observed);
+    if (bound && order.state === 'exists') pending.add(bound);
+    if (!order.endedIds?.includes(id)) pending.add(id);
+    if (!pending.size) return change;
+    // Withdraw the inferred binding. Only a matching read of the answered id can restore it.
+    order.recurringItemId = null;
+    order.retryAtMs = null;
+    order.state = 'unresolved';
+    order.observedIds = [...pending];
+    order.nextReadAtMs = now;
+    for (const key of pending) alertItem(change, 'order_unresolved', key, now, sub);
+  } else if (answer.ok || answered.state === 'unknown') {
     if (create) {
       order.state = answer.ok ? 'exists' : 'unresolved';
       if (answer.ok) order.recurringItemId = answer.value.recurringItemId;

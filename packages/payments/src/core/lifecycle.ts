@@ -164,8 +164,10 @@ export function resolveOrder(before: Subscriber, sequence: number, ids: string[]
   const change = edit(before);
   const sub = change.subscriber.subscriptions[sequence - 1];
   const order = sub?.order;
-  if (order?.state !== 'unresolved' || !by.trim() || !note.trim()) return null;
-  const pending = observedIds(before, order);
+  if (!order || !by.trim() || !note.trim()) return null;
+  const pending = order.state === 'exists' && order.missing && order.recurringItemId
+    ? [order.recurringItemId]
+    : order.state === 'unresolved' ? observedIds(before, order) : [];
   if (!pending.length || pending.length !== ids.length || !pending.every(id => ids.includes(id))) return null;
   order.retryAtMs = null;
   order.resolution = { ids: pending, by, note, atMs: now };

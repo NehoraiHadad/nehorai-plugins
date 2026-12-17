@@ -71,8 +71,11 @@ export function subscriptionWorker(
       const latest = (await storage.get('subscriber', subjectId))!;
       const active = latest.subscriptions.find((s) => s.order?.attemptKeys.at(-1) === attempt.id);
       const stored = await storage.get('attempt', attempt.id);
-      if (!active || stored?.state !== 'sent') return;
-      const { writes } = orderAnswer(latest, attempt, answer, now(), policy);
+      // A list may have inferred success and even started a cancellation meanwhile.
+      if (!stored) return;
+      const authoritative = create && answer.ok;
+      if (!authoritative && (!active || stored.state !== 'sent')) return;
+      const { writes } = orderAnswer(latest, stored, answer, now(), policy);
       if (await storage.commit(writes)) return;
     }
     throw new Error(`Could not record answer for ${attempt.id}`);

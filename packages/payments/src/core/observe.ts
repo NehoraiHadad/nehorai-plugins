@@ -19,6 +19,7 @@ function mismatch(order: StandingOrder, item: RecurringItem) {
 function resolveAttempts(change: Change, order: StandingOrder, attempts: ProviderAttempt[], now: number) {
   for (const a of attempts) {
     if (!order.attemptKeys.includes(a.id) || (a.state !== 'sent' && a.state !== 'unknown')) continue;
+    if (a.operation === 'cancel_order' && a.terms.recurringItemId !== order.recurringItemId) continue;
     const succeeded = a.operation === 'create_order' || order.state === 'ended';
     // An interrupted cancel may never have left. Only a fresh active read permits another.
     if (!succeeded) order.retryAtMs = now + DAY;
@@ -47,11 +48,15 @@ export function observe(change: Change, sub: Subscription, read: OrderRead, atte
   const matches = read.items.filter((i) => i.description === reference);
   const outstanding = new Set(order.observedIds);
   const create = [...attempts].reverse().find(a => a.operation === 'create_order' && order.attemptKeys.includes(a.id));
-  // Older records lost their binding on an ambiguous read.
   const confirmed = create?.state === 'succeeded' ? create.providerIds.recurringItemId : null;
   const bound = order.recurringItemId ?? (confirmed && matches.some(i => i.id === confirmed) ? confirmed : null);
   const listed = read.items.find(i => i.id === bound);
-  if (bound && !listed && create && read.readAtMs > create.sentAtMs + DAY) alertItem(change, 'order_missing', bound, now, sub);
+  order.missing = !!(bound && !listed && create && read.readAtMs > create.sentAtMs + DAY);
+  if (order.missing) {
+    order.statusReadAtMs = read.readAtMs;
+    alertItem(change, 'order_missing', bound!, now, sub);
+  }
+  const ended = new Set(order.endedIds);
   const changed = read.items.some(i => i.id === bound && i.description !== reference);
   const replacement = bound && matches.some(item => item.id !== bound);
   if (outstanding.size || matches.length > 1 || changed || replacement) {
@@ -61,8 +66,12 @@ export function observe(change: Change, sub: Subscription, read: OrderRead, atte
       const rows = read.items.filter(item => item.id === id);
       if (!rows.length) continue;
       alertItem(change, 'order_unresolved', id, now, sub);
-      if (rows.every(item => !recurringMayBill(item.status))) outstanding.delete(id);
+      if (rows.every(item => !recurringMayBill(item.status))) {
+        outstanding.delete(id);
+        ended.add(id);
+      } else ended.delete(id);
     }
+    order.endedIds = [...ended];
     order.observedIds = [...outstanding];
     order.statusReadAtMs = read.readAtMs;
     if (changed) order.recurringItemId = null;

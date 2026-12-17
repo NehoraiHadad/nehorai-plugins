@@ -34,6 +34,9 @@ export interface StandingOrder {
   termsMismatch: boolean;
   /** Possibly billable ids under review, including any live bound item. */
   observedIds?: string[];
+  /** Terminal evidence may arrive before the create response identifies our item. */
+  endedIds?: string[];
+  missing?: boolean;
   resolution?: { ids: string[]; by: string; note: string; atMs: number };
   quietAfterMs: number | null;
   nextReadAtMs: number | null;
