@@ -1,5 +1,12 @@
 # @nehorai/payments-postgres
 
+## 0.3.2
+
+### Patch Changes
+
+- Updated dependencies [035300b]
+  - @nehorai/payments@0.10.0
+
 ## 0.3.1
 
 ### Patch Changes

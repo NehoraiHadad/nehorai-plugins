@@ -1,5 +1,16 @@
 # @nehorai/payments-sumit
 
+## 0.17.0
+
+### Minor Changes
+
+- 035300b: Allow subscribers to undo a user cancellation before paid access expires. SubscriptionProvider now requires activePaymentMethod. SUMIT reads the current method before scheduling the replacement on the original renewal date. Update the Firestore peer range for payments 0.10. Existing subscriber documents need no migration.
+
+### Patch Changes
+
+- Updated dependencies [035300b]
+  - @nehorai/payments@0.10.0
+
 ## 0.16.0
 
 ### Minor Changes

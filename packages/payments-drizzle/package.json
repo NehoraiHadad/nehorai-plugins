@@ -1,6 +1,6 @@
 {
   "name": "@nehorai/payments-drizzle",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Drizzle ORM adapter for @nehorai/payments",
   "type": "module",
   "main": "./dist/index.cjs",
