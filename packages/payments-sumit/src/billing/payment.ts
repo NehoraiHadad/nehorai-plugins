@@ -294,7 +294,7 @@ export function paymentContradiction(p: SumitBillingPayment, { listed = false } 
  * description outside the recorded decline form.
  */
 function declineContradiction(p: SumitBillingPayment): string | undefined {
-  // This flow pays only by card (the page and the pinned saved card): the recorded declines state
+  // This flow pays only by card (checkout and scheduled charges): the recorded declines state
   // a credit card (Type 1). A decline of another method, or of none stated, is not the card's.
   if (p.paymentMethod?.type !== 'credit_card') return 'a payment method that is not a card';
   return approvalSign(p);

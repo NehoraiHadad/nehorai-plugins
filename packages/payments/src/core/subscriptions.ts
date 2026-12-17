@@ -16,6 +16,7 @@ export interface Schedule {
 export interface OrderTerms {
   reference: string;
   customerId: string;
+  /** Method supplied at creation, even after the customer changes cards. */
   paymentMethodId: string;
   amountMinor: number;
   currency: string;
@@ -56,6 +57,7 @@ export interface Subscription {
   plan: Plan;
   firstCheckoutId: string;
   customerId: string | null;
+  /** Last known method from the first payment or an admitted renewal. */
   paymentMethodId: string | null;
   schedule: Schedule | null;
   periods: Array<{ index: number; paymentKey: string; admittedAtMs: number; reversedAtMs?: number }>;

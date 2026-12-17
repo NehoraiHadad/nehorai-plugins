@@ -76,8 +76,14 @@ export function payments(
 
 Keep the API key in server configuration. Set `maxRunMs` to the worker's hard run limit.
 Call `subscribe` with a monthly plan priced in minor units. The core asks checkout to save
-the card and pins the order to the method used for the first payment. Grant access through
+the card and creates the order with the first payment's method. Grant access through
 the subscription handlers. Make them idempotent using the supplied effect keys.
+
+To replace a card, authenticate the subscriber and look up their SUMIT customer ID on the
+server. Call `billing.getCustomerPageUrl(customerId)` and redirect that subscriber to
+`result.value` on success. Anyone with the link can access the customer's data. Never log
+the URL. SUMIT stores the active method on the customer, so replacing it affects **all**
+their standing orders. The core records the method on each subscription at renewal.
 
 Schedule `runDue({ deadlineMs, limit })` even when sales are disabled. It checks standing
 orders and reconciles charges. A payment returned during a future-dated create leaves the

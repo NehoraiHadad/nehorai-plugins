@@ -118,5 +118,5 @@ export {
   mapSumitError,
 } from './sumit-types.js';
 
-// Billing (design D18 option B): SUMIT's hosted billing page, then typed reads and a pinned standing order.
+// Billing (design D18 option B): SUMIT's hosted billing page, then typed reads and standing orders.
 export * from './billing/index.js';

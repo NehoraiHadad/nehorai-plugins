@@ -208,6 +208,10 @@ and the business change together. A handler can be called concurrently or again 
 
 ### Standing order review
 
+An admitted renewal updates `subscription.paymentMethodId` when the provider reports a
+method. A card change raises no alert. `order.terms.paymentMethodId` records the method
+used at creation and stays unchanged.
+
 An unanswered create with no observed order can become quiet after `quietAfterMs`.
 Matching items enter tracking even while creation is in progress. A successful
 create response takes precedence over an inferred id. Conflicts go to review,

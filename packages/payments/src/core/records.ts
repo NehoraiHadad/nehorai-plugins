@@ -58,7 +58,7 @@ export interface ProviderPayment {
   date: string | null;
   /** The provider customer it names; null when the provider has no such thing. */
   customerId: string | null;
-  /** The saved payment method it used: what a later standing order is pinned to. */
+  /** The saved method used for this payment. */
   paymentMethodId: string | null;
   documentId: string | null;
 }
@@ -241,7 +241,6 @@ export interface Alert {
     | 'order_unresolved'
     | 'order_failed'
     | 'terms_mismatch'
-    | 'method_changed'
     | 'late_grant'
     | 'renewal_unattributed';
   checkoutId: string | null;
