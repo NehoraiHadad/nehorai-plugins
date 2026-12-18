@@ -15,7 +15,8 @@
  * - A decided payment is never decided again.
  */
 import { DEFAULT_CHECKOUT_POLICY, nextCheck, watchEnd, type CheckoutPolicy } from './checkout-schedule.js';
-import { initialBalance } from './reversals.js';
+import { initialRefunds } from './reversal-record.js';
+import { initialBalance, type ReversalProof } from './reversals.js';
 import { orderIds, alertEffect, newEffect } from './effects.js';
 import {
   paymentKey,
@@ -23,6 +24,7 @@ import {
   type ClosedReason,
   type HoldReason,
   type PaymentsRecord,
+  type PaymentFact,
   type ProviderPayment,
   type SeenPayment,
   type Shown,
@@ -42,7 +44,7 @@ export type CheckoutObservation =
       /** A missing part of the listing may still change the evidence for a hold. */
       truncated?: boolean;
       /** Every payment carrying the reference. `succeeded` and `declined` are definite either way. */
-      payments: Array<{ payment: ProviderPayment; shown: Shown }>;
+      payments: Array<{ payment: ProviderPayment; shown: Shown; refunds?: ReversalProof[]; pendingRefund?: SeenPayment['pendingRefund'] }>;
     }
   /** The provider could not be read at all. */
   | { status: 'unreadable'; readAtMs: number };
@@ -90,7 +92,7 @@ export const factsOf = (p: ProviderPayment): ProviderPayment => ({
 });
 const sameFacts = (a: ProviderPayment, b: ProviderPayment) => JSON.stringify(factsOf(a)) === JSON.stringify(factsOf(b));
 
-/** Add what one listing shows of a payment. The result does not depend on the order listings come in. */
+/** Merge the evidence for one payment from an accepted listing. */
 export function seeAgain(before: SeenPayment | undefined, payment: ProviderPayment, shown: Shown, atMs: number): SeenPayment {
   const now: SeenPayment = { payment, shown, shownAtMs: atMs, everSucceeded: shown === 'succeeded', decision: null };
   if (before === undefined) return now;
@@ -99,8 +101,28 @@ export function seeAgain(before: SeenPayment | undefined, payment: ProviderPayme
   const everSucceeded = before.everSucceeded || now.everSucceeded;
   if (atMs > before.shownAtMs) return { ...now, everSucceeded };
   if (atMs < before.shownAtMs) return { ...before, everSucceeded };
-  const agree = before.shown === shown && sameFacts(before.payment, payment);
+  const agree = sameFacts(before.payment, payment) && before.shown === shown;
   return { ...before, shown: agree ? shown : 'unsure', everSucceeded };
+}
+
+type ListedPayment = Extract<CheckoutObservation, { status: 'read' }>['payments'][number];
+
+function observePayment(prior: SeenPayment | undefined, row: ListedPayment, atMs: number): SeenPayment {
+  const payment = factsOf(row.payment);
+  const pending = prior?.pendingRefund === 'full' ? 'full' : row.pendingRefund ?? prior?.pendingRefund;
+  if (!pending) return seeAgain(prior, payment, row.shown, atMs);
+
+  const returned = row.refunds?.reduce((sum, proof) => sum + proof.amountMinor, 0);
+  const proven = row.shown === 'succeeded' && returned && (pending === 'partial' || returned === payment.amountMinor);
+  const seen = seeAgain(prior, payment, proven ? row.shown : 'unsure', atMs);
+  // Matching refund details resolve uncertainty even when both reads started in the same millisecond.
+  if (proven && (seen.decision || sameFacts(seen.payment, payment))) {
+    if (!seen.decision) seen.shown = 'succeeded';
+    delete seen.pendingRefund;
+  } else {
+    seen.pendingRefund = pending;
+  }
+  return seen;
 }
 
 const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -128,22 +150,22 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
   const { expiresAtMs } = before.page;
   // A clock ahead of ours must not make every later listing look old.
   const readAtMs = Math.min(observation.readAtMs, nowMs);
-  const listed = observation.status === 'read' ? observation.payments.map(({ payment, shown }) => ({ payment: factsOf(payment), shown })) : [];
+  if (before.lastReadAtMs !== null && readAtMs < before.lastReadAtMs) return { checkout: before, writes: [] };
+  const listed = observation.status === 'read' ? observation.payments : [];
   // A contradiction can prevent proof of nonpayment and still require a human decision.
   const canHold = observation.status === 'read' && !observation.truncated;
-  const complete = observation.status === 'read' && observation.complete && listed.every(({ shown }) => shown !== 'unsure');
-  // An older listing that finishes late still adds the payments it shows. What it does not show
-  // proves nothing: it never closes the checkout, ends the watch or moves the schedule.
   const newest = before.lastReadAtMs === null || readAtMs > before.lastReadAtMs;
-  // Of two read at the same time, the one that failed counts.
-  const lastReadComplete = newest ? complete : before.lastReadComplete && (complete || readAtMs !== before.lastReadAtMs);
 
   const byId = new Map(before.payments.map((seen) => [seen.payment.paymentId, { ...seen }]));
   const customers = new Set(before.customerIds);
-  for (const { payment, shown } of listed) {
-    byId.set(payment.paymentId, seeAgain(byId.get(payment.paymentId), payment, shown, readAtMs));
-    customers.add(payment.customerId);
+  for (const row of listed) {
+    const { paymentId, customerId } = row.payment;
+    byId.set(paymentId, observePayment(byId.get(paymentId), row, readAtMs));
+    customers.add(customerId);
   }
+  const pending = [...byId.values()].some(seen => seen.pendingRefund);
+  const complete = observation.status === 'read' && observation.complete && !pending && listed.every(({ shown }) => shown !== 'unsure');
+  const lastReadComplete = complete && (newest || before.lastReadComplete);
 
   const next: Checkout = {
     ...before,
@@ -155,13 +177,15 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
     updatedAtMs: nowMs,
   };
   const records: PaymentsRecord[] = [];
+  const refunds = new Map(observation.status === 'read'
+    ? observation.payments.map(row => [row.payment.paymentId, row.refunds] as const) : []);
 
   const tellPerson = (key: string, reason: 'payment_held' | 'payment_recorded_elsewhere' | 'listing_incomplete', paymentId: string | null, detail: string) =>
     records.push(alertEffect(key, { ...orderIds(before.order), reason, checkoutId: before.id, paymentId, detail }, nowMs));
   const record = (seen: SeenPayment, disposition: 'fulfilled' | HoldReason) => {
     const id = paymentKey(before.account, seen.payment.paymentId);
     seen.decision = disposition === 'fulfilled' ? 'fulfilled' : 'held';
-    records.push({
+    const fact: PaymentFact = {
       type: 'payment',
       ...initialBalance(seen.everSucceeded),
       id,
@@ -173,7 +197,10 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
       disposition:
         disposition === 'fulfilled' ? { status: 'fulfilled' } : { status: 'held', hold: { reason: disposition, heldAtMs: nowMs, resolution: null } },
       recordedAtMs: nowMs,
-    });
+    };
+    records.push(fact);
+    const proofs = refunds.get(seen.payment.paymentId);
+    if (proofs?.length) initialRefunds(fact, proofs, records, nowMs);
     return id;
   };
   const hold = (reason: HoldReason, payments: SeenPayment[]) => {
@@ -183,6 +210,18 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
     }
   };
   const win = (seen: SeenPayment) => {
+    const proofs = refunds.get(seen.payment.paymentId);
+    if (proofs?.length) {
+      if (proofs.reduce((sum, p) => sum + p.amountMinor, 0) === seen.payment.amountMinor) {
+        record(seen, 'refunded');
+        close('refunded');
+        records.push(closeEffect(next, nowMs));
+      } else {
+        close('held');
+        hold('refunded', [seen]);
+      }
+      return;
+    }
     next.state = 'paid';
     next.closedReason = null;
     next.winningPaymentId = seen.payment.paymentId;
@@ -228,7 +267,7 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
     }
   } else if (isOpen()) {
     const [winner, ...duplicates] = as('valid');
-    if (winner !== undefined) {
+    if (winner !== undefined && !pending) {
       win(winner);
       hold('duplicate', duplicates);
     } else if (canHold && (
@@ -269,8 +308,6 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
       tellPerson(`incomplete:${before.id}:${next.incompleteSinceMs}`, 'listing_incomplete', null, 'no complete listing of this checkout for hours');
     }
   }
-  // An older return can still prove payment after a newer empty sweep. Switch to the
-  // late watch using the newest read time, without spending another payable slot.
   const reschedule = newest || next.state !== before.state;
   next.nextCheckAtMs = nextCheck(next, nowMs, reschedule, hasUndecidedPayment(next), policy);
 

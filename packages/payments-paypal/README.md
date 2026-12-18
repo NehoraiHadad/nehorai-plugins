@@ -8,6 +8,8 @@ through the identical interface.
 Credits, plans, users and permissions are **not** handled here — that belongs to
 the application's billing/domain layer.
 
+For shared checkout, see the [core integration and owner sandbox checklist](../../docs/paypal-core.md).
+
 ## Thin slice implemented
 
 | Capability                       | Endpoint (verified against developer.paypal.com)                      |
@@ -110,7 +112,7 @@ transmission headers plus the webhook id, which the synchronous
 `IPaymentProvider.validateWebhookSignature(payload, signature)` cannot express.
 That sync method therefore **fails closed** (always returns `false`); the
 receiving route must call the async `PaypalProvider.verifyWebhookSignature({...})`
-with the incoming `paypal-*` headers before trusting an event.
+with `rawBody: await request.text()` and the incoming `paypal-*` headers before trusting an event.
 
 ## Status
 

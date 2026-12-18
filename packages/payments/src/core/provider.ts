@@ -15,6 +15,8 @@ export const accountId = (account: ProviderAccount) => `${account.provider}:${ac
 export interface CheckoutProvider<Page> {
   /** Providers with expiring credentials supply both the account and a cheap authenticated read. */
   readonly account?: ProviderAccount;
+  /** Verify approval by reading the order. Only the claim winner invokes the returned mutation. */
+  prepareCapture?(checkout: Checkout): Promise<null | (() => Promise<MutationResult<{ paymentId: string }>>)>;
   keepAlive?(): Promise<ReadResult<void>>;
 
   /**

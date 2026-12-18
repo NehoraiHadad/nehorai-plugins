@@ -2,6 +2,7 @@
  * Opening and canceling a checkout. Pure; the caller commits the writes they return, and on a
  * conflict reads again and calls again.
  */
+import { accountId } from './provider.js';
 import type { Plan } from './subscriptions.js';
 import type { MutationResult } from '../types/provider-result.js';
 import { closeEffect, hasUndecidedPayment } from './decide.js';
@@ -61,7 +62,7 @@ export function openCheckout(input: OpenCheckoutInput): OpenCheckoutDecision {
     if (latest.state === 'paid') return { status: 'refused', reason: 'already_paid' };
     if (hasUndecidedPayment(latest) || latest.payments.some((seen) => seen.decision !== null)) return { status: 'refused', reason: 'not_settled' };
     if (latest.state === 'closed') return { status: 'refused', reason: 'order_closed' };
-    if (canonical(latest.order) !== canonical(order)) return { status: 'refused', reason: 'order_changed' };
+    if (accountId(latest.account) !== accountId(account) || canonical(latest.order) !== canonical(order)) return { status: 'refused', reason: 'order_changed' };
     if (latest.state === 'open') {
       const unclear = latest.lastReadAtMs !== null && !latest.lastReadComplete;
       if (unclear || nowMs >= latest.page.expiresAtMs || latest.page.url === null) return { status: 'refused', reason: 'not_settled' };
@@ -116,6 +117,7 @@ export function openCheckout(input: OpenCheckoutInput): OpenCheckoutDecision {
 
 /** The provider's page: its link, the total it asks for, and when it stops being payable. */
 export interface OpenedPage {
+  providerOrderId?: string;
   url: string;
   amountMinor: number;
   currency: string;
@@ -149,6 +151,7 @@ export function recordPage(
     if (typeof url !== 'string' || url === '' || !Number.isSafeInteger(expiresAtMs)) throw new TypeError('the page has no link or no expiry');
     if (amountMinor === checkout.order.amountMinor && currency === checkout.order.currency) {
       const page = { ...checkout.page, url, expiresAtMs };
+      if (answer.value.providerOrderId !== undefined) page.providerOrderId = answer.value.providerOrderId;
       const scheduled = nextOpenCheck(page, checkout.lastReadAtMs, policy);
       const retrying = undecided || (checkout.lastReadAtMs !== null && !checkout.lastReadComplete);
       const nextCheckAtMs = retrying ? Math.min(checkout.nextCheckAtMs ?? scheduled, scheduled) : scheduled;

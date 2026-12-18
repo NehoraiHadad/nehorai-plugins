@@ -41,6 +41,7 @@ export const PAYPAL_ENDPOINTS = {
   /** Refund a captured payment. POST /v2/payments/captures/{captureId}/refund. */
   refundCapture: (captureId: string) =>
     `/v2/payments/captures/${captureId}/refund`,
+  getRefund: (id: string) => `/v2/payments/refunds/${encodeURIComponent(id)}`,
 
   // --------------------------------------------------------------------------
   // Subscriptions surface (Catalog Products v1 + Subscriptions v1)
@@ -161,6 +162,17 @@ export function decimalStringToMinor(value: string, currency: string): number {
   return Math.round(parseFloat(value) * 10 ** exp);
 }
 
+export function readPaypalMoney(amount?: PaypalMoney) {
+  if (!amount || !/^[A-Z]{3}$/.test(amount.currency_code) || typeof amount.value !== 'string' ||
+      !/^\d+(\.\d+)?$/.test(amount.value)) return null;
+  const currency = amount.currency_code;
+  const [whole, fraction = ''] = amount.value.split('.');
+  const exponent = currencyExponent(currency);
+  if (fraction.length > exponent) return null;
+  const amountMinor = Number(whole + fraction.padEnd(exponent, '0'));
+  return Number.isSafeInteger(amountMinor) && amountMinor > 0 ? { amountMinor, currency } : null;
+}
+
 // ============================================================================
 // Status enums (verified) + mappers
 // ============================================================================
@@ -205,11 +217,11 @@ export type PaypalCaptureStatus = (typeof PAYPAL_CAPTURE_STATUSES)[number];
  * PayPal refund status values.
  * Doc: https://developer.paypal.com/docs/api/payments/v2/ (refund response).
  */
+export const PAYPAL_FAILED_REFUND_STATUSES = ['CANCELLED', 'DENIED', 'FAILED'] as const;
 export const PAYPAL_REFUND_STATUSES = [
-  'CANCELLED',
+  ...PAYPAL_FAILED_REFUND_STATUSES,
   'PENDING',
   'COMPLETED',
-  'FAILED',
 ] as const;
 export type PaypalRefundStatus = (typeof PAYPAL_REFUND_STATUSES)[number];
 
@@ -315,8 +327,6 @@ export function mapRefundStatus(
       return 'succeeded';
     case 'PENDING':
       return 'pending';
-    case 'CANCELLED':
-    case 'FAILED':
     default:
       return 'failed';
   }
@@ -372,6 +382,7 @@ export interface PaypalPurchaseUnit {
   amount?: PaypalMoney;
   payments?: {
     captures?: PaypalCapture[];
+    refunds?: PaypalRefund[];
   };
   [key: string]: unknown;
 }
@@ -761,8 +772,8 @@ export interface PaypalWebhookVerifyParams {
   transmissionSig: string;
   /** `paypal-transmission-time` header. */
   transmissionTime: string;
-  /** The RAW parsed webhook event body, posted back EXACTLY as received. */
-  webhookEvent: Record<string, unknown>;
+  /** Original request text before JSON parsing. */
+  rawBody: string;
 }
 
 /** Request body sent to the verify-webhook-signature endpoint. */
@@ -844,6 +855,7 @@ export const PAYPAL_NORMALIZED_EVENTS = [
   'payment.succeeded',
   'payment.failed',
   'payment.refunded',
+  'refund.failed',
   'subscription.activated',
   'subscription.renewed',
   'subscription.canceled',
@@ -863,7 +875,9 @@ export type PaypalNormalizedEvent = (typeof PAYPAL_NORMALIZED_EVENTS)[number];
  */
 export const PAYPAL_WEBHOOK_EVENT_MAP: Record<string, PaypalNormalizedEvent> = {
   'PAYMENT.CAPTURE.COMPLETED': 'payment.succeeded',
+  'PAYMENT.CAPTURE.DECLINED': 'payment.failed',
   'PAYMENT.CAPTURE.DENIED': 'payment.failed',
+  'PAYMENT.REFUND.FAILED': 'refund.failed',
   'PAYMENT.CAPTURE.REFUNDED': 'payment.refunded',
   'PAYMENT.CAPTURE.REVERSED': 'payment.refunded',
   // Subscription lifecycle (resource.id = subscription id `I-...`).

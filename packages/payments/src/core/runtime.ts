@@ -1,3 +1,4 @@
+import { reconcileRefunds } from './reconcile-refunds.js';
 import { attention } from './attention.js';
 import { available, checkoutRefusal, type HoldResult } from './holds.js';
 import { closeUndelivered, finishBlocked, reportLateDelivery } from './delivery.js';
@@ -11,7 +12,9 @@ import { subscriptionWorker, type SubscriptionOptions } from './worker.js';
 import type { GrantResult, Owed, Plan, Subscriber, SubscriptionHandlers, SubscriptionStorage } from './subscriptions.js';
 import { canonical, cancelCheckout, openCheckout, recordPage, type OpenCheckoutDecision, type OpenCheckoutInput } from './checkout.js';
 import { sweepCheckouts } from './checkout-sweep.js';
-import { providerActivity, refusalAlert } from './provider-activity.js';
+import { captureApproved, capturePending, recoverCapture } from './capture.js';
+import { checkoutRegistry } from './registry.js';
+import { refusalAlert } from './provider-activity.js';
 import type { CheckoutPolicy } from './checkout-schedule.js';
 import { type CheckoutObservation, decideCheckout, factsOf, hasUndecidedPayment } from './decide.js';
 import { identifyAlert, alertEffect, claimEffect, completeEffect, failEffect, newEffect, type EffectHandlers } from './effects.js';
@@ -19,9 +22,8 @@ import { accountId, type CheckoutProvider } from './provider.js';
 import { parseCheckoutReference, paymentKey, type Checkout, type ProviderAccount, type Effect, type Hold, type PaymentsRecord } from './records.js';
 import { paymentsRecordedElsewhere, type PaymentsStorage } from './storage.js';
 
-interface CommonOptions<Page> {
+interface CommonOptions {
   app: string;
-  provider: CheckoutProvider<Page>;
   handlers: EffectHandlers;
   refunds?: RefundHandlers;
   policy?: CheckoutPolicy;
@@ -30,7 +32,8 @@ interface CommonOptions<Page> {
   now?: () => number;
 }
 
-export type PaymentsOptions<Page> = CommonOptions<Page> &
+export type PaymentsOptions<Page> = CommonOptions &
+  ({ provider: CheckoutProvider<Page>; providers?: never } | { providers: readonly CheckoutProvider<Page>[]; provider?: never }) &
   (
     | { storage: PaymentsStorage; subscriptions?: never; subscriptionHandlers?: never }
     | { storage: SubscriptionStorage; subscriptions: SubscriptionOptions; subscriptionHandlers: SubscriptionHandlers }
@@ -73,9 +76,9 @@ function assertNever(task: never): never {
 }
 
 export function createPayments<Page>(options: PaymentsOptions<Page>) {
-  const { app, storage, provider, handlers, policy, subscriptions, subscriptionHandlers, now = Date.now } = options;
+  const { app, storage, handlers, policy, subscriptions, subscriptionHandlers, now = Date.now } = options;
 
-  const activity = providerActivity(storage, provider, now, options.keepAliveAfterMs);
+  const { activities, providerFor } = checkoutRegistry(options, now);
   const refunds = manualRefunds(storage, now, !!options.refunds?.reversed, subscriptions?.policy);
 
   async function reversed(id: string) {
@@ -171,7 +174,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
   }
 
   async function reconcile(checkout: Checkout, onRead?: (account: ProviderAccount) => void) {
-    const judge = await provider.observe([checkout]);
+    const judge = await providerFor(checkout.account).observe([checkout]);
     const observation = await judge(checkout);
     if (observation.status === 'read') onRead?.(checkout.account);
     return applyObservation(checkout, observation);
@@ -180,9 +183,16 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
   async function applyObservation(checkout: Checkout, observation: CheckoutObservation) {
     const recordedElsewhere: string[] = [];
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
+      if (observation.status === 'read' && !observation.payments.length && await capturePending(storage, checkout))
+        observation = { ...observation, complete: false };
       const decision = decideCheckout(checkout, observation, now(), { policy, recordedElsewhere });
+      if (!decision.writes.length) return decision;
+      if (checkout.page.providerOrderId && !decision.checkout.payments.some(seen => seen.pendingRefund)) {
+        const recovered = await recoverCapture(storage, checkout, observation, now);
+        if (recovered) decision.writes.push(recovered);
+      }
       // A held checkout keeps its original observation. A later positive read can prove the money.
-      if (observation.status === 'read' && (checkout.lastReadAtMs === null || observation.readAtMs >= checkout.lastReadAtMs)) {
+      if (observation.status === 'read') {
         for (const seen of checkout.payments) {
           if (seen.decision !== 'held' || seen.shown === 'succeeded') continue;
           const rows = observation.payments.filter((row) => row.payment.paymentId === seen.payment.paymentId);
@@ -198,7 +208,11 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         due(subscriber, now());
         decision.writes.push(subscriber);
       }
-      if (await storage.commit(decision.writes)) return decision;
+      if (await storage.commit(decision.writes)) {
+        if (await reconcileRefunds(storage, checkout, observation, refunds.recordExternalRefund))
+          decision.checkout = await readCheckout(checkout.id);
+        return decision;
+      }
       checkout = await readCheckout(checkout.id);
       recordedElsewhere.push(...(await paymentsRecordedElsewhere(storage, decision)));
     }
@@ -242,12 +256,28 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     return { checkout, fulfilled: !!effect && effect.result !== 'blocked' && effect.doneAtMs !== null && !(await reversed(key)) };
   }
 
-  async function settleReference(reference: unknown) {
+  async function approveReference(reference: unknown, account: ProviderAccount, providerOrderId: string) {
     const id = parseCheckoutReference(app, reference);
-    return id === null ? null : settle(id);
+    const checkout = id && await storage.get('checkout', id);
+    if (!checkout || accountId(account) !== accountId(checkout.account) || !providerOrderId ||
+        checkout.page.providerOrderId !== providerOrderId) return null;
+    await captureApproved(storage, providerFor(account), checkout, now);
+    return settle(checkout.id);
+  }
+
+  async function settleReference(reference: unknown, account?: ProviderAccount, providerOrderId?: string) {
+    const id = parseCheckoutReference(app, reference);
+    if (id === null) return null;
+    if (account) {
+      const checkout = await storage.get('checkout', id);
+      if (!checkout || accountId(account) !== accountId(checkout.account) ||
+          (providerOrderId !== undefined && checkout.page.providerOrderId !== providerOrderId)) return null;
+    }
+    return settle(id);
   }
 
   async function startCheckout({ order, account, validForMs, page }: StartCheckoutInput<Page>): Promise<StartCheckoutResult> {
+    providerFor(account);
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
       let latest = await storage.latestCheckout(order.id);
       if (latest && (latest.state === 'open' || latest.state === 'opening' || latest.closedReason === 'unpaid' || hasUndecidedPayment(latest))) {
@@ -267,7 +297,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
 
   async function openPage(opened: Extract<OpenCheckoutDecision, { status: 'open' }>, page: Page): Promise<StartCheckoutResult> {
     let { checkout } = opened;
-    const answer = await provider.openPage(checkout, page);
+    const answer = await providerFor(checkout.account).openPage(checkout, page);
     const at = now();
     // Another lookup may have won while the answer was in flight. Never ask for this page twice.
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
@@ -297,6 +327,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       if (!latest) return 'already_closed';
       const checkout = await settleCheckout(latest);
       if (checkout.closedReason === 'superseded') continue;
+      if (await capturePending(storage, checkout)) return 'not_settled';
       const decision = cancelCheckout(checkout, now());
       if (decision.status === 'refused') return decision.reason;
       if (decision.status === 'already_closed' || (await storage.commit(decision.writes))) return decision.status;
@@ -308,11 +339,11 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
   async function runDue({ deadlineMs, limit }: { deadlineMs: number; limit: number }): Promise<DueRun> {
     const run: DueRun = { checkouts: 0, effects: 0, errors: [] };
     if (now() >= deadlineMs || limit <= 0) return run;
-    let readAtMs: number | null = null;
+    const reads = new Map<string, number>();
     function onRead(account: ProviderAccount) {
-      if (activity && activity.id === accountId(account)) readAtMs = now();
+      reads.set(accountId(account), now());
     }
-    await sweepCheckouts(run, { storage, provider, applyObservation, onRead, now, limit, deadlineMs, leaseMs: LEASE_MS });
+    await sweepCheckouts(run, { storage, providerFor, applyObservation, onRead, now, limit, deadlineMs, leaseMs: LEASE_MS });
     if (now() >= deadlineMs) return run;
     if (subscriptions) await worker(onRead).run(deadlineMs, limit, run.errors);
     if (now() < deadlineMs) {
@@ -333,9 +364,10 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         run.errors.push({ id: effect.id, message: messageOf(error) });
       }
     }
-    if (activity && now() < deadlineMs) {
+    for (const activity of activities) {
+      if (now() >= deadlineMs) break;
       try {
-        await activity.check(deadlineMs, readAtMs);
+        await activity.check(deadlineMs, reads.get(activity.id) ?? null);
       } catch (error) {
         run.errors.push({ id: activity.id, message: messageOf(error) });
       }
@@ -452,6 +484,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     startCheckout,
     settle,
     settleReference,
+    approveReference,
     cancel,
     runDue,
     resolveHold,

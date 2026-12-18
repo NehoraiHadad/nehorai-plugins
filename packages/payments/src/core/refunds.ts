@@ -1,3 +1,5 @@
+import { matchMovement, observeDispute } from './disputes.js';
+import { start } from './reversal-record.js';
 import { DAY, HOUR } from './periods.js';
 import { alertEffect } from './effects.js';
 import type { PaymentFact, PaymentsRecord } from './records.js';
@@ -20,8 +22,8 @@ function text(value: string) {
 }
 
 // Copy only the attestation fields, before waiting on any storage read.
-function attestation({ by, reference, evidence, effectiveAtMs, amountMinor, currency }: ReversalProof): ReversalProof {
-  return { by, reference, evidence, effectiveAtMs, amountMinor, currency };
+function attestation({ by, reference, evidence, effectiveAtMs, timeUnknown, amountMinor, currency }: ReversalProof): ReversalProof {
+  return { by, reference, evidence, effectiveAtMs, amountMinor, currency, ...(timeUnknown && { timeUnknown }) };
 }
 
 function valid(p: ReversalProof, now: number) {
@@ -49,36 +51,6 @@ function sameProof(old: ReversalProof | null, p: ReversalProof) {
     old.effectiveAtMs === p.effectiveAtMs &&
     old.by === p.by
   );
-}
-
-function start(
-  f: PaymentFact,
-  id: string,
-  kind: Reversal['kind'],
-  input: Pick<RefundRequest, 'amountMinor' | 'currency' | 'by' | 'reason'>,
-  now: number
-): Reversal {
-  return {
-    type: 'reversal',
-    id,
-    version: 1,
-    account: f.account,
-    paymentKey: f.id,
-    kind,
-    state: kind === 'refund' ? 'requested' : 'open',
-    requestedBy: input.by,
-    reason: input.reason,
-    amountMinor: input.amountMinor,
-    currency: input.currency,
-    createdAtMs: now,
-    claimed: null,
-    withdrawn: null,
-    openingProof: null,
-    proof: null,
-    decidedAtMs: null,
-    creditNote: null,
-    nextCheckAtMs: now + DAY,
-  };
 }
 
 function conflicting(f: PaymentFact) {
@@ -185,6 +157,7 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
     const decision = await save(f, r, at, state === 'proven' ? { kind: 'refund', reference: proof.reference } : undefined);
     if (decision && loss) {
       f.reversalVersion++;
+      await matchMovement(storage, f, r, decision.writes, at);
       await applyReversal(storage, f, r, decision.writes, at, policy);
     }
     return decision;
@@ -217,19 +190,24 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
     });
   }
 
-  function markUnknown(id: string) {
+  function markUnknown(id: string, providerRefundId?: string, status: 'pending' | 'unknown' = 'unknown') {
     return update({ id }, async (f, r, _, at) => {
-      if (r?.state !== 'sent') return null;
-      return save(f, { ...r, version: r.version + 1, state: 'unknown', nextCheckAtMs: at }, at);
+      if (r?.state !== 'sent' || (providerRefundId !== undefined && !text(providerRefundId))) return null;
+      const pending: Reversal = { ...r, version: r.version + 1, state: 'unknown', nextCheckAtMs: at };
+      if (!providerRefundId) return save(f, pending, at);
+      pending.providerRefundId = providerRefundId;
+      pending.providerRefundStatus = status;
+      return save(f, pending, at, { kind: 'refund', reference: providerRefundId });
     });
   }
 
-  function recordProof(id: string, outcome: 'proven' | 'failed', input: ReversalProof) {
+  function recordProof(id: string, outcome: 'proven' | 'failed', input: ReversalProof, source: 'operator' | 'provider' = 'operator') {
     const proof = attestation(input);
     return update({ id }, async (f, r, _, at) => {
       if (
         !r ||
         r.kind !== 'refund' ||
+        (r.providerRefundId !== undefined && r.providerRefundId !== proof.reference) ||
         !valid(proof, at) ||
         r.currency !== proof.currency ||
         proof.amountMinor > r.amountMinor ||
@@ -239,8 +217,27 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
       if (r.state === outcome && sameProof(r.proof, proof)) return replay(r);
       if (r.state !== 'sent' && r.state !== 'unknown') return null;
       f.reservedMinor -= r.amountMinor;
-      return finish(f, { ...r, version: r.version + 1 }, outcome, proof, at);
+      const next = { ...r, version: r.version + 1 };
+      if (source === 'provider' || r.providerRefundId) {
+        next.providerRefundId = proof.reference;
+        next.providerRefundStatus = outcome === 'proven' ? 'succeeded' : 'failed';
+      }
+      return finish(f, next, outcome, proof, at);
     });
+  }
+
+  async function recordExternalRefund(paymentKey: string, input: ReversalProof, outcome: 'proven' | 'failed' = 'proven'): Promise<RefundResult> {
+    const proof = attestation(input);
+    const fact = await storage.get('payment', paymentKey);
+    if (!fact) return refused;
+    const { provider, merchantAccount } = fact.account;
+    const claim = await storage.get('reversalClaim', provider + ':' + merchantAccount + ':refund:' + proof.reference);
+    if (!claim) return outcome === 'proven' ? external(paymentKey, outcome, proof) : refused;
+    const r = await storage.get('reversal', claim.reversalId);
+    if (!r || r.paymentKey !== paymentKey || r.currency !== proof.currency || !valid(proof, clock())) return refused;
+    if (r.state === outcome && r.proof?.amountMinor === proof.amountMinor) return { ok: true, reversal: r };
+    if (r.providerRefundId !== proof.reference || !matches(r, proof)) return refused;
+    return recordProof(r.id, outcome, proof, 'provider');
   }
 
   function external(paymentKey: string, state: 'proven' | 'open' | 'won' | 'lost', input: ReversalProof) {
@@ -299,7 +296,14 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
     markUnknown,
     recordProof,
     recordCreditNote,
-    recordExternalRefund: (paymentKey: string, p: ReversalProof) => external(paymentKey, 'proven', p),
+    recordExternalRefund,
+    recordDispute(paymentKey: string, state: 'open' | 'buyer' | 'seller', input: ReversalProof, expectedMinor?: number) {
+      const proof = attestation(input);
+      return update({ paymentKey, suffix: 'dispute:' + proof.reference }, async (f, old, id, at) => {
+        if (!valid(proof, at) || proof.currency !== f.payment.currency) return null;
+        return observeDispute(f, old, id, at, state, proof, expectedMinor);
+      });
+    },
     recordChargeback: async (paymentKey: string, state: 'open' | 'won' | 'lost', p: ReversalProof): Promise<RefundResult> => {
       if (!['open', 'won', 'lost'].includes(state)) return refused;
       return external(paymentKey, state, p);

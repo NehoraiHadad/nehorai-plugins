@@ -58,11 +58,13 @@ import {
 import {
   PAYPAL_ENDPOINTS,
   PAYPAL_SUPPORTED_CURRENCIES,
+  PAYPAL_REFUND_STATUSES,
   minorToDecimalString,
   decimalStringToMinor,
   mapOrderStatusToTransactionStatus,
   mapCaptureStatusToTransactionStatus,
   mapRefundStatus,
+  readPaypalMoney,
   mapSubscriptionStatus,
   mapPaypalError,
   type PaypalOrder,
@@ -285,7 +287,7 @@ export class PaypalProvider
         const capRes = await this.request(
           'POST',
           PAYPAL_ENDPOINTS.captureOrder(params.orderId),
-          { idempotencyKey: params.orderId }
+          { representation: true, idempotencyKey: params.orderId }
         );
         if (!capRes.ok) {
           return {
@@ -408,7 +410,7 @@ export class PaypalProvider
       const res = await this.request(
         'POST',
         PAYPAL_ENDPOINTS.captureOrder(params.providerIntentId),
-        { idempotencyKey: params.idempotencyKey ?? params.providerIntentId }
+        { representation: true, idempotencyKey: params.idempotencyKey ?? params.providerIntentId }
       );
       if (!res.ok) {
         const err = res.data as PaypalErrorResponse;
@@ -426,10 +428,12 @@ export class PaypalProvider
           error: `Capture not completed (status ${capture?.status ?? order.status ?? 'unknown'})`,
         };
       }
+      if (typeof capture.id !== 'string' || !capture.id)
+        return { success: false, error: 'Missing PayPal capture id' };
       const currency = capture.amount?.currency_code;
       return {
         success: true,
-        providerTransactionId: capture.id ?? order.id,
+        providerTransactionId: capture.id,
         status: 'captured',
         capturedAmount:
           capture.amount && currency
@@ -465,7 +469,7 @@ export class PaypalProvider
   // Doc: https://developer.paypal.com/docs/api/payments/v2/ (captures refund)
   // ==========================================================================
 
-  async refund(params: RefundParams): Promise<RefundResult> {
+  async refund(params: RefundParams): Promise<RefundResult & { createdAt?: string }> {
     try {
       // providerTransactionId is the PayPal capture id.
       const body: Record<string, unknown> | undefined = params.amount
@@ -483,7 +487,7 @@ export class PaypalProvider
       const res = await this.request(
         'POST',
         PAYPAL_ENDPOINTS.refundCapture(params.providerTransactionId),
-        { body, idempotencyKey: params.idempotencyKey }
+        { representation: true, body, idempotencyKey: params.idempotencyKey }
       );
 
       if (!res.ok) {
@@ -494,19 +498,25 @@ export class PaypalProvider
         };
       }
 
-      const refund = res.data as PaypalRefund;
+      let refund = res.data as PaypalRefund;
+      if (refund.id && refund.amount == null) {
+        const detail = await this.request('GET', PAYPAL_ENDPOINTS.getRefund(refund.id)).catch(() => null);
+        const found = detail?.data as PaypalRefund | undefined;
+        if (!detail?.ok || found?.id !== refund.id || !found.amount)
+          return { success: false, providerRefundId: refund.id, error: 'Could not verify PayPal refund details' };
+        refund = found;
+      }
+      if (!PAYPAL_REFUND_STATUSES.some(status => status === refund.status))
+        return { success: false, providerRefundId: refund.id, error: 'Unknown PayPal refund status' };
       const status = mapRefundStatus(refund.status);
-      const currency = refund.amount?.currency_code;
+      const refundedAmount = readPaypalMoney(refund.amount);
+      if (refund.amount && !refundedAmount)
+        return { success: false, providerRefundId: refund.id, error: 'Invalid PayPal refund amount' };
       return {
         success: status !== 'failed',
         providerRefundId: refund.id,
-        refundedAmount:
-          refund.amount && currency
-            ? {
-                amountMinor: decimalStringToMinor(refund.amount.value, currency),
-                currency,
-              }
-            : undefined,
+        refundedAmount: refundedAmount ?? undefined,
+        ...(refund.create_time && { createdAt: refund.create_time }),
         status,
       };
     } catch (error) {
@@ -968,20 +978,19 @@ export class PaypalProvider
       return false;
     }
     try {
-      const body: PaypalVerifyWebhookRequest = {
+      if (typeof params.rawBody !== 'string' || !params.rawBody.trim()) return false;
+      const headers: Omit<PaypalVerifyWebhookRequest, 'webhook_event'> = {
         auth_algo: params.authAlgo,
         cert_url: params.certUrl,
         transmission_id: params.transmissionId,
         transmission_sig: params.transmissionSig,
         transmission_time: params.transmissionTime,
         webhook_id: this.config.webhookId,
-        // Must be posted back EXACTLY as received.
-        webhook_event: params.webhookEvent,
       };
       const res = await this.request(
         'POST',
         PAYPAL_ENDPOINTS.VERIFY_WEBHOOK_SIGNATURE,
-        { body }
+        { body: JSON.stringify(headers).slice(0, -1) + ',"webhook_event":' + params.rawBody + '}' }
       );
       if (!res.ok) return false;
       return (
@@ -1010,7 +1019,7 @@ export class PaypalProvider
   private async request(
     method: 'GET' | 'POST',
     path: string,
-    options: { body?: unknown; idempotencyKey?: string } = {}
+    options: { body?: unknown; idempotencyKey?: string; representation?: boolean } = {}
   ): Promise<RawResult> {
     const token = await this.getAccessToken();
     const headers: Record<string, string> = {
@@ -1018,6 +1027,7 @@ export class PaypalProvider
       'Content-Type': 'application/json',
       Accept: 'application/json',
     };
+    if (options.representation) headers.Prefer = 'return=representation';
     // PayPal-Request-Id gives idempotency on create-order / capture / refund.
     if (options.idempotencyKey) {
       headers['PayPal-Request-Id'] = options.idempotencyKey;
@@ -1026,7 +1036,7 @@ export class PaypalProvider
     const response = await fetch(`${this.baseUrl}${path}`, {
       method,
       headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body: typeof options.body === 'string' ? options.body : JSON.stringify(options.body),
     });
 
     // PayPal returns 200/201 with a body; 204 (no content) on some ops.

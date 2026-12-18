@@ -6,7 +6,7 @@ import type { PaymentsStorage } from './storage.js';
 
 interface Sweep<Page> {
   storage: PaymentsStorage;
-  provider: CheckoutProvider<Page>;
+  providerFor: (account: ProviderAccount) => CheckoutProvider<Page>;
   applyObservation: (checkout: Checkout, observation: CheckoutObservation) => Promise<unknown>;
   onRead: (account: ProviderAccount) => void;
   now: () => number;
@@ -16,7 +16,7 @@ interface Sweep<Page> {
 }
 
 export async function sweepCheckouts<Page>(run: DueRun, sweep: Sweep<Page>) {
-  const { storage, provider, applyObservation, onRead, now, limit, deadlineMs, leaseMs } = sweep;
+  const { storage, providerFor, applyObservation, onRead, now, limit, deadlineMs, leaseMs } = sweep;
   const groups = new Map<string, Checkout[]>();
   for (const checkout of await storage.dueCheckouts(now(), limit)) {
     const key = accountId(checkout.account);
@@ -33,7 +33,7 @@ export async function sweepCheckouts<Page>(run: DueRun, sweep: Sweep<Page>) {
     if (now() >= deadlineMs) return;
     let judge: (checkout: Checkout) => Promise<CheckoutObservation>;
     try {
-      judge = await provider.observe(group);
+      judge = await providerFor(group[0].account).observe(group);
     } catch (error) {
       for (const checkout of group) failed(checkout, error);
       continue;

@@ -102,3 +102,5 @@ export {
   mapEventToTransactionStatus,
   mapPaypalError,
 } from './paypal-types.js';
+
+export { createPaypalCheckoutProvider, type PaypalPage } from './core-provider.js';

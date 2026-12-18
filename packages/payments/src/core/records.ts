@@ -76,6 +76,7 @@ export interface SeenPayment {
   /** What the newest listing that showed it says; `unsure` when two read at once disagree. */
   shown: Shown;
   shownAtMs: number;
+  pendingRefund?: 'full' | 'partial';
   /** Some listing showed it succeeded. It sticks: a later "declined" is then a contradiction. */
   everSucceeded: boolean;
   /**
@@ -94,6 +95,7 @@ export interface SeenPayment {
 export type CheckoutState = 'opening' | 'open' | 'paid' | 'closed';
 
 export type ClosedReason =
+  | 'refunded'
   /** The page expired and a complete listing read well after that shows no payment. */
   | 'unpaid'
   /** The provider refused to open the page, or opened one for another amount. No link was shown. */
@@ -116,7 +118,7 @@ export interface Checkout {
   order: Order;
   /** 1 for the order's first checkout. A new one supersedes the one before it. */
   sequence: number;
-  page: { url: string | null; openedAtMs: number; expiresAtMs: number };
+  page: { providerOrderId?: string; url: string | null; openedAtMs: number; expiresAtMs: number };
   state: CheckoutState;
   closedReason: ClosedReason | null;
   payments: SeenPayment[];
@@ -160,6 +162,7 @@ export interface ProviderAttempt {
 }
 
 export type HoldReason =
+  | 'refunded'
   | 'blocked'
   /** The checkout already has its payment. */
   | 'duplicate'

@@ -67,6 +67,10 @@ function run(checkout: Checkout, observations: CheckoutObservation[], options: D
   for (const observation of observations) {
     now = Math.max(now, observation.readAtMs);
     const decision = decideCheckout(checkout, observation, now, options);
+    if (checkout.lastReadAtMs !== null && observation.readAtMs < checkout.lastReadAtMs) {
+      expect(decision).toEqual({ checkout, writes: [] });
+      continue;
+    }
     expect(decision.checkout.version).toBe(checkout.version + 1);
     expect(decision.writes[0]).toBe(decision.checkout);
     checkout = decision.checkout;
@@ -163,11 +167,12 @@ describe('an open checkout', () => {
 });
 
 describe('listings that overlap or contradict each other', () => {
-  it('a payment judged by an older listing still counts when it finishes after an empty one', () => {
+  it('ignores older observations after an empty or failed read, but accepts ties', () => {
     expect(run(opened(), [list(T0 + 5), list(T0 + 5, [pay('7')])]).fulfilled).toEqual(['7']);
-    const paid = run(opened(), [list(T0 + 5 * MIN), list(T0 + 1, [pay('7')])]);
-    expect(paid.fulfilled).toEqual(['7']);
-    expect(paid.checkout.nextCheckAtMs).toBe(EXPIRES + DAY);
+    for (const newer of [list(T0 + 5), unreadable(T0 + 5)]) {
+      const { checkout } = run(opened(), [newer]);
+      expect(decideCheckout(checkout, list(T0 + 1, [pay('7')]), T0 + 6)).toEqual({ checkout, writes: [] });
+    }
   });
 
   it('an older listing never overrides what a newer one said of the same payment', () => {
@@ -193,7 +198,7 @@ describe('listings that overlap or contradict each other', () => {
 
   it('a success once seen never passes for a decline: it is held, not closed as unpaid', () => {
     const declined: Row[] = [[pay('7'), 'declined']];
-    const result = run(opened(), [partial(T0 + 5, [pay('7')]), list(T0 + 1, [pay('7')]), list(T0 + 6, declined), list(CLOSES, declined)]);
+    const result = run(opened(), [partial(T0 + 5, [pay('7')]), list(T0 + 5, [pay('7')]), list(T0 + 6, declined), list(CLOSES, declined)]);
     expect(result).toMatchObject({ fulfilled: [], held: { 7: 'unclear' }, checkout: { closedReason: 'held' } });
   });
 
@@ -285,10 +290,11 @@ describe('a payment that arrives after the checkout ended', () => {
     expect(checkout.nextCheckAtMs).toBeNull();
   });
 
-  it('resumes an ended watch when a listing that finishes late names a payment', () => {
+  it('only a current listing can resume an ended watch', () => {
     const { checkout } = run(closedUnpaid(), [list(WATCH_ENDS + 5)]);
     expect(checkout.nextCheckAtMs).toBeNull();
-    const resumed = decideCheckout(checkout, partial(WATCH_ENDS - 5, [pay('7')]), WATCH_ENDS + 6).checkout;
+    expect(decideCheckout(checkout, partial(WATCH_ENDS - 5, [pay('7')]), WATCH_ENDS + 6)).toEqual({ checkout, writes: [] });
+    const resumed = decideCheckout(checkout, partial(WATCH_ENDS + 6, [pay('7')]), WATCH_ENDS + 6).checkout;
     expect(resumed.nextCheckAtMs).toBe(WATCH_ENDS + 6 + DAY);
   });
 });

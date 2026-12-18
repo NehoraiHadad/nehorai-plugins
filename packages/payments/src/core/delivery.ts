@@ -15,7 +15,8 @@ export async function closeUndelivered(db: PaymentsStorage, fact: PaymentFact, w
   if (await db.get('effect', 'close:' + checkout.id)) return;
 
   // Two operators resolving different holds must agree on which one was last.
-  writes.push({ ...checkout, version: checkout.version + 1, updatedAtMs: now });
+  const next = { ...checkout, version: checkout.version + 1, updatedAtMs: now };
+  writes.push(next);
   if (checkout.closedReason === 'held') {
     for (const seen of checkout.payments) {
       if (seen.decision !== 'held' || seen.payment.paymentId === fact.payment.paymentId) continue;
@@ -23,7 +24,9 @@ export async function closeUndelivered(db: PaymentsStorage, fact: PaymentFact, w
       if (other?.disposition.status === 'held' && !other.disposition.hold.resolution) return;
     }
   }
-  writes.push(closeEffect({ ...checkout, closedReason: 'held' }, now));
+  if (checkout.closedReason === 'held' && fact.disposition.status === 'held' &&
+      fact.disposition.hold.reason === 'refunded' && fact.disposition.hold.resolution?.action === 'refunded') next.closedReason = 'refunded';
+  writes.push(closeEffect({ ...next, closedReason: next.closedReason ?? 'held' }, now));
 }
 
 export async function finishBlocked(db: PaymentsStorage, effect: Effect, detail: string, writes: PaymentsRecord[], now: number) {
