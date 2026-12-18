@@ -1,5 +1,11 @@
 # @nehorai/payments
 
+## 0.10.1
+
+### Patch Changes
+
+- b2b9488: Recheck unexpected standing orders daily until the provider confirms they can no longer bill. Missing items keep their alerts open. Raise a new alert if an ended order can bill again, even without a resume request.
+
 ## 0.10.0
 
 ### Minor Changes
