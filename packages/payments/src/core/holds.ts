@@ -16,11 +16,12 @@ export function available(fact: PaymentFact) {
 }
 
 export async function checkoutRefusal(db: PaymentsStorage, checkout: Checkout, fact: PaymentFact, hold: Hold): Promise<HoldRefusal | null> {
+  if (checkout.payments.some(seen => seen.pendingRefund)) return 'unavailable';
   const mismatch = priceMismatch(fact.payment, checkout.order);
   if (mismatch) return mismatch;
   if (!available(fact) || checkout.order.kind === 'subscription_first' || checkout.closedReason === 'superseded') return 'unavailable';
   const retry = hold.reason === 'blocked' && checkout.winningPaymentId === fact.payment.paymentId;
   if (checkout.state === 'paid' && !retry) return 'unavailable';
-  if (checkout.closedReason === 'held' && (await db.get('effect', 'close:' + checkout.id))) return 'unavailable';
+  if (checkout.closedReason === 'refunded' || (checkout.closedReason === 'held' && await db.get('effect', 'close:' + checkout.id))) return 'unavailable';
   return null;
 }

@@ -1,6 +1,16 @@
 import type { PaymentsStorage } from './storage.js';
 import type { Order, PaymentFact, ProviderAccount } from './records.js';
 
+export interface Movement {
+  id: string;
+  amountMinor: number;
+  effectiveAtMs: number | null;
+}
+
+export function movement(id: string, proof: ReversalProof): Movement {
+  return { id, amountMinor: proof.amountMinor, effectiveAtMs: proof.timeUnknown ? null : proof.effectiveAtMs };
+}
+
 export interface PaymentBalance {
   succeeded: boolean;
   reservedMinor: number;
@@ -8,6 +18,8 @@ export interface PaymentBalance {
   disputedMinor: number;
   chargedBackMinor: number;
   reversalVersion: number;
+  unmatchedMovements?: Movement[];
+  awaitingMoney?: string[];
 }
 
 export function initialBalance(succeeded: boolean): PaymentBalance {
@@ -74,6 +86,7 @@ export interface ReversalProof {
   by: string;
   reference: string;
   evidence: string;
+  timeUnknown?: boolean;
   effectiveAtMs: number;
   amountMinor: number;
   currency: string;
@@ -88,7 +101,11 @@ export interface Reversal {
   account: ProviderAccount;
   paymentKey: string;
   kind: 'refund' | 'chargeback';
-  state: 'requested' | 'sent' | 'unknown' | 'failed' | 'proven' | 'open' | 'won' | 'lost';
+  providerRefundId?: string;
+  providerRefundStatus?: 'pending' | 'unknown' | 'succeeded' | 'failed';
+  state: 'requested' | 'sent' | 'unknown' | 'failed' | 'proven' | 'open' | 'won' | 'lost' | 'closed';
+  expectedMinor?: number;
+  movementId?: string;
   /** Original instruction or dispute. The final principal is proof.amountMinor. */
   amountMinor: number;
   currency: string;

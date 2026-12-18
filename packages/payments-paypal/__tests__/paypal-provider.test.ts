@@ -418,6 +418,24 @@ describe('PaypalProvider', () => {
     });
   });
 
+  it('never substitutes an order id for a missing capture id', async () => {
+    mockFetchSequence([{ body: { id: 'ORDER1', status: 'COMPLETED',
+      purchase_units: [{ payments: { captures: [{ status: 'COMPLETED' }] } }] } }]);
+    const result = await new PaypalProvider(config).capture({
+      providerIntentId: 'ORDER1', authorizationCode: 'ORDER1', idempotencyKey: 'cap_1',
+    });
+    expect(result.success).toBe(false);
+    expect(result.providerTransactionId).toBeUndefined();
+  });
+
+  it('does not prove a refund using a numeric prefix', async () => {
+    mockFetchSequence([{ body: { id: 'R', status: 'COMPLETED', amount: { currency_code: 'USD', value: '5.00x' } } }]);
+    const result = await new PaypalProvider(config).refund({
+      providerTransactionId: 'C', idempotencyKey: 'req', amount: { currency: 'USD', amountMinor: 500 },
+    });
+    expect(result.refundedAmount).toBeUndefined();
+  });
+
   describe('webhook signature verification', () => {
     it('sync validateWebhookSignature always fails closed', () => {
       const provider = new PaypalProvider(config);
@@ -435,9 +453,10 @@ describe('PaypalProvider', () => {
         transmissionId: 'tid',
         transmissionSig: 'sig',
         transmissionTime: '2026-07-24T00:00:00Z',
-        webhookEvent: { id: 'WH-1', event_type: 'PAYMENT.CAPTURE.COMPLETED' },
+        rawBody: ' { "id": "WH-1", "value": 1.00 } ',
       });
       expect(ok).toBe(true);
+      expect(spy.mock.calls.at(-1)?.[1]?.body).toContain(' { "id": "WH-1", "value": 1.00 } ');
       const body = callBody(spy, 0);
       // Webhook id comes from config, event posted back verbatim.
       expect(body.webhook_id).toBe('WH-TEST-ID');
@@ -455,7 +474,7 @@ describe('PaypalProvider', () => {
         transmissionId: 'tid',
         transmissionSig: 'sig',
         transmissionTime: 't',
-        webhookEvent: {},
+        rawBody: '{}',
       });
       expect(ok).toBe(false);
     });
@@ -472,7 +491,7 @@ describe('PaypalProvider', () => {
         transmissionId: 'x',
         transmissionSig: 'x',
         transmissionTime: 'x',
-        webhookEvent: {},
+        rawBody: '{}',
       });
       expect(ok).toBe(false);
     });

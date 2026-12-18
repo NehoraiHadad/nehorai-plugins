@@ -49,7 +49,7 @@ export function nextCheck(checkout: Checkout, nowMs: number, reschedule: boolean
   const retry = nowMs + (open ? 5 * MINUTE : DAY);
   const uncertain = undecided || !lastReadComplete;
   if (!reschedule || lastReadAtMs === null) {
-    // An older listing may add an undecided payment, even after the watch ended.
+    // Concurrent reads can disagree even after the watch ended.
     return uncertain ? Math.min(nextCheckAtMs ?? retry, retry) : nextCheckAtMs;
   }
   if (open) {

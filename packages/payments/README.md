@@ -1,5 +1,13 @@
 # Shared payments core
 
+## Multiple checkout providers
+
+Pass one `provider` or a `providers` array with a unique account on every entry.
+The registry routes by provider and merchantAccount. The persisted page can include
+providerOrderId alongside its URL. Only approveReference can invoke prepareCapture.
+settleReference and runDue read and reconcile existing payments.
+See the [PayPal and SUMIT example](../../docs/paypal-core.md).
+
 ## Checkout checks and provider activity (0.9)
 
 Run `runDue` every five minutes, including when sales are off. An unpaid
