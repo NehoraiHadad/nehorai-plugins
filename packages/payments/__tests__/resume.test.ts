@@ -190,8 +190,10 @@ it('reads the old order again after the request and cancels it once more when it
   await f.sweep();
   expect(f.calls).toEqual(['app:sub:buyer.1', 'cancel:r', 'cancel:r']);
   expect(f.alerts).toContain('order_unexpected');
+  expect((await f.subscriber()).orderAlerts).toContain('order_unexpected:r');
   await f.sweep();
   expect(f.items[0].status).toBe('canceled');
+  expect((await f.subscriber()).orderAlerts).not.toContain('order_unexpected:r');
   expect(f.calls.at(-1)).toBe('app:sub:buyer.1-r1');
 });
 

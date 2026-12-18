@@ -1,6 +1,7 @@
 import { alertItem, observe } from './observe.js';
 import { planResume, refreshMethod, reviewItems, mustConfirmEnd } from './resume.js';
-import { activeBinding, blocksBillingClearance, observedIds, pastMayBill } from './order-review.js';
+import { activeBinding, blocksBillingClearance, hasUnexpectedOrders, observedIds, pastMayBill } from './order-review.js';
+import { recurringMayBill } from '../types/provider-result.js';
 import { recordAnswer } from './checkout.js';
 import { newEffect } from './effects.js';
 import { alert, due, edit, firstPayment, publish, stop, type Change } from './lifecycle.js';
@@ -113,12 +114,16 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
       order.state = 'unresolved';
       alert(change, 'order_unresolved', order.terms!.reference, now, sub);
     }
+    if (list && order.state === 'ended' && (order.statusReadAtMs === null || list.readAtMs >= order.statusReadAtMs)) {
+      for (const item of list.items) {
+        if (item.description === order.terms!.reference && recurringMayBill(item.status)) {
+          alertItem(change, 'order_unexpected', item.id, now, sub);
+        }
+      }
+    }
     if (list && mustConfirmEnd(sub)) {
       observe(change, sub, list, read.attempts, now);
-      if (activeBinding(order)) {
-        order.retryAtMs = now;
-        alertItem(change, 'order_unexpected', order.recurringItemId!, now, sub);
-      }
+      if (activeBinding(order)) order.retryAtMs = now;
     }
     const earlyMatch = order.state === 'creating' && list?.items.some(item => item.description === order.terms!.reference);
     if (earlyMatch || order.state === 'unresolved' || order.state === 'exists') {
@@ -155,7 +160,7 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
       if (s.erasedAtMs !== null) due(s, order.quietAfterMs + 1);
     }
   }
-  if (s.owed.some((o) => !o.resolution)) due(s, now + DAY);
+  if (hasUnexpectedOrders(s) || s.owed.some((o) => !o.resolution)) due(s, now + DAY);
   if (s.erasedAtMs !== null && !read.quietEmitted) {
     if (quiet) change.writes.push(newEffect(`provider_quiet:${s.id}`, { kind: 'provider_quiet', subjectId: s.id }, now));
     else due(s, now + DAY);

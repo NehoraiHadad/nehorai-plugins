@@ -1,5 +1,5 @@
 import { pastItem, mustConfirmEnd } from './resume.js';
-import { activeBinding } from './order-review.js';
+import { activeBinding, hasUnexpectedOrders } from './order-review.js';
 import { providerError } from '../types/provider-result.js';
 import { canSendCreate, checkSubscriber, orderAnswer, type OrderRead, type SubscriberRead } from './orders.js';
 import { decidePayment } from './renewal.js';
@@ -90,7 +90,9 @@ export function subscriptionWorker(
     const orders: OrderRead[] = [];
     const customers = new Set<string>();
     if (customer) customers.add(customer);
+    const reviewUnexpected = hasUnexpectedOrders(s);
     for (const sub of s.subscriptions) {
+      if (reviewUnexpected && sub.customerId) customers.add(sub.customerId);
       let checkout = (await storage.get('checkout', sub.firstCheckoutId))!;
       let held = false;
       for (const seen of checkout.payments) {

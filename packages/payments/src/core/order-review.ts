@@ -1,5 +1,9 @@
 import type { StandingOrder, Subscriber, Subscription } from './subscriptions.js';
 
+export function hasUnexpectedOrders(s: Subscriber) {
+  return s.orderAlerts.some(key => key.startsWith('order_unexpected:'));
+}
+
 export function observedIds(subscriber: Subscriber, order: StandingOrder): string[] {
   if (order.observedIds) return order.observedIds;
   if (order.state !== 'unresolved') return [];

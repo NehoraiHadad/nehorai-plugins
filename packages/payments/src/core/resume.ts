@@ -11,22 +11,30 @@ export function pastItem(sub: Subscription, id: string) {
 }
 
 export function reviewItems(change: Change, read: SubscriberRead, now: number) {
-  for (const { customerId, items } of read.orders) {
-    const subs = change.subscriber.subscriptions.filter(sub => sub.customerId === customerId);
+  const s = change.subscriber;
+  for (const { customerId, items, readAtMs } of read.orders) {
+    const subs = s.subscriptions.filter(sub => sub.customerId === customerId);
+    const mayBill = new Set(items.filter(i => recurringMayBill(i.status)).map(i => i.id));
+    const resolved = new Set<string>();
     for (const item of items) {
-      if (subs.some(sub => sub.order?.terms?.reference === item.description)) continue;
+      const current = subs.find(sub => sub.order?.terms?.reference === item.description)?.order;
+      if (current?.statusReadAtMs != null && readAtMs < current.statusReadAtMs) continue;
+      const billable = mayBill.has(item.id);
+      if (!billable) resolved.add(`order_unexpected:${item.id}`);
+      if (current) continue;
       const past = subs
         .flatMap(sub => sub.pastOrders ?? [])
         .find(o => o.terms?.reference === item.description || o.recurringItemId === item.id || o.observedIds?.includes(item.id));
       if (past) {
         const ids = new Set(past.observedIds);
-        if (items.some(i => i.id === item.id && recurringMayBill(i.status))) ids.add(item.id);
+        if (billable) ids.add(item.id);
         else ids.delete(item.id);
         past.observedIds = [...ids];
-        if (!ids.has(item.id)) continue;
       }
-      alertItem(change, 'order_unexpected', item.id, now);
+      // Only an item that may still bill is a question; a terminal one only closes its alert.
+      if (billable) alertItem(change, 'order_unexpected', item.id, now);
     }
+    if (resolved.size) s.orderAlerts = s.orderAlerts.filter(key => !resolved.has(key));
   }
 }
 
