@@ -108,7 +108,8 @@ it('keeps a lost create through absence, deletion and a late binding', () => {
   expect(quiet.attempt).toBeNull();
   read.quietEmitted = true;
   const later = recheck(quiet.subscriber, read, [{ ...item, description: item.description + 'x' }], feb + 36 * DAY);
-  expect(later.subscriber.nextCheckAtMs).toBe(feb + 43 * DAY);
+  expect(later.subscriber.subscriptions[0].order?.nextReadAtMs).toBe(feb + 43 * DAY);
+  expect(later.subscriber.nextCheckAtMs).toBe(feb + 37 * DAY);
   expect(later.subscriber.subscriptions[0].status).toBe('ended');
   expect(later.writes.some((r) => r.type === 'effect' && r.task.kind === 'alert' && r.task.alert.reason === 'order_unexpected')).toBe(true);
   const bound = recheck(later.subscriber, read, [item], feb + 43 * DAY);
