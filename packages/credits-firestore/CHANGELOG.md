@@ -1,5 +1,11 @@
 # @nehorai/credits-firestore
 
+## 3.7.0
+
+### Minor Changes
+
+- 7228ec0: Add an optional async `checkGrant` to `addCreditsIdempotent` for reading additional documents in the credit transaction. Replays and conflicts skip the check.
+
 ## 3.6.0
 
 ### Minor Changes

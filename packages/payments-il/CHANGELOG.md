@@ -1,5 +1,12 @@
 # @nehorai/payments-il
 
+## 0.2.7
+
+### Patch Changes
+
+- Updated dependencies [c1562b6]
+  - @nehorai/payments@0.11.0
+
 ## 0.2.6
 
 ### Patch Changes
