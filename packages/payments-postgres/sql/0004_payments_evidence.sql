@@ -65,6 +65,12 @@ create trigger guard_evidence after insert or update on payments_core.records
 
 create function public.payments_core_grant_get(record_type text, record_id text) returns jsonb
 language sql volatile security definer set search_path = '' as $$
+  -- Match payments_core_commit's (kind, id) order. Discover the checkout
+  -- from the repeatable-read snapshot without first locking its payment.
+  select 1 from payments_core.records
+  where record_type='payment' and kind='checkout' and id=(
+    select body->>'checkoutId' from payments_core.records where kind='payment' and id=record_id
+  ) for share;
   select body from payments_core.records where kind=record_type and id=record_id for share
 $$;
 

@@ -47,7 +47,7 @@ export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage {
   };
 }
 
-/** Use a dedicated idle connection for the entire callback, including the credit write. Retry the whole transaction on 40001. */
+/** Use a dedicated idle connection for the entire callback, including the credit write. Retry the whole transaction on 40001 or 40P01. */
 export async function runPostgresGrantTransaction<T>(
   client: { query(sql: string, params?: unknown[]): Promise<{ rows: { value: unknown }[] }> },
   work: (reader: GrantReader) => Promise<T>
