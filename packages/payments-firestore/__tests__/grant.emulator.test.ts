@@ -27,3 +27,100 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('reads capture evidence and mark
     await deleteApp(app);
   }
 }, 30000);
+
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'retries canGrant after an outside event wins before the credit write',
+  async () => {
+    const { createPayments } = await import('@nehorai/payments/core');
+    const key = randomUUID();
+    const app = initializeApp({ projectId: 'payments-firestore-test' }, key);
+    const db = getFirestore(app);
+    const storage = createFirestorePaymentsStorage(db, { collection: key });
+    const account = { provider: 'paypal', merchantAccount: 'merchant' };
+    const amount = { amountMinor: 500, currency: 'ILS' };
+    const runtime = createPayments({
+      app: 'shop',
+      storage,
+      refunds: { async reversed() {} },
+      handlers: { async fulfil() {}, async alert() {} },
+      provider: {
+        account,
+        capabilities: { manualOnly: true, webhookId: 'WH' },
+        async openPage(c) {
+          return {
+            ok: true,
+            value: { url: 'https://pay', providerOrderId: 'O', ...amount, expiresAtMs: c.page.expiresAtMs },
+          };
+        },
+        async prepareCapture() {
+          return {};
+        },
+        async observe() {
+          return async () => ({
+            status: 'read',
+            complete: true,
+            readAtMs: Date.now(),
+            payments: [
+              {
+                payment: {
+                  paymentId: 'C',
+                  ...amount,
+                  customerId: null,
+                  date: null,
+                  documentId: null,
+                  paymentMethodId: null,
+                },
+                shown: 'succeeded',
+              },
+            ],
+          });
+        },
+      },
+    });
+    try {
+      await runtime.startCheckout({
+        account,
+        order: { ...amount, id: 'a', subjectId: 'buyer', kind: 'credit_pack', latePayment: 'grant', details: {} },
+        page: {},
+        validForMs: 3600000,
+      });
+      await runtime.settle('a.1');
+      const grant = db.collection(key).doc('purchase');
+      const checks: boolean[] = [];
+      let committed = false;
+      async function insertOutside() {
+        committed = await storage.commit([
+          {
+            type: 'providerEvent',
+            version: 1,
+            id: 'e',
+            account,
+            captureId: 'C',
+            source: 'webhook',
+            kind: 'refund',
+            eventType: 'PAYMENT.REFUND.PENDING',
+            receivedAtMs: Date.now(),
+          },
+        ]);
+        expect(committed).toBe(true);
+      }
+      const answer = await db.runTransaction(async (tx) => {
+        // A pessimistic range lock may abort the outside insert. Let the SDK retry
+        // the callback, then finish the competing commit before acquiring new locks.
+        if (checks.length && !committed) await insertOutside();
+        const allowed = await runtime.canGrant('paypal:merchant:C', storage.grantReader(tx));
+        checks.push(allowed);
+        if (checks.length === 1) await insertOutside();
+        if (allowed) tx.create(grant, { credits: 10 });
+        return allowed;
+      });
+      expect(committed).toBe(true);
+      expect(checks).toEqual([true, false]);
+      expect(answer).toBe(false);
+      expect((await grant.get()).exists).toBe(false);
+    } finally {
+      await deleteApp(app);
+    }
+  },
+  60000
+);

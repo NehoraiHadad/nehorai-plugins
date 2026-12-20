@@ -139,3 +139,59 @@ it('routes sale notifications by order, and only approval can send a capture', a
   expect(f.fulfil).toHaveBeenCalledOnce();
   expect(await f.runtime.listUnhandled()).toEqual([]);
 });
+
+it.each([400, 401, 403, 408, 409, 422, 429, 500, 503, 200, 0])(
+  'classifies capture HTTP %i conservatively',
+  async (status) => {
+    const f = setup();
+    await f.open();
+    const real = fetch;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (!url.endsWith('/capture')) return real(url, init);
+      if (!status) throw Error('offline');
+      return Response.json(
+        status === 200
+          ? { status: 'COMPLETED', purchase_units: [{ payments: { captures: [{ status: 'COMPLETED' }] } }] }
+          : { name: 'UNPROCESSABLE_ENTITY', details: [{ issue: 'INSTRUMENT_DECLINED' }] },
+        { status }
+      );
+    });
+    await f.approve();
+    const attempt = await f.storage.get('attempt', 'capture:pack.1');
+    expect(attempt).toMatchObject(
+      [400, 401, 403, 422].includes(status) ? { state: 'failed', cause: 'provider' } : { state: 'unknown' }
+    );
+    expect(f.calls.filter((c) => c.path.endsWith('/orders/O'))).toHaveLength(2);
+  }
+);
+it('retains an unlinked reversal without treating the resource id as a capture', async () => {
+  const f = setup();
+  expect(await f.hook('PAYMENT.CAPTURE.REVERSED', { id: 'REV' })).toBe(200);
+  const [event] = await f.runtime.listUnhandled();
+  expect(event.kind).toBe('reversal');
+  expect(event.captureId).toBeUndefined();
+});
+it('starts the capture timeout after OAuth and exposes the HTTP status', async () => {
+  const { PaypalProvider } = await import('../src/index.js');
+  const client = new PaypalProvider({ clientId: 'id', clientSecret: 'secret', environment: 'sandbox' });
+  const calls: string[] = [];
+  const timer = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    calls.push('timer');
+    return new AbortController().signal;
+  });
+  try {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/token')) {
+        calls.push('token');
+        return Response.json({ access_token: 'test', expires_in: 3600 });
+      }
+      calls.push('post');
+      return Response.json({ name: 'UNPROCESSABLE_ENTITY' }, { status: 422 });
+    });
+    const result = await client.capture({ providerIntentId: 'O', authorizationCode: 'O', idempotencyKey: 'capture' });
+    expect.soft(calls).toEqual(['token', 'timer', 'post']);
+    expect(result).toMatchObject({ httpStatus: 422 });
+  } finally {
+    timer.mockRestore();
+  }
+});

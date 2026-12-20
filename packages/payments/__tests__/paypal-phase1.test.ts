@@ -498,3 +498,157 @@ it.each([true, false])('serializes two workers on one attempt, grant first=%s', 
   expect((await f.settle())?.fulfilled).toBe(grantedFirst);
   expect(f.grants.size).toBe(grantedFirst ? 1 : 0);
 });
+
+async function retiredSumit() {
+  const f = fixture();
+  const retired = { provider: 'sumit', merchantAccount: 'old' };
+  await f.runtime.startCheckout({ ...input, account: retired });
+  f.payments.push(listed('A'), listed('B'));
+  const deliver = f.handlers.fulfil;
+  f.handlers.fulfil = async () => {
+    throw Error('retry');
+  };
+  await f.runtime.settle(id);
+  f.handlers.fulfil = deliver;
+  const runtime = createPayments({
+    app: 'app',
+    storage: f.storage,
+    handlers: f.handlers,
+    now: () => f.clock.ms,
+    refunds: { async reversed() {} },
+    providers: [{ ...f.provider, account, capabilities: { manualOnly: true, webhookId: 'WH' } }],
+  });
+  const check = () => runtime.runDue({ deadlineMs: f.clock.ms + minute, limit: 20 });
+  return { ...f, runtime, check };
+}
+
+it('lists and resolves holds and delivers queued effects for unregistered SUMIT', async () => {
+  const f = await retiredSumit();
+  const holds = await f.runtime.openHolds(10);
+  expect(holds.rows[0].actions).toContain('requestRefund');
+  expect(await f.runtime.resolveHold({ paymentKey: 'sumit:old:B', action: 'dismissed', ...owner })).toEqual({ ok: true });
+  f.clock.ms += 2 * minute;
+  expect((await f.check()).errors).toEqual([]);
+  expect(f.grants.has('fulfil:sumit:old:A')).toBe(true);
+  await expect(f.runtime.settle(id)).rejects.toThrow('Unknown provider account');
+});
+
+it('keeps unregistered SUMIT external bookings, requests and claims available', async () => {
+  const { refunds } = (await retiredSumit()).runtime;
+  expect((await refunds.recordExternalRefund('sumit:old:A', proof(50))).ok).toBe(true);
+  const r = await refunds.requestRefund({
+    paymentKey: 'sumit:old:A',
+    amountMinor: 50,
+    currency: 'ILS',
+    requestId: 'q',
+    by: 'staff',
+    reason: 'return',
+  });
+  if (!r.ok) throw Error(r.reason);
+  expect((await refunds.claimRefund(r.reversal.id, 'staff')).ok).toBe(true);
+});
+
+it('still sends SUMIT reminders when the read mark query fails', async () => {
+  const f = await retiredSumit();
+  await f.storage.commit([
+    {
+      ...(await f.storage.get('checkout', id))!,
+      version: (await f.storage.get('checkout', id))!.version + 1,
+      nextCheckAtMs: null,
+    },
+  ]);
+  // Seed through main's single-provider API independently of registry lookup.
+  const before = createPayments({
+    app: 'app',
+    provider: f.provider,
+    storage: f.storage,
+    handlers: f.handlers,
+    now: () => f.clock.ms,
+    refunds: { async reversed() {} },
+  });
+  await before.refunds.recordExternalRefund('sumit:old:A', proof(100));
+  f.clock.ms += DAY;
+  f.storage.staleReadMarks = async () => {
+    throw Error('marks offline');
+  };
+  const run = await f.check();
+  expect(f.alerts).toContain('reversal_due');
+  expect(run.errors).toContainEqual({ id: 'read mark reminders', message: 'marks offline' });
+});
+
+it('owner closure itself completes a paused fulfil as blocked before a clean read resumes', async () => {
+  const f = await setup();
+  let resume!: () => void;
+  const clean = { status: 'read', complete: true, readAtMs: f.clock.ms, payments: [paid] } as const;
+  f.observe.mockResolvedValueOnce({ ...clean, payments: [paid] }).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resume = () => resolve({ ...clean, payments: [paid] });
+      })
+  );
+  const work = f.settle();
+  await vi.waitFor(() => expect(resume).toBeDefined());
+  try {
+    const key = 'fulfil:' + paymentKey;
+    expect((await f.storage.get('effect', key))?.doneAtMs).toBeNull();
+    f.clock.ms += 16 * minute;
+    const [mark] = await f.storage.openReadMarks(account, 'O');
+    await f.runtime.closeReadMark(mark.id, owner);
+    expect((await f.fact()).disposition).toMatchObject({
+      status: 'held',
+      hold: { reason: 'blocked', detail: 'read_mark_closed' },
+    });
+    expect(await f.storage.get('effect', key)).toMatchObject({ result: 'blocked', doneAtMs: f.clock.ms });
+  } finally {
+    resume();
+    await work;
+  }
+  expect(await f.events()).toEqual([]);
+  expect(f.grants.size).toBe(0);
+});
+
+it.each(['read', 'webhook'])('refuses a futile release on prior %s evidence without handling it', async (source) => {
+  const f = await setup();
+  f.state.rows = [unclear];
+  f.clock.ms += 8 * DAY;
+  if (source === 'read') f.state.evidence = evidence;
+  else await f.hook();
+  await f.settle();
+  f.clock.ms++;
+  f.state.evidence = undefined;
+  f.state.rows = [paid];
+  expect((await f.runtime.resolveHold({ paymentKey, action: 'fulfilled', ...owner })).ok).toBe(false);
+  expect(await f.runtime.listUnhandled()).toHaveLength(1);
+  expect(await f.storage.get('effect', 'fulfil:' + paymentKey)).toBeNull();
+  expect((await f.runtime.resolveHold({ paymentKey, action: 'dismissed', ...owner })).ok).toBe(true);
+  expect(await f.runtime.listUnhandled()).toHaveLength(source === 'read' ? 0 : 1);
+});
+
+it('counts an open dispute in the overlap choice before an external refund', async () => {
+  const f = await setup();
+  await f.settle();
+  const api = f.runtime.refunds;
+  expect(
+    (await api.recordChargeback(paymentKey, 'open', { ...proof(100, 'D'), factVersion: (await f.fact()).version })).ok
+  ).toBe(true);
+  expect
+    .soft(await f.runtime.bookingContext(paymentKey))
+    .toMatchObject({ requiresChoice: true, bookings: [{ state: 'open' }] });
+  const p = { ...proof(50, 'R'), factVersion: (await f.fact()).version };
+  expect((await api.recordExternalRefund(paymentKey, p)).ok).toBe(false);
+  expect((await api.recordExternalRefund(paymentKey, { ...p, additional: true })).ok).toBe(true);
+});
+
+it('closes a thrown read but leaves a failed evidence write open', async () => {
+  const f = await setup();
+  await f.settle();
+  f.observe.mockRejectedValueOnce(Error('offline'));
+  await expect(f.confirm()).rejects.toThrow('offline');
+  expect(await f.storage.openReadMarks(account, 'O')).toEqual([]);
+  expect(await f.confirm()).toBe(true);
+  f.state.evidence = evidence;
+  const commit = f.storage.commit.bind(f.storage);
+  f.storage.commit = async (writes) => !writes.some((w) => w.type === 'providerEvent') && commit(writes);
+  await expect(f.confirm()).rejects.toThrow('evidence');
+  expect(await f.storage.openReadMarks(account, 'O')).toHaveLength(1);
+});

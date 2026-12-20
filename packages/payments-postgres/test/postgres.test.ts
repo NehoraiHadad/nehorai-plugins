@@ -75,6 +75,89 @@ describe.skipIf(!connectionString)('Postgres', () => {
   }
 
   exerciseStorage('Postgres', create);
+  it('indexes multi-capture evidence for the array membership predicate', async () => {
+    const result = await owner.query(
+      "select indexdef from pg_indexes where schemaname='payments_core' and tablename='records'"
+    );
+    expect(result.rows.some((r) => /using gin.*captureIds/i.test(r.indexdef))).toBe(true);
+  });
+
+  it.each(['order', 'capture', 'dispute', 'mark'])('prevents a grant racing a matching %s insert', async (kind) => {
+    const { runPostgresGrantTransaction } = await import('../src/index.js');
+    const { createPayments } = await import('@nehorai/payments/core');
+    const db = await create();
+    const account = { provider: 'paypal', merchantAccount: 'shop' };
+    const amount = { amountMinor: 500, currency: 'ILS' };
+    const runtime = createPayments({
+      app: 'shop',
+      storage: db,
+      refunds: { async reversed() {} },
+      handlers: { async fulfil() {}, async alert() {} },
+      provider: {
+        account,
+        capabilities: { manualOnly: true, webhookId: 'WH' },
+        async openPage(c) {
+          return { ok: true, value: { url: 'https://pay', providerOrderId: 'O', ...amount, expiresAtMs: c.page.expiresAtMs } };
+        },
+        async prepareCapture() {
+          return {};
+        },
+        async observe() {
+          return async () => ({
+            status: 'read',
+            complete: true,
+            readAtMs: Date.now(),
+            payments: [
+              {
+                payment: { paymentId: 'C', ...amount, customerId: null, date: null, documentId: null, paymentMethodId: null },
+                shown: 'succeeded',
+              },
+            ],
+          });
+        },
+      },
+    });
+    await runtime.startCheckout({
+      account,
+      order: { ...amount, id: 'a', subjectId: 'buyer', kind: 'credit_pack', latePayment: 'grant', details: {} },
+      page: {},
+      validForMs: 3600000,
+    });
+    await runtime.settle('a.1');
+    await owner.query('create temp table if not exists credits (n int)');
+    const key = 'paypal:shop:C';
+    const race = async () =>
+      runPostgresGrantTransaction(owner, async (reader) => {
+        expect(await runtime.canGrant(key, reader)).toBe(true);
+        expect(
+          await storage(other).commit([
+            kind === 'mark'
+              ? { type: 'readMark', version: 1, account, orderId: 'O', checkoutId: 'a.1', id: 'r', openedAtMs: 1 }
+              : {
+                  type: 'providerEvent',
+                  version: 1,
+                  account,
+                  id: 'e',
+                  source: 'webhook',
+                  eventType: 'return',
+                  kind: 'refund',
+                  receivedAtMs: 1,
+                  ...(kind === 'order'
+                    ? { orderId: 'O' }
+                    : kind === 'capture'
+                      ? { captureId: 'C' }
+                      : { captureIds: ['X', 'C'] }),
+                },
+          ])
+        ).toBe(true);
+        await owner.query('insert into credits values (10)');
+      });
+    await expect(race()).rejects.toMatchObject({ code: '40001' });
+    expect((await owner.query('select * from credits')).rows).toEqual([]);
+    const retry = runPostgresGrantTransaction(owner, (reader) => runtime.canGrant(key, reader));
+    if (kind === 'mark') await expect(retry).rejects.toThrow('in flight');
+    else expect(await retry).toBe(false);
+  });
 
   it('has one winner on separate connections even with opposite write orders', async () => {
     const first = await create();
