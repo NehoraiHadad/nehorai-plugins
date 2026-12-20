@@ -40,7 +40,7 @@ function lookahead(limit: number) {
   return limit + 1;
 }
 
-export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStorage) {
+export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStorage, manual = (_:PaymentFact['account']) => false) {
   // Only project the payment fields an operator needs. Provider evidence stays in storage.
   async function context(stored: PaymentFact, owner?: Subscriber) {
     const link = stored.subscription;
@@ -68,7 +68,7 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
   function refunds(fact: PaymentFact): Action[] {
     const actions: Action[] = [];
     if (fact.subscription && !subscriptions) return actions;
-    if (refundableBalance(fact) > 0) actions.push('requestRefund');
+    if (!manual(fact.account) && refundableBalance(fact) > 0) actions.push('requestRefund');
     if (!fact.reservedMinor && fact.refundedMinor < fact.payment.amountMinor && (fact.succeeded || fact.evidence?.lookup.shown === 'contradictory'))
       actions.push('recordExternalRefund');
     return actions;

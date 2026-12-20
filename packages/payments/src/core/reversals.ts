@@ -71,6 +71,9 @@ export interface RefundRequest {
 
 /** References to restricted evidence, never the supporting files themselves. */
 export interface ReversalProof {
+  factVersion?: number;
+  additional?: boolean;
+  eventId?: string;
   by: string;
   reference: string;
   evidence: string;

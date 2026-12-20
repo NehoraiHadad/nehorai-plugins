@@ -104,9 +104,9 @@ type Decision = { record: Reversal; writes: PaymentsRecord[] } | null;
 type Decide = (fact: PaymentFact, old: Reversal | null, id: string, at: number) => Promise<Decision>;
 const replay = (record: Reversal) => ({ record, writes: [] });
 
-export function manualRefunds(storage: PaymentsStorage, clock: () => number, hasHandler: boolean, policy?: SubscriptionPolicy) {
+export function manualRefunds(storage: PaymentsStorage, clock: () => number, hasHandler: boolean, policy?: SubscriptionPolicy, manual = (_:PaymentFact['account']) => false) {
   // An operator may act only on a successful claim. A thrown commit is never retried here.
-  async function update(key: { paymentKey: string; suffix: string } | { id: string }, decide: Decide): Promise<RefundResult> {
+  async function update(key: { paymentKey: string; suffix: string } | { id: string }, decide: Decide, desk?: ReversalProof): Promise<RefundResult> {
     for (let n = 0; n < 5; n++) {
       // Read the balance first on creation. A racing replay must see either the old
       // available balance or the request that consumed it.
@@ -140,6 +140,21 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
         if (needsHandler && old?.state !== decision.record.state && ['sent', 'lost', 'proven'].includes(decision.record.state))
           return needsRecovery;
         const next = decision.writes.find((w) => w.type === 'payment')!;
+        if (manual(fact.account) && reversedMinor(next) > reversedMinor(fact) && !desk) return refused;
+        if (manual(fact.account) && desk) {
+          if (desk.factVersion !== fact.version || reversedMinor(next) > fact.payment.amountMinor) return refused;
+          const refund = decision.record.kind === 'refund';
+          const other = await storage.get('reversal', provider+':'+merchantAccount+(refund?':chargeback:':':external:')+desk.reference);
+          if (other?.paymentKey === paymentKey) return refused;
+          if (reversedMinor(next)>reversedMinor(fact) && reversedMinor(fact)>0 && desk.additional!==true) return refused;
+          if (desk.eventId) {
+            const event=await storage.get('providerEvent',desk.eventId);
+            if (!event || event.handled || event.account.provider!==provider || event.account.merchantAccount!==merchantAccount) return refused;
+            if (event.captureId && event.captureId!==fact.payment.paymentId && !event.captureIds?.includes(fact.payment.paymentId)) return refused;
+            if (event.orderId && (!fact.checkoutId || (await storage.get('checkout',fact.checkoutId))?.page.providerOrderId!==event.orderId)) return refused;
+            decision.writes.push({...event,version:event.version+1,handled:{by:desk.by,note:decision.record.id,bookingId:decision.record.id,atMs:clock()}});
+          }
+        }
         if (!conflicting(fact) && conflicting(next)) decision.writes.push(reminder(decision.record, 'reversal_conflict', clock()));
       }
       if (!decision.writes.length || (await storage.commit(decision.writes))) return { ok: true, reversal: decision.record };
@@ -193,7 +208,7 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
   function requestRefund(input: RefundRequest) {
     const { paymentKey, requestId, amountMinor, currency, reason, by } = input;
     return update({ paymentKey, suffix: 'refund:' + requestId }, async (f, old, id, at) => {
-      if (!text(requestId) || !text(reason) || !text(by)) return null;
+      if (manual(f.account) || !text(requestId) || !text(reason) || !text(by)) return null;
       if (old) return matches(old, { amountMinor, currency }) ? replay(old) : null;
       if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || currency !== f.payment.currency || amountMinor > refundableBalance(f))
         return null;
@@ -204,7 +219,7 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
 
   function claimRefund(id: string, by: string) {
     return update({ id }, async (f, r, _, at) => {
-      if (!text(by) || r?.state !== 'requested' || f.disputedMinor || f.reservedMinor + reversedMinor(f) > f.payment.amountMinor) return null;
+      if (manual(f.account) || !text(by) || r?.state !== 'requested' || f.disputedMinor || f.reservedMinor + reversedMinor(f) > f.payment.amountMinor) return null;
       return save(f, { ...r, version: r.version + 1, state: 'sent', claimed: { by, atMs: at }, nextCheckAtMs: at + HOUR }, at);
     });
   }
@@ -268,7 +283,7 @@ export function manualRefunds(storage: PaymentsStorage, clock: () => number, has
       r.openingProof = p;
       f.disputedMinor += p.amountMinor;
       return save(f, r, at);
-    });
+    }, {...input});
   }
 
   function recordCreditNote(id: string, decision: CreditNoteDecision) {
