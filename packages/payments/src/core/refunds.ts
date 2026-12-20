@@ -159,7 +159,10 @@ export function manualRefunds(
             provider + ':' + merchantAccount + (refund ? ':chargeback:' : ':external:') + desk.reference
           );
           if (other?.paymentKey === paymentKey) return refused;
-          if (reversedMinor(next) > reversedMinor(fact) && reversedMinor(fact) > 0 && desk.additional !== true) return refused;
+          // Resolving this dispute is not a second booking of its own opening amount.
+          const otherDisputes = fact.disputedMinor - (old?.state === 'open' ? old.amountMinor : 0);
+          const addsMoney = reversedMinor(next) > reversedMinor(fact) || next.disputedMinor > fact.disputedMinor;
+          if (addsMoney && (reversedMinor(fact) > 0 || otherDisputes > 0) && desk.additional !== true) return refused;
           if (desk.eventId) {
             const event = await storage.get('providerEvent', desk.eventId);
             if (!event || event.handled || event.account.provider !== provider || event.account.merchantAccount !== merchantAccount)

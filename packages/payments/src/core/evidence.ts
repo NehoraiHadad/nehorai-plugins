@@ -66,7 +66,14 @@ export function evidenceDesk(db: PaymentsStorage, now: () => number, manual: (ac
       openedAtMs: now(),
     };
     if (!(await db.commit([mark]))) throw Error('Could not open read mark');
-    const result = await read();
+    let result: T;
+    try {
+      result = await read();
+    } catch (error) {
+      // No observation was returned. Only an unpersisted observation needs a durable barrier.
+      await closeAfterRead(mark);
+      throw error;
+    }
     const e = result.evidence;
     if (e) {
       const input: ProviderEventInput = {
@@ -84,14 +91,18 @@ export function evidenceDesk(db: PaymentsStorage, now: () => number, manual: (ac
         if (i === 4) throw Error('Could not store provider evidence');
       }
     }
-    const current = e ? await db.get('readMark', mark.id) : mark;
+    await closeAfterRead(mark, !!e);
+    return result;
+  }
+
+  async function closeAfterRead(mark: ReadMark, mayAlreadyBeClosed = false) {
+    const current = mayAlreadyBeClosed ? await db.get('readMark', mark.id) : mark;
     if (
       current?.closedAtMs == null &&
       !(await db.commit([{ ...mark, version: 2, closedAtMs: now() }])) &&
       (await db.get('readMark', mark.id))?.closedAtMs == null
     )
       throw Error('Could not close read mark');
-    return result;
   }
 
   async function markHandled(id: string, note: Note, bookingId?: string) {
@@ -170,8 +181,8 @@ export function evidenceDesk(db: PaymentsStorage, now: () => number, manual: (ac
   async function bookingContext(key: string) {
     const fact = await db.get('payment', key);
     if (!fact || !manual(fact.account)) return null;
-    const bookings = (await db.reversalsForPayment(key)).filter((r) => r.state === 'proven' || r.state === 'lost');
-    return { factVersion: fact.version, bookings, requiresChoice: bookings.length > 0 };
+    const bookings = (await db.reversalsForPayment(key)).filter((r) => r.state === 'proven' || r.state === 'lost' || r.state === 'open');
+    return { factVersion: fact.version, bookings, requiresChoice: fact.disputedMinor > 0 || bookings.length > 0 };
   }
   return {
     marked,

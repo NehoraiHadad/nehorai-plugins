@@ -23,12 +23,16 @@ export function checkoutRegistry<Page>(options: PaymentsOptions<Page>, now: () =
     if (activity) activities.push(activity);
   }
 
-  function providerFor(account: ProviderAccount) {
+  function lookup(account: ProviderAccount) {
     if (options.provider && !options.provider.capabilities?.manualOnly && !options.provider.prepareCapture)
       return options.provider;
-    const provider = registry.get(accountId(account));
+    return registry.get(accountId(account));
+  }
+
+  function providerFor(account: ProviderAccount) {
+    const provider = lookup(account);
     if (!provider) throw new TypeError('Unknown provider account');
     return provider;
   }
-  return { activities, providerFor };
+  return { activities, providerFor, lookup };
 }
