@@ -921,7 +921,7 @@ export function mapPaypalError(
   return str(body?.message) ?? detailMsg ?? str(body?.name) ?? `PayPal request failed (HTTP ${httpStatus})`;
 }
 export function readPaypalMoney(amount?: PaypalMoney) {
-  if (!amount || !/^[A-Z]{3}$/.test(amount.currency_code) || typeof amount.value !== 'string' ||
+  if (!amount || typeof amount.currency_code !== 'string' || !/^[A-Z]{3}$/.test(amount.currency_code) || typeof amount.value !== 'string' ||
       !/^\d+(\.\d+)?$/.test(amount.value)) return null;
   const currency = amount.currency_code;
   const [whole, fraction = ''] = amount.value.split('.');

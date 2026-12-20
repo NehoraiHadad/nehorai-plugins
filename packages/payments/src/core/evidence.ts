@@ -1,5 +1,6 @@
 import { finishBlocked } from './delivery.js';
 import { alertEffect, completeEffect } from './effects.js';
+import { fullyReversed } from './reversals.js';
 import { DAY } from './periods.js';
 import { accountId } from './provider.js';
 import {
@@ -101,6 +102,17 @@ export function evidenceDesk(db: PaymentsStorage, now: () => number, manual: (ac
       const booking = await db.get('reversal', bookingId);
       if (!booking || accountId(booking.account) !== accountId(event.account) || !['proven', 'lost'].includes(booking.state))
         return false;
+      const fact = await db.get('payment', booking.paymentKey);
+      if (
+        !fact ||
+        (event.captureId && event.captureId !== fact.payment.paymentId && !event.captureIds?.includes(fact.payment.paymentId))
+      )
+        return false;
+      if (
+        event.orderId &&
+        (!fact.checkoutId || (await db.get('checkout', fact.checkoutId))?.page.providerOrderId !== event.orderId)
+      )
+        return false;
     }
     return db.commit([
       { ...event, version: event.version + 1, handled: { ...note, atMs: now(), ...(bookingId && { bookingId }) } },
@@ -122,7 +134,9 @@ export function evidenceDesk(db: PaymentsStorage, now: () => number, manual: (ac
       const effect = await db.get('effect', key);
       if (effect && effect.doneAtMs === null) {
         writes.push(completeEffect(effect, at, 'blocked'));
-        await finishBlocked(db, effect, 'read_mark_closed', writes, at);
+        // A fully reversed payment was already closed by the booking transaction.
+        const fact = await db.get('payment', paymentKey(c.account, c.winningPaymentId));
+        if (fact && !fullyReversed(fact)) await finishBlocked(db, effect, 'read_mark_closed', writes, at);
       }
     }
     return db.commit(writes);

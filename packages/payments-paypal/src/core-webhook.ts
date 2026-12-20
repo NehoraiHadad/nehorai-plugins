@@ -5,6 +5,7 @@ import { readPaypalMoney, type CoreWebhookParams, type PaypalMoney } from './pay
 
 export interface PaypalRuntime {
   ingestProviderEvent(input: ProviderEventInput): Promise<boolean>;
+  observeReference(reference: unknown, account: ProviderAccount, orderId: string): Promise<unknown>;
   approveReference(reference: unknown, account: ProviderAccount, orderId: string): Promise<unknown>;
 }
 const object = (value: unknown): Record<string, unknown> =>
@@ -55,7 +56,7 @@ function map(raw: string, account: ProviderAccount): ProviderEventInput | null {
     eventType,
     kind,
     ...(captureId && { captureId }),
-    ...(captureIds.length > 1 && { captureIds }),
+    ...(captureIds.some((c) => c !== captureId) && { captureIds }),
     ...(orderId && { orderId }),
     ...(refundId && { refundId }),
     ...(disputeId && { disputeId }),
@@ -84,6 +85,11 @@ export async function webhook(
         (await runtime.approveReference(unit.custom_id, account, event.orderId))
       )
         return 200;
+    }
+    const sales = ['PAYMENT.CAPTURE.COMPLETED', 'PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED', 'PAYMENT.CAPTURE.PENDING'];
+    if (sales.includes(event.eventType) && event.orderId) {
+      const reference = object(JSON.parse(raw).resource).custom_id;
+      if (reference && (await runtime.observeReference(reference, account, event.orderId))) return 200;
     }
     return (await runtime.ingestProviderEvent(event)) ? 200 : 503;
   } catch {

@@ -225,7 +225,10 @@ export interface Alert {
   owedKind?: Owed['kind'];
   reason:
     | 'provider_rejected'
-    | 'provider_event' | 'event_overdue' | 'read_stuck' | 'capture_pending'
+    | 'provider_event'
+    | 'event_overdue'
+    | 'read_stuck'
+    | 'capture_pending'
     | 'owed'
     | 'delivery_conflict'
     | 'recovery_incomplete'
@@ -280,7 +283,19 @@ export interface Effect {
   result?: GrantResult | null;
 }
 
-export type PaymentsRecord = ProviderEvent | ReadMark | Checkout | ProviderAttempt | ProviderActivity | PaymentFact | Effect | Subscriber | Scan | PendingPayment | Reversal | ReversalClaim;
+export type PaymentsRecord =
+  | ProviderEvent
+  | ReadMark
+  | Checkout
+  | ProviderAttempt
+  | ProviderActivity
+  | PaymentFact
+  | Effect
+  | Subscriber
+  | Scan
+  | PendingPayment
+  | Reversal
+  | ReversalClaim;
 export type RecordType = PaymentsRecord['type'];
 export type RecordOf<T extends RecordType> = Extract<PaymentsRecord, { type: T }>;
 
@@ -301,7 +316,11 @@ export function parseCheckoutReference(app: string, reference: unknown): string 
   return /^[A-Za-z0-9_-]{1,64}\.[1-9][0-9]{0,8}$/.test(id) ? id : null;
 }
 
-export interface OwnerNote { by: string; note: string; atMs: number }
+export interface OwnerNote {
+  by: string;
+  note: string;
+  atMs: number;
+}
 export interface ReturnEvidence {
   digest: string;
   captureId?: string;

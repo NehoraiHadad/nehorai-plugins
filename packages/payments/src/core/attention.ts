@@ -40,7 +40,7 @@ function lookahead(limit: number) {
   return limit + 1;
 }
 
-export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStorage, manual = (_:PaymentFact['account']) => false) {
+export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStorage, manual = (_: PaymentFact['account']) => false) {
   // Only project the payment fields an operator needs. Provider evidence stays in storage.
   async function context(stored: PaymentFact, owner?: Subscriber) {
     const link = stored.subscription;
@@ -69,7 +69,11 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
     const actions: Action[] = [];
     if (fact.subscription && !subscriptions) return actions;
     if (!manual(fact.account) && refundableBalance(fact) > 0) actions.push('requestRefund');
-    if (!fact.reservedMinor && fact.refundedMinor < fact.payment.amountMinor && (fact.succeeded || fact.evidence?.lookup.shown === 'contradictory'))
+    if (
+      !fact.reservedMinor &&
+      fact.refundedMinor < fact.payment.amountMinor &&
+      (fact.succeeded || fact.evidence?.lookup.shown === 'contradictory')
+    )
       actions.push('recordExternalRefund');
     return actions;
   }
@@ -90,7 +94,15 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
           : [];
       if (allowed.length || (fact.checkoutId && checkout && !(await checkoutRefusal(db, checkout, fact, hold)))) actions.push('fulfilled');
       const renewal = allowed.length ? { period: period!, overrides: allowed } : null;
-      rows.push({ ...row, proven: fact.succeeded, reason: hold.reason, detail: hold.detail ?? null, heldAtMs: hold.heldAtMs, actions, renewal });
+      rows.push({
+        ...row,
+        proven: fact.succeeded,
+        reason: hold.reason,
+        detail: hold.detail ?? null,
+        heldAtMs: hold.heldAtMs,
+        actions,
+        renewal,
+      });
     }
     return { rows, more: held.length > limit };
   }

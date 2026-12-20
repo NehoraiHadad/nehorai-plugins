@@ -18,7 +18,7 @@ export interface CheckoutProvider<Page> {
   readonly capabilities?: { manualOnly?: boolean; webhookId?: string };
   prepareCapture?(checkout: Checkout): Promise<{
     evidence?: import('./records.js').ReturnEvidence;
-    capture?: () => Promise<MutationResult<{paymentId:string}>>;
+    capture?: () => Promise<MutationResult<{ paymentId: string }>>;
   }>;
   keepAlive?(): Promise<ReadResult<void>>;
 

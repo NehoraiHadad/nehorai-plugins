@@ -428,11 +428,11 @@ export class PaypalProvider
           error: `Capture not completed (status ${capture?.status ?? order.status ?? 'unknown'})`,
         };
       }
-      if (!capture.id) return {success:false,error:'Missing capture id'};
+      if (typeof capture.id !== 'string' || !capture.id) return { success: false, error: 'Missing capture id' };
       const currency = capture.amount?.currency_code;
       return {
         success: true,
-        providerTransactionId: capture.id ?? order.id,
+        providerTransactionId: capture.id,
         status: 'captured',
         capturedAmount:
           capture.amount && currency
@@ -982,6 +982,15 @@ export class PaypalProvider
       const raw = 'rawBody' in params ? params.rawBody : JSON.stringify(params.webhookEvent);
       if (!raw?.trim()) return false;
       const body = JSON.stringify(headers).slice(0,-1) + ',"webhook_event":' + raw + '}';
+      // A malformed value must never be able to add fields to the verification envelope.
+      try {
+        JSON.parse(raw);
+      } catch {
+        try {
+          JSON.parse(body);
+          return false;
+        } catch { /* PayPal will reject malformed JSON. */ }
+      }
       const res = await this.request(
         'POST',
         PAYPAL_ENDPOINTS.VERIFY_WEBHOOK_SIGNATURE,

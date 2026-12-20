@@ -48,6 +48,7 @@ export type CheckoutObservation = { evidence?: import('./records.js').ReturnEvid
   | { status: 'unreadable'; readAtMs: number });
 
 export interface DecideOptions {
+  /** Only excuses uncertainty while scheduling. Never changes a recorded disposition. */
   handledPayments?: ReadonlySet<string>;
   policy?: CheckoutPolicy;
   /**
@@ -273,7 +274,9 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
   // An older return can still prove payment after a newer empty sweep. Switch to the
   // late watch using the newest read time, without spending another payable slot.
   const reschedule = newest || next.state !== before.state;
-  next.nextCheckAtMs = nextCheck(next, nowMs, reschedule, hasUndecidedPayment(options.handledPayments ? { ...next, payments: next.payments.filter(p => !options.handledPayments!.has(p.payment.paymentId)) } : next), policy);
+  const handled = options.handledPayments;
+  const watched = handled?.size ? { ...next, payments: next.payments.filter(p => !handled.has(p.payment.paymentId)) } : next;
+  next.nextCheckAtMs = nextCheck(next, nowMs, reschedule, hasUndecidedPayment(watched), policy);
 
   return { checkout: next, writes: [next, ...records] };
 }

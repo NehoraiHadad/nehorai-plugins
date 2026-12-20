@@ -1,6 +1,16 @@
 import type { Subscriber } from './subscriptions.js';
 import type { Reversal } from './reversals.js';
-import type { ProviderAccount, ProviderEvent, ReadMark, Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordType } from './records.js';
+import type {
+  ProviderAccount,
+  ProviderEvent,
+  ReadMark,
+  Checkout,
+  Effect,
+  PaymentFact,
+  PaymentsRecord,
+  RecordOf,
+  RecordType,
+} from './records.js';
 
 /** Supply these reads from the same transaction that writes the purchase. */
 export type GrantReader = Pick<PaymentsStorage, 'get' | 'eventsForOrder' | 'openReadMarks'>;
