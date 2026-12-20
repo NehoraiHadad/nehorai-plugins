@@ -17,7 +17,7 @@ export type JsonObject = { [key: string]: Json };
  * payments never share a key with live ones. Neither part may contain ":".
  */
 export interface ProviderAccount {
-  /** "sumit", "paypal". Part of keys only: the core never branches on it. */
+  /** Provider kind, e.g. "sumit" or "paypal". PayPal remains manual-only after deregistration. */
   provider: string;
   merchantAccount: string;
 }

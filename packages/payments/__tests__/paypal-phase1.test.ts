@@ -664,6 +664,7 @@ it.each(['changed merchant', 'only SUMIT'])('keeps PayPal manual rules with %s r
   if (!prior.ok) throw Error(prior.reason);
   expect((await refunds.claimRefund(prior.reversal.id, 'staff')).ok).toBe(false);
   expect((await refunds.requestRefund({ ...request, requestId: 'new' })).ok).toBe(false);
+  expect((await refunds.withdrawRefund(prior.reversal.id, 'staff')).ok).toBe(true);
   const version = (await f.fact()).version;
   expect((await refunds.recordExternalRefund(paymentKey, proof(150))).ok).toBe(false);
   expect((await refunds.recordExternalRefund(paymentKey, { ...proof(150), factVersion: version })).ok).toBe(true);

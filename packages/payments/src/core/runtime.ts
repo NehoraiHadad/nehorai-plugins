@@ -78,8 +78,7 @@ function assertNever(task: never): never {
 export function createPayments<Page>(options: PaymentsOptions<Page>) {
   const { app, storage, handlers, policy, subscriptions, subscriptionHandlers, now = Date.now } = options;
 
-  const { activities, providerFor, lookup } = checkoutRegistry(options, now);
-  const manual = (account: ProviderAccount) => !!lookup(account)?.capabilities?.manualOnly;
+  const { activities, providerFor, lookup, manual } = checkoutRegistry(options, now);
   const desk = evidenceDesk(storage, now, manual);
   const hasManual = (options.providers ?? [options.provider]).some((p) => p.capabilities?.manualOnly);
   if (subscriptions && manual(subscriptions.account)) throw TypeError('Manual accounts cannot subscribe');

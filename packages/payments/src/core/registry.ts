@@ -3,6 +3,9 @@ import { providerActivity } from './provider-activity.js';
 import type { ProviderAccount } from './records.js';
 import type { PaymentsOptions } from './runtime.js';
 
+// PayPal's money rules survive merchant rotation, even without a live adapter.
+const manualKind = (account: ProviderAccount) => account.provider === 'paypal';
+
 export function checkoutRegistry<Page>(options: PaymentsOptions<Page>, now: () => number) {
   const { storage } = options;
   const registry = new Map<string, CheckoutProvider<Page>>();
@@ -24,7 +27,7 @@ export function checkoutRegistry<Page>(options: PaymentsOptions<Page>, now: () =
   }
 
   function lookup(account: ProviderAccount) {
-    if (options.provider && !options.provider.capabilities?.manualOnly && !options.provider.prepareCapture)
+    if (!manualKind(account) && options.provider && !options.provider.capabilities?.manualOnly && !options.provider.prepareCapture)
       return options.provider;
     return registry.get(accountId(account));
   }
@@ -34,5 +37,6 @@ export function checkoutRegistry<Page>(options: PaymentsOptions<Page>, now: () =
     if (!provider) throw new TypeError('Unknown provider account');
     return provider;
   }
-  return { activities, providerFor, lookup };
+  const manual = (account: ProviderAccount) => manualKind(account) || !!lookup(account)?.capabilities?.manualOnly;
+  return { activities, providerFor, lookup, manual };
 }
