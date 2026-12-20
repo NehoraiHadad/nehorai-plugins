@@ -50,3 +50,40 @@ Numbering follows the regression table from top to bottom, with P1 last.
 | 16 | Story Creator purchase key test is outside this library |
 | 19 | Existing core, SUMIT, subscription and conformance suites |
 | Storage contract | `packages/payments-conformance/src/storage.ts` on memory, Firestore and Postgres. `packages/payments-firestore/__tests__/grant.emulator.test.ts` checks transaction reads and retry on a competing event. `packages/payments-postgres/test/postgres.test.ts` races event and mark inserts against credit writes on separate connections |
+
+## Gate run
+
+Tested `feat/paypal-phase1` at `1f640d1` from the repository root with the Firestore emulator and PostgreSQL 16.16. The first two commands ran concurrently.
+
+```sh
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8081 pnpm --filter @nehorai/payments-firestore test --no-file-parallelism --reporter=verbose --reporter=json --outputFile.json=/tmp/payments-firestore-1f640d1.json
+PAYMENTS_TEST_DATABASE_URL=postgres://agent@127.0.0.1:55432/postgres pnpm --filter @nehorai/payments-postgres test --reporter=verbose --reporter=json --outputFile.json=/tmp/payments-postgres-1f640d1.json
+```
+
+The first Firestore run had 120 passes and one failure. `counts obligations within a subscriber and keeps rows whose payment is missing` hit Vitest's 5,000 ms timeout. The full Firestore suite ran again on its own with the same timeout and assertions. That test passed in 1,129 ms and all 121 tests passed. The timeout did not reproduce. No code or tests changed.
+
+```sh
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8081 pnpm --filter @nehorai/payments-firestore test --no-file-parallelism --reporter=verbose --reporter=json --outputFile.json=/tmp/payments-firestore-1f640d1-retry.json
+```
+
+| Run | File relative to package | Passed | Skipped | Failed |
+| --- | --- | ---: | ---: | ---: |
+| payments-firestore first | `__tests__/grant.emulator.test.ts` | 2 | 0 | 0 |
+| payments-firestore first | `__tests__/storage.emulator.test.ts` | 111 | 0 | 1 |
+| payments-firestore first | `__tests__/storage.test.ts` | 7 | 0 | 0 |
+| payments-firestore rerun | `__tests__/grant.emulator.test.ts` | 2 | 0 | 0 |
+| payments-firestore rerun | `__tests__/storage.emulator.test.ts` | 112 | 0 | 0 |
+| payments-firestore rerun | `__tests__/storage.test.ts` | 7 | 0 | 0 |
+| payments-postgres | `test/postgres.test.ts` | 114 | 0 | 0 |
+| payments-postgres | `test/pglite.test.ts` | 0 | 105 | 0 |
+
+Setting `PAYMENTS_TEST_DATABASE_URL` selects real Postgres and skips PGlite.
+
+| File | Race test | Result |
+| --- | --- | --- |
+| `grant.emulator.test.ts` | retries canGrant after an outside event wins before the credit write | Passed both runs |
+| `postgres.test.ts` | prevents a grant racing a matching order insert | Passed |
+| `postgres.test.ts` | prevents a grant racing a matching capture insert | Passed |
+| `postgres.test.ts` | prevents a grant racing a matching dispute insert | Passed |
+| `postgres.test.ts` | prevents a grant racing a matching mark insert | Passed |
+| `postgres.test.ts` | locks checkout before payment when a grant competes with a commit | Passed |
