@@ -677,3 +677,14 @@ it('keeps unregistered SUMIT outside the manual desk', async () => {
   expect(await runtime.bookingContext('sumit:old:A')).toBeNull();
   expect((await runtime.refunds.recordExternalRefund('sumit:old:A', proof(100))).ok).toBe(true);
 });
+
+it('never routes a retired PayPal proof through the legacy single-provider fallback', async () => {
+  const f = await setup();
+  await f.settle();
+  const runtime = createPayments({
+    app: 'app', storage: f.storage, handlers: f.handlers, refunds: { reversed: f.reversed },
+    provider: fixture().provider,
+  });
+  expect((await runtime.bookingContext(paymentKey))?.requiresChoice).toBe(false);
+  await expect(runtime.confirmCapture(paymentKey)).rejects.toThrow('Unknown provider account');
+});
