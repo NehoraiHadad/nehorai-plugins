@@ -116,6 +116,8 @@ export class PaypalProvider
   readonly supportsRecurring = true;
   readonly supportsSplitPayments = false;
 
+  get webhookId() { return this.config.webhookId; }
+
   private readonly config: PaypalProviderConfig;
   private readonly baseUrl: string;
   private tokenCache?: TokenCache;
@@ -408,7 +410,7 @@ export class PaypalProvider
       const res = await this.request(
         'POST',
         PAYPAL_ENDPOINTS.captureOrder(params.providerIntentId),
-        { idempotencyKey: params.idempotencyKey ?? params.providerIntentId }
+        { capture:true, idempotencyKey: params.idempotencyKey ?? params.providerIntentId }
       );
       if (!res.ok) {
         const err = res.data as PaypalErrorResponse;
@@ -426,6 +428,7 @@ export class PaypalProvider
           error: `Capture not completed (status ${capture?.status ?? order.status ?? 'unknown'})`,
         };
       }
+      if (!capture.id) return {success:false,error:'Missing capture id'};
       const currency = capture.amount?.currency_code;
       return {
         success: true,
@@ -962,22 +965,23 @@ export class PaypalProvider
    * Fails closed if the webhook id is not configured.
    */
   async verifyWebhookSignature(
-    params: PaypalWebhookVerifyParams
+    params: PaypalWebhookVerifyParams | import('./paypal-types.js').CoreWebhookParams
   ): Promise<boolean> {
     if (!this.config.webhookId) {
       return false;
     }
     try {
-      const body: PaypalVerifyWebhookRequest = {
+      const headers: Omit<PaypalVerifyWebhookRequest,'webhook_event'> = {
         auth_algo: params.authAlgo,
         cert_url: params.certUrl,
         transmission_id: params.transmissionId,
         transmission_sig: params.transmissionSig,
         transmission_time: params.transmissionTime,
         webhook_id: this.config.webhookId,
-        // Must be posted back EXACTLY as received.
-        webhook_event: params.webhookEvent,
       };
+      const raw = 'rawBody' in params ? params.rawBody : JSON.stringify(params.webhookEvent);
+      if (!raw?.trim()) return false;
+      const body = JSON.stringify(headers).slice(0,-1) + ',"webhook_event":' + raw + '}';
       const res = await this.request(
         'POST',
         PAYPAL_ENDPOINTS.VERIFY_WEBHOOK_SIGNATURE,
@@ -1010,14 +1014,16 @@ export class PaypalProvider
   private async request(
     method: 'GET' | 'POST',
     path: string,
-    options: { body?: unknown; idempotencyKey?: string } = {}
+    options: { body?: unknown; idempotencyKey?: string; capture?:boolean } = {}
   ): Promise<RawResult> {
+    const signal = options.capture ? AbortSignal.timeout(60000) : undefined;
     const token = await this.getAccessToken();
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
       Accept: 'application/json',
     };
+    if (options.capture) headers.Prefer='return=representation';
     // PayPal-Request-Id gives idempotency on create-order / capture / refund.
     if (options.idempotencyKey) {
       headers['PayPal-Request-Id'] = options.idempotencyKey;
@@ -1026,7 +1032,8 @@ export class PaypalProvider
     const response = await fetch(`${this.baseUrl}${path}`, {
       method,
       headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal,
+      body: typeof options.body==='string'?options.body:JSON.stringify(options.body),
     });
 
     // PayPal returns 200/201 with a body; 204 (no content) on some ops.
