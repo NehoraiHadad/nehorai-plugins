@@ -202,6 +202,28 @@ change an existing account. The reserve calls do not either, so set
 `@nehorai/credits-drizzle` has no equivalent: PostgreSQL does not lock a row that is
 missing, so it would need a lock shared with whoever writes the guard row.
 
+#### Checking multiple documents with `checkGrant`
+
+Only `addCreditsIdempotent` accepts an async `checkGrant`. Each transaction attempt
+checks for replay or conflict first, then runs `unlessExists`, `onlyIf` and
+`checkGrant` in order before writing. A thrown error propagates unchanged and
+aborts the grant, including `alsoUpdate`. Use the supplied transaction for every
+read. Keep the callback free of writes, provider calls and other side effects
+because Firestore can run it again.
+
+```ts
+await repo.addCreditsIdempotent({
+  userId, amount, description, paymentRef,
+  async checkGrant(tx) {
+    const answer = await tx.get(attemptRef);
+    if (answer.get("refused") === true) throw new Error("Attempt refused");
+    if (!(await runtime.canGrant(paymentKey, storage.grantReader(tx)))) {
+      throw new Error("Payment is ineligible");
+    }
+  },
+});
+```
+
 **Pass a signup gift as `signupBonus`, not as `initialBalance`.** Passing it as
 `initialBalance` (the 3.1.0 call, still supported and unchanged) puts the gift in
 `balance`, and `grantSubscriptionCycle`, the expiry cap and a paid `updateUserTier` all

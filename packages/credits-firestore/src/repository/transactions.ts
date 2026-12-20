@@ -1,5 +1,5 @@
 import { FieldValue } from "firebase-admin/firestore";
-import type { Firestore } from "firebase-admin/firestore";
+import type { Firestore, Transaction } from "firebase-admin/firestore";
 import type {
   AddCreditsAtomicOptions,
   AddCreditsOutcome,
@@ -293,6 +293,12 @@ export async function addCreditsAtomic(
  * A paid credit that applies once per payment.
  */
 export interface AddCreditsIdempotentInput extends GrantGuardOptions {
+  /**
+   * Read additional grant conditions in this transaction. Runs on each new grant
+   * attempt after unlessExists and onlyIf, never on replay or conflict. Use only
+   * transaction reads, since Firestore can retry. Throw to abort without writing.
+   */
+  checkGrant?: (tx: Transaction) => Promise<void>;
   userId: string;
   amount: number;
   description: string;
@@ -372,6 +378,7 @@ export async function addCreditsIdempotent(
 
     const refusal = await grantRefusal(transaction, input);
     if (refusal) throw refusal;
+    if (input.checkGrant) await input.checkGrant(transaction);
     if (!balanceDoc.exists) assertMayCreateAccount(userId, seedOptions);
     const raw = balanceDoc.exists ? (balanceDoc.data() as FirestoreUserCredits) : null;
     const current = raw ? readStoredCredits(raw) : null;
