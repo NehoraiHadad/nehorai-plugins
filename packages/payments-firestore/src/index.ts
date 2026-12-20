@@ -273,7 +273,7 @@ export function createFirestorePaymentsStorage(
     },
 
     async unhandledEvents() {
-      return (await collections.providerEvent.orderBy('unhandledAtMs','desc').get()).docs.map(fromSnapshot<ProviderEvent>);
+      return (await collections.providerEvent.where('unhandledAtMs','>=',Number.MIN_SAFE_INTEGER).orderBy('unhandledAtMs','desc').get()).docs.map(fromSnapshot<ProviderEvent>).filter(e => !e.handled);
     },
     async eventsForOrder({provider, merchantAccount}, orderId, captureId) {
       const key = (id: string) => JSON.stringify([provider, merchantAccount, id]);
@@ -284,10 +284,10 @@ export function createFirestorePaymentsStorage(
     },
     async openReadMarks({provider, merchantAccount}, orderId) {
       const key = JSON.stringify([provider, merchantAccount, orderId]);
-      return (await collections.readMark.where('openOrderKey','==',key).get()).docs.map(fromSnapshot<ReadMark>);
+      return (await collections.readMark.where('openOrderKey','==',key).get()).docs.map(fromSnapshot<ReadMark>).filter(m => m.closedAtMs == null);
     },
     async staleReadMarks(untilMs) {
-      return (await collections.readMark.where('openedAtMs','<=',untilMs).get()).docs.map(fromSnapshot<ReadMark>);
+      return (await collections.readMark.where('openedAtMs','<=',untilMs).get()).docs.map(fromSnapshot<ReadMark>).filter(m => m.closedAtMs == null);
     },
     async reversalsForPayment(paymentKey) {
       const snap = await collections.reversal.where('paymentKey', '==', paymentKey).get();
