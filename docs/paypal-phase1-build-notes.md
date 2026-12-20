@@ -17,6 +17,14 @@ The application owns the purchase transaction and saved answers. First return an
 
 Handled evidence remains disqualifying for new grants. A pending capture without return evidence waits. An unreadable response with evidence blocks. Without evidence an unreadable response retries, while an otherwise valid order missing the payment refuses. One authenticated client belongs to one merchant. PayPal may omit the payee, so the configured account, order, CAPTURE intent, reference fields and totals must agree, and any explicit payee must match.
 
+## Postgres grant locks and retention
+
+Migration 0004 locks the linked checkout before its payment, matching the commit function. Install the updated `payments_core_grant_get` definition if using the earlier draft. Retry the entire transaction on 40001 or 40P01, including deadlocks involving application tables.
+
+Keep `grant_guards` alongside payment history. There is one live row per distinct account and order or capture key touched by evidence or a grant. Repeated reads, retries and notifications update the same row. The table grows with distinct payment references, and ordinary vacuum reclaims obsolete row versions.
+
+A one-day cutoff would be unsafe. The grant transaction has no enforced lifetime. If a writer creates a guard after a grant's snapshot and cleanup deletes it before validation, the grant can insert an apparently new guard and miss the intervening evidence. Any future pruning must establish that no older snapshot can still validate, for example during maintenance with all grants and writers drained.
+
 ## Owner decisions and interpretations
 
 - Use `listUnhandled()` and `bookingContext(paymentKey)`. Pass the displayed `factVersion` on refund or loss proof. Open disputes count as bookings for overlap. Resolving a dispute does not count its own opening amount twice. For additional money after any booking also send `additional: true`. Include `eventId` to handle that evidence in the booking commit. For the same money call `markHandled(eventId, { by, note }, bookingId)`. Other digests require separate review. An identical replay with an old version returns its prior result without writing.
@@ -24,7 +32,7 @@ Handled evidence remains disqualifying for new grants. A pending capture without
 - Call `settle(checkoutId)` for the captured action. After 15 minutes `notCaptured(checkoutId, { by, note })` requires a fresh complete empty read without evidence. It saves the decision and makes the checkout due for ordinary settlement. Cancellation stays disabled, including after the owner decision. A later capture follows the original order's late-payment policy. Use `latePayment: 'grant'` for eligible credit packs.
 - `closeReadMark(markId, { by, note })` is available after 15 minutes. A pending delivery is blocked atomically. If the mark predates the payment, a checkout flag blocks automatic delivery when the sale arrives. An owner release rereads the order. Evidence from a late worker is still recorded.
 - The spec describes both independent evidence persistence and closing the mark with the evidence. The first commit attempts both. On conflict the worker rereads the event, retries missing evidence independently of the mark, and closes its own open mark separately. A provider read that throws closes its mark and propagates the error. A failed evidence write leaves the mark open and prevents the decision.
-- An unregistered account has no manual capabilities. Existing SUMIT facts can be booked, listed and delivered. Provider calls still require registration in registry mode. A failed mark scan reports a separate run error and reversal reminders still run within the sweep deadline.
+- The stored provider kind keeps PayPal manual-only even after merchant rotation or deregistration. A legacy single provider cannot supply proof for another PayPal account. Unregistered SUMIT facts can still be booked, listed and delivered. Provider calls still require registration in registry mode. A failed mark scan reports a separate run error and reversal reminders still run within the sweep deadline.
 - A capture POST starts its 60-second timeout after OAuth. HTTP 4xx responses except 408, 409 and 429 fail the attempt with provider cause. Those exceptions, network failures, timeouts, 5xx and successful responses missing a capture ID leave the outcome unknown.
 - Keep unlinked reversal events for review. A reversal resource ID alone does not identify the capture.
 - Verification uses PayPal's postback endpoint. Only a positive verification can reach the malformed-body fallback. PayPal itself can reject invalid JSON, which remains non-2xx. Tests simulate a positive verification for that case. Unknown verified notifications retain allowlisted fields only.
