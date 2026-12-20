@@ -6,14 +6,14 @@
  * top-level fields the indexed queries need, omitting fields whose value is null/none.
  */
 import { oldestOpenOwed } from '@nehorai/payments/core';
-import { FieldPath, type CollectionReference, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
+import { FieldPath, type CollectionReference, type DocumentSnapshot, type Firestore, type Transaction, type Query } from 'firebase-admin/firestore';
 import type {
   Checkout,
   Effect,
   PaymentFact,
   PaymentsRecord,
   PendingPayment,
-  ProviderAccount, ProviderEvent, ReadMark,
+  ProviderAccount, ProviderEvent, ReadMark, GrantReader,
   Reversal,
   RecordOf,
   RecordType,
@@ -114,7 +114,7 @@ function fromSnapshot<T extends PaymentsRecord>(snap: DocumentSnapshot): T {
 export function createFirestorePaymentsStorage(
   db: Firestore,
   options: FirestorePaymentsStorageOptions = {}
-): SubscriptionStorage {
+): SubscriptionStorage & { grantReader(tx:Transaction):GrantReader } {
   const prefix = options.collection ?? DEFAULT_COLLECTION;
   checkCollectionPrefix(prefix);
 
@@ -140,7 +140,32 @@ export function createFirestorePaymentsStorage(
     return collections[type];
   }
 
+  function grantReader(tx?:Transaction):GrantReader {
+    const query = (q: Query) => tx ? tx.get(q) : q.get();
+    return {
+    async get<T extends RecordType>(type: T, id: string): Promise<RecordOf<T> | null> {
+      const ref = collectionFor(type).doc(encodeDocId(id));
+      const snap = tx ? await tx.get(ref) : await ref.get();
+      return snap.exists ? fromSnapshot<RecordOf<T>>(snap) : null;
+    },
+
+    async eventsForOrder({provider, merchantAccount}, orderId, captureId) {
+      const key = (id: string) => JSON.stringify([provider, merchantAccount, id]);
+      const events = collections.providerEvent;
+      const rows = (await query(events.where('orderKey','==',key(orderId)))).docs;
+      if (captureId) rows.push(...(await query(events.where('captureKeys','array-contains',key(captureId)))).docs);
+      return [...new Map(rows.map(row => [row.id, fromSnapshot<ProviderEvent>(row)])).values()];
+    },
+    async openReadMarks({provider, merchantAccount}, orderId) {
+      const key = JSON.stringify([provider, merchantAccount, orderId]);
+      return (await query(collections.readMark.where('openOrderKey','==',key))).docs.map(fromSnapshot<ReadMark>).filter(m => m.closedAtMs == null);
+    },
+    };
+  }
+
   return {
+    ...grantReader(),
+    grantReader,
     async commit(records: readonly PaymentsRecord[]): Promise<boolean> {
       if (records.length === 0) return true;
       if (records.length > MAX_TRANSACTION_WRITES) {
@@ -191,11 +216,6 @@ export function createFirestorePaymentsStorage(
         }
         return true;
       });
-    },
-
-    async get<T extends RecordType>(type: T, id: string): Promise<RecordOf<T> | null> {
-      const snap = await collectionFor(type).doc(encodeDocId(id)).get();
-      return snap.exists ? fromSnapshot<RecordOf<T>>(snap) : null;
     },
 
     async latestCheckout(orderId: string): Promise<Checkout | null> {
@@ -274,17 +294,6 @@ export function createFirestorePaymentsStorage(
 
     async unhandledEvents() {
       return (await collections.providerEvent.where('unhandledAtMs','>=',Number.MIN_SAFE_INTEGER).orderBy('unhandledAtMs','desc').get()).docs.map(fromSnapshot<ProviderEvent>).filter(e => !e.handled);
-    },
-    async eventsForOrder({provider, merchantAccount}, orderId, captureId) {
-      const key = (id: string) => JSON.stringify([provider, merchantAccount, id]);
-      const events = collections.providerEvent;
-      const rows = (await events.where('orderKey','==',key(orderId)).get()).docs;
-      if (captureId) rows.push(...(await events.where('captureKeys','array-contains',key(captureId)).get()).docs);
-      return [...new Map(rows.map(row => [row.id, fromSnapshot<ProviderEvent>(row)])).values()];
-    },
-    async openReadMarks({provider, merchantAccount}, orderId) {
-      const key = JSON.stringify([provider, merchantAccount, orderId]);
-      return (await collections.readMark.where('openOrderKey','==',key).get()).docs.map(fromSnapshot<ReadMark>).filter(m => m.closedAtMs == null);
     },
     async staleReadMarks(untilMs) {
       return (await collections.readMark.where('openedAtMs','<=',untilMs).get()).docs.map(fromSnapshot<ReadMark>).filter(m => m.closedAtMs == null);

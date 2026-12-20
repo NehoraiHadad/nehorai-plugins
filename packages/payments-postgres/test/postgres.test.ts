@@ -49,6 +49,8 @@ describe.skipIf(!connectionString)('Postgres', () => {
     try {
       if (installed) {
         await owner.query(`
+          drop function if exists public.payments_core_unhandled_events(), public.payments_core_order_events(text,text,text),
+            public.payments_core_open_marks(text,text), public.payments_core_stale_marks(bigint);
           drop function if exists public.payments_core_commit(jsonb), public.payments_core_get(text,text),
             public.payments_core_latest_checkout(text), public.payments_core_due_checkouts(bigint,integer),
             public.payments_core_due_effects(bigint,integer), public.payments_core_open_holds(integer),
