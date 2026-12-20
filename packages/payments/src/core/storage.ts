@@ -1,6 +1,6 @@
 import type { Subscriber } from './subscriptions.js';
 import type { Reversal } from './reversals.js';
-import type { Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordType } from './records.js';
+import type { ProviderAccount, ProviderEvent, ReadMark, Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordType } from './records.js';
 
 export function oldestOpenOwed(subscriber: Subscriber): number | null {
   let oldest: number | null = null;
@@ -21,6 +21,10 @@ export function oldestOpenOwed(subscriber: Subscriber): number | null {
  * An adapter is done when it passes the storage suite in @nehorai/payments-conformance.
  */
 export interface PaymentsStorage {
+  unhandledEvents(): Promise<ProviderEvent[]>;
+  eventsForOrder(account: ProviderAccount, orderId: string, captureId?: string): Promise<ProviderEvent[]>;
+  openReadMarks(account: ProviderAccount, orderId: string): Promise<ReadMark[]>;
+  staleReadMarks(untilMs: number): Promise<ReadMark[]>;
   dueReversals(nowMs: number, limit: number): Promise<Reversal[]>;
   reversalsForPayment(paymentKey: string): Promise<Reversal[]>;
 

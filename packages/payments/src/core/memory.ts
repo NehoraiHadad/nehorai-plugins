@@ -28,6 +28,23 @@ export class InMemoryPaymentsStorage implements SubscriptionStorage {
     return copy((this.records.get(key(type, id)) as RecordOf<T> | undefined) ?? null);
   }
 
+  async unhandledEvents() {
+    return copy(this.all('providerEvent').filter(e => !e.handled).sort((a,b) => b.receivedAtMs - a.receivedAtMs));
+  }
+
+  async eventsForOrder(account: ProviderAccount, orderId: string, captureId?: string) {
+    return copy(this.all('providerEvent').filter(e => sameAccount(e.account, account) &&
+      (e.orderId === orderId || (captureId && (e.captureId === captureId || e.captureIds?.includes(captureId))))));
+  }
+
+  async openReadMarks(account: ProviderAccount, orderId: string) {
+    return copy(this.all('readMark').filter(m => sameAccount(m.account, account) && m.orderId === orderId && m.closedAtMs == null));
+  }
+
+  async staleReadMarks(untilMs: number) {
+    return copy(this.all('readMark').filter(m => m.closedAtMs == null && m.openedAtMs <= untilMs));
+  }
+
   async latestCheckout(orderId: string): Promise<Checkout | null> {
     const all = this.all('checkout').filter((c) => c.order.id === orderId);
     return copy(all.sort((a, b) => b.sequence - a.sequence)[0] ?? null);
@@ -94,4 +111,8 @@ export class InMemoryPaymentsStorage implements SubscriptionStorage {
       .map(({ record }) => record);
     return copy(found);
   }
+}
+
+function sameAccount(a: ProviderAccount, b: ProviderAccount) {
+  return a.provider === b.provider && a.merchantAccount === b.merchantAccount;
 }

@@ -1,5 +1,5 @@
 import type {
-  Checkout,
+  Checkout, ProviderEvent, ReadMark,
   Effect,
   PaymentFact,
   PendingPayment,
@@ -15,6 +15,10 @@ type Call = (fn: string, args: Record<string, unknown>) => Promise<unknown>;
 /** The caller returns the RPC result (an array for SETOF) and throws on database errors. */
 export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage {
   return {
+    unhandledEvents: () => call("payments_core_unhandled_events", {}) as Promise<ProviderEvent[]>,
+    eventsForOrder: (account, order_id, capture_id) => call("payments_core_order_events", { acct: JSON.stringify(account), order_id, capture_id: capture_id ?? null }) as Promise<ProviderEvent[]>,
+    openReadMarks: (account, order_id) => call("payments_core_open_marks", { acct: JSON.stringify(account), order_id }) as Promise<ReadMark[]>,
+    staleReadMarks: until_ms => call("payments_core_stale_marks", { until_ms }) as Promise<ReadMark[]>,
     commit: (records) => call('payments_core_commit', { records }) as Promise<boolean>,
     get: <T extends RecordType>(type: T, id: string) =>
       call('payments_core_get', { record_type: type, record_id: id }) as Promise<RecordOf<T> | null>,

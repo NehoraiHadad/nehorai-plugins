@@ -13,7 +13,7 @@ import type {
   PaymentFact,
   PaymentsRecord,
   PendingPayment,
-  ProviderAccount,
+  ProviderAccount, ProviderEvent, ReadMark,
   Reversal,
   RecordOf,
   RecordType,
@@ -88,6 +88,17 @@ function toDocument(record: PaymentsRecord): Record<string, unknown> {
     if (record.type === 'reversal') doc.paymentKey = record.paymentKey;
     if (record.nextCheckAtMs !== null) doc.nextCheckAtMs = record.nextCheckAtMs;
   }
+  if (record.type === 'providerEvent' || record.type === 'readMark') {
+    const key = (id: string) => JSON.stringify([record.account.provider, record.account.merchantAccount, id]);
+    if (record.type === 'providerEvent') {
+      if (record.orderId) doc.orderKey = key(record.orderId);
+      if (!record.handled) doc.unhandledAtMs = record.receivedAtMs;
+      doc.captureKeys = [...new Set([...(record.captureIds ?? []), ...(record.captureId ? [record.captureId] : [])])].map(key);
+    } else if (record.closedAtMs == null) {
+      doc.openOrderKey = key(record.orderId);
+      doc.openedAtMs = record.openedAtMs;
+    }
+  }
   return doc;
 }
 
@@ -108,6 +119,8 @@ export function createFirestorePaymentsStorage(
   checkCollectionPrefix(prefix);
 
   const collections: Record<RecordType, CollectionReference> = {
+    providerEvent: db.collection(`${prefix}_provider_events`),
+    readMark: db.collection(`${prefix}_read_marks`),
     checkout: db.collection(`${prefix}_checkouts`),
     providerActivity: db.collection(`${prefix}_provider_activity`),
     attempt: db.collection(`${prefix}_attempts`),
@@ -259,6 +272,23 @@ export function createFirestorePaymentsStorage(
       return snap.docs.map((doc) => fromSnapshot<Reversal>(doc));
     },
 
+    async unhandledEvents() {
+      return (await collections.providerEvent.orderBy('unhandledAtMs','desc').get()).docs.map(fromSnapshot<ProviderEvent>);
+    },
+    async eventsForOrder({provider, merchantAccount}, orderId, captureId) {
+      const key = (id: string) => JSON.stringify([provider, merchantAccount, id]);
+      const events = collections.providerEvent;
+      const rows = (await events.where('orderKey','==',key(orderId)).get()).docs;
+      if (captureId) rows.push(...(await events.where('captureKeys','array-contains',key(captureId)).get()).docs);
+      return [...new Map(rows.map(row => [row.id, fromSnapshot<ProviderEvent>(row)])).values()];
+    },
+    async openReadMarks({provider, merchantAccount}, orderId) {
+      const key = JSON.stringify([provider, merchantAccount, orderId]);
+      return (await collections.readMark.where('openOrderKey','==',key).get()).docs.map(fromSnapshot<ReadMark>);
+    },
+    async staleReadMarks(untilMs) {
+      return (await collections.readMark.where('openedAtMs','<=',untilMs).get()).docs.map(fromSnapshot<ReadMark>);
+    },
     async reversalsForPayment(paymentKey) {
       const snap = await collections.reversal.where('paymentKey', '==', paymentKey).get();
       return snap.docs.map((doc) => fromSnapshot<Reversal>(doc));
