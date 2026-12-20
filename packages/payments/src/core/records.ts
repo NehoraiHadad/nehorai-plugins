@@ -116,7 +116,8 @@ export interface Checkout {
   order: Order;
   /** 1 for the order's first checkout. A new one supersedes the one before it. */
   sequence: number;
-  page: { url: string | null; openedAtMs: number; expiresAtMs: number };
+  readMarkClosed?: boolean;
+  page: { providerOrderId?: string; ownerDecidedAtMs?: number; url: string | null; openedAtMs: number; expiresAtMs: number };
   state: CheckoutState;
   closedReason: ClosedReason | null;
   payments: SeenPayment[];
@@ -155,6 +156,9 @@ export interface ProviderAttempt {
   /** The provider's ids named by the answer, whatever the answer was. */
   providerIds: Record<string, string>;
   error: { kind: string; message: string } | null;
+  cause?: 'owner';
+  owner?: OwnerNote;
+  confirmedAtMs?: number;
   sentAtMs: number;
   answeredAtMs: number | null;
 }
@@ -318,7 +322,7 @@ export interface ProviderEvent extends Partial<ReturnEvidence> {
   kind: 'refund' | 'dispute' | 'reversal' | 'other';
   providerTimeMs?: number;
   receivedAtMs: number;
-  handled?: OwnerNote;
+  handled?: OwnerNote & { bookingId?: string };
 }
 export type ProviderEventInput = Omit<ProviderEvent, 'type' | 'version' | 'receivedAtMs' | 'handled'>;
 export interface ReadMark {

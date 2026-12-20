@@ -2,6 +2,9 @@ import type { Subscriber } from './subscriptions.js';
 import type { Reversal } from './reversals.js';
 import type { ProviderAccount, ProviderEvent, ReadMark, Checkout, Effect, PaymentFact, PaymentsRecord, RecordOf, RecordType } from './records.js';
 
+/** Supply these reads from the same transaction that writes the purchase. */
+export type GrantReader = Pick<PaymentsStorage, 'get' | 'eventsForOrder' | 'openReadMarks'>;
+
 export function oldestOpenOwed(subscriber: Subscriber): number | null {
   let oldest: number | null = null;
   for (const entry of subscriber.owed) {

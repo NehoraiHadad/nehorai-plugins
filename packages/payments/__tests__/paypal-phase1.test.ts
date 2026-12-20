@@ -51,7 +51,7 @@ async function setup() {
     f.grants.set(task.key, task.order);
   };
   await runtime.startCheckout({ ...input, account, order: { ...input.order, kind: 'credit_pack', latePayment: 'grant' } });
-  const settle = () => runtime.settle(id);
+  const settle = () => runtime.approveReference('app:a.1', account, 'O');
   const check = () => runtime.runDue({ limit: 100, deadlineMs: now() + minute });
   const confirm = () => runtime.confirmCapture(paymentKey);
   const events = () => storage.eventsForOrder(account, 'O');
@@ -72,6 +72,7 @@ it('stores evidence before deciding, retries conflicts and ends the dismissed wa
   const f = await setup();
   f.state.evidence = evidence;
   f.state.rows = [unclear];
+  f.clock.ms += 8 * DAY; // main holds an unsure listing at watch end.
   const commit = f.storage.commit.bind(f.storage);
   let fails = 1;
   f.storage.commit = async (writes) => {
