@@ -336,6 +336,7 @@ it('ties a desk booking to the evidence, then names that booking without recover
     eventId,
   });
   if (!answer.ok) throw Error(answer.reason);
+  expect(context!.fact).toMatchObject({ id: paymentKey, version: context!.factVersion });
   expect(await f.runtime.bookingContext(paymentKey)).toMatchObject({
     requiresChoice: true,
     bookings: [{ id: answer.reversal.id }],
@@ -522,6 +523,7 @@ it('lists and resolves holds and delivers queued effects for unregistered SUMIT'
   const f = await retiredSumit();
   const holds = await f.runtime.openHolds(10);
   expect(holds.rows[0].actions).toContain('requestRefund');
+  expect(holds.rows[0].account).toEqual({ provider: 'sumit', merchantAccount: 'old' });
   expect(await f.runtime.resolveHold({ paymentKey: 'sumit:old:B', action: 'dismissed', ...owner })).toEqual({ ok: true });
   f.clock.ms += 2 * minute;
   expect((await f.check()).errors).toEqual([]);

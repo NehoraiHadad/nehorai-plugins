@@ -1,7 +1,7 @@
 import { available, checkoutRefusal } from './holds.js';
 import { type Override, overrides, renewalRefusal } from './renewal.js';
 import { normalizePayment, refundableBalance } from './reversals.js';
-import type { HoldReason, Order, PaymentFact } from './records.js';
+import type { HoldReason, Order, PaymentFact, ProviderAccount } from './records.js';
 import type { PaymentsStorage } from './storage.js';
 import type { Owed, Subscriber, SubscriptionStorage } from './subscriptions.js';
 
@@ -10,6 +10,7 @@ type Action = 'fulfilled' | 'dismissed' | 'requestRefund' | 'recordExternalRefun
 export type AttentionPage<Row> = { rows: Row[]; more: boolean };
 
 type PaymentDetails = {
+  account: ProviderAccount;
   paymentId: string;
   amountMinor: number;
   currency: string;
@@ -53,6 +54,7 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
     const { paymentId, amountMinor, currency } = fact.payment;
     const row = {
       paymentKey: fact.id,
+      account: fact.account,
       paymentId,
       amountMinor,
       currency,
@@ -120,6 +122,7 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
         rows.push({
           ...obligation,
           actions: [],
+          account: null,
           paymentId: null,
           amountMinor: null,
           currency: null,

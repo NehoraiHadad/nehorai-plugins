@@ -182,7 +182,7 @@ export function evidenceDesk(db: PaymentsStorage, now: () => number, manual: (ac
     const fact = await db.get('payment', key);
     if (!fact || !manual(fact.account)) return null;
     const bookings = (await db.reversalsForPayment(key)).filter((r) => r.state === 'proven' || r.state === 'lost' || r.state === 'open');
-    return { factVersion: fact.version, bookings, requiresChoice: fact.disputedMinor > 0 || bookings.length > 0 };
+    return { fact, factVersion: fact.version, bookings, requiresChoice: fact.disputedMinor > 0 || bookings.length > 0 };
   }
   return {
     marked,
