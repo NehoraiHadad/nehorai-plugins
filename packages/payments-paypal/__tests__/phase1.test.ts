@@ -84,3 +84,58 @@ it('reads after lost POST, never re-sends or calls refund', async () => {
   expect(f.calls.some((c) => c.path.includes('refund'))).toBe(false);
   expect(f.fulfil).toHaveBeenCalledOnce();
 });
+
+it('preserves the raw verification body and identifies a refund from the up link', async () => {
+  const f = setup();
+  const body =
+    '{"event_type": "PAYMENT.REFUND.PENDING", "resource":{"id":"R","links":[{"rel":"up","href":"https://api.paypal.com/v2/payments/captures/C"}],"amount":{"value":"1.00","currency_code":"ILS"}}}';
+  expect(await f.raw(body)).toBe(200);
+  expect(f.calls[0].body).toContain('"webhook_event":' + body);
+  expect(await f.storage.eventsForOrder(f.paypal.account, 'unknown', 'C')).toMatchObject([
+    { captureId: 'C', refundId: 'R', amountMinor: 100, currency: 'ILS' },
+  ]);
+});
+it('indexes all seller transactions and tolerates malformed money', async () => {
+  const f = setup();
+  expect(
+    await f.hook('CUSTOMER.DISPUTE.UPDATED', {
+      dispute_id: 'D',
+      dispute_amount: { currency_code: ['ILS'], value: '1.00' },
+      disputed_transactions: [{ seller_transaction_id: 'C' }, { seller_transaction_id: 'C2' }],
+    })
+  ).toBe(200);
+  for (const capture of ['C', 'C2'])
+    expect(await f.storage.eventsForOrder(f.paypal.account, 'O', capture)).toMatchObject([{ disputeId: 'D' }]);
+});
+it('refuses fresh and subsequent clean confirmations after a pending refund on a completed capture', async () => {
+  const f = setup();
+  await f.open();
+  await f.approve();
+  f.state.refunds = [{ id: 'R', amount, status: 'PENDING' }];
+  expect(await f.runtime.confirmCapture('paypal:shop:C')).toBe(false);
+  f.state.refunds = [];
+  expect(await f.runtime.confirmCapture('paypal:shop:C')).toBe(false);
+  expect(await f.runtime.listUnhandled()).toMatchObject([{ refundId: 'R', orderId: 'O', captureId: 'C' }]);
+  expect((await f.storage.dueEffects(f.clock.ms, 50)).filter((w) => w.task.kind === 'alert')).toHaveLength(1);
+});
+it('checks account, order and reference before capture', async () => {
+  const f = setup();
+  await f.open();
+  expect(await f.runtime.approveReference('sc:pack.1', f.paypal.account, 'OTHER')).toBeNull();
+  expect(await f.runtime.approveReference('sc:pack.1', { ...f.paypal.account, merchantAccount: 'elsewhere' }, 'O')).toBeNull();
+  f.unit.reference_id = 'wrong';
+  await f.approve();
+  expect(f.calls.some((c) => c.path.endsWith('/capture'))).toBe(false);
+});
+
+it('routes sale notifications by order, and only approval can send a capture', async () => {
+  const f = setup();
+  await f.open();
+  const resource = { custom_id: 'sc:pack.1', supplementary_data: { related_ids: { order_id: 'O' } } };
+  expect(await f.hook('PAYMENT.CAPTURE.PENDING', resource)).toBe(200);
+  expect(f.calls.some(c => c.path.endsWith('/capture'))).toBe(false);
+  expect(await f.hook('CHECKOUT.ORDER.APPROVED')).toBe(200);
+  expect(await f.hook('PAYMENT.CAPTURE.COMPLETED', resource)).toBe(200);
+  expect(f.fulfil).toHaveBeenCalledOnce();
+  expect(await f.runtime.listUnhandled()).toEqual([]);
+});

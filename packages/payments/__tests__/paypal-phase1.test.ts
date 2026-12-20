@@ -468,3 +468,33 @@ it('routes subscription reads and sweeps separately from PayPal', async () => {
   expect(f.grants.size).toBe(1);
   expect(await f.storage.get('attempt', 'capture:first.1')).toBeNull();
 });
+
+it.each([true, false])('serializes two workers on one attempt, grant first=%s', async (grantedFirst) => {
+  const f = await setup();
+  let release!: () => void;
+  let saved: 'delivered' | 'blocked' | undefined;
+  let workers = 0;
+  f.handlers.fulfil = async (task) => {
+    const confirmed = await f.confirm();
+    if (++workers === 1) {
+      if (grantedFirst) saved = 'delivered';
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    // The app reads its saved answer before writing either result in the grant transaction.
+    if (!saved) saved = confirmed && (await f.runtime.canGrant(paymentKey, f.storage)) ? 'delivered' : 'blocked';
+    if (saved === 'blocked') return { status: 'blocked' };
+    f.grants.set(task.key, task.order);
+  };
+  const first = f.settle();
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await f.hook();
+  f.clock.ms += 6 * minute;
+  await f.check();
+  release();
+  await first;
+  expect(workers).toBe(2);
+  expect((await f.settle())?.fulfilled).toBe(grantedFirst);
+  expect(f.grants.size).toBe(grantedFirst ? 1 : 0);
+});
