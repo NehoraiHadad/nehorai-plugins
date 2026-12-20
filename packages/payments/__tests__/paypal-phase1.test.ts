@@ -1,3 +1,4 @@
+import { manualRefunds } from '../src/core/refunds.js';
 import { expect, it, vi } from 'vitest';
 import { createPayments, type CheckoutProvider, type CheckoutObservation } from '../src/core/index.js';
 import { fixture, input, listed, minute, proof } from './runtime-fixture.js';
@@ -288,13 +289,8 @@ it('requires webhook configuration and recovery before opening a manual account'
 it('refuses to claim an inherited reservation on a manual account', async () => {
   const f = await setup();
   await f.settle();
-  const legacy = createPayments({
-    provider: fixture().provider,
-    app: 'app',
-    storage: f.storage,
-    handlers: f.handlers,
-    refunds: { reversed: f.reversed },
-  });
+  // Seed the historical reservation without applying today's provider rules.
+  const legacy = { refunds: manualRefunds(f.storage, () => f.clock.ms, true) };
   const r = await legacy.refunds.requestRefund({
     paymentKey,
     requestId: 'prior',
@@ -651,4 +647,33 @@ it('closes a thrown read but leaves a failed evidence write open', async () => {
   f.storage.commit = async (writes) => !writes.some((w) => w.type === 'providerEvent') && commit(writes);
   await expect(f.confirm()).rejects.toThrow('evidence');
   expect(await f.storage.openReadMarks(account, 'O')).toHaveLength(1);
+});
+
+it.each(['changed merchant', 'only SUMIT'])('keeps PayPal manual rules with %s registered', async (mode) => {
+  const f = await setup();
+  await f.settle();
+  const runtime = createPayments({
+    app: 'app', storage: f.storage, handlers: f.handlers, refunds: { reversed: f.reversed },
+    providers: mode === 'changed merchant'
+      ? [{ ...f.provider, account: { ...account, merchantAccount: 'replacement' } }]
+      : [{ ...fixture().provider, account: { provider: 'sumit', merchantAccount: 'shop' } }],
+  });
+  const { refunds } = runtime;
+  const request = { paymentKey, requestId: 'old', by: 'staff', reason: 'return', amountMinor: 50, currency: 'ILS' };
+  const prior = await manualRefunds(f.storage, () => f.clock.ms, true).requestRefund(request);
+  if (!prior.ok) throw Error(prior.reason);
+  expect((await refunds.claimRefund(prior.reversal.id, 'staff')).ok).toBe(false);
+  expect((await refunds.requestRefund({ ...request, requestId: 'new' })).ok).toBe(false);
+  const version = (await f.fact()).version;
+  expect((await refunds.recordExternalRefund(paymentKey, proof(150))).ok).toBe(false);
+  expect((await refunds.recordExternalRefund(paymentKey, { ...proof(150), factVersion: version })).ok).toBe(true);
+  const loss = { ...proof(400, 'loss'), additional: true, factVersion: (await f.fact()).version };
+  expect((await refunds.recordChargeback(paymentKey, 'lost', loss)).ok).toBe(false);
+  expect((await refunds.recordChargeback(paymentKey, 'lost', { ...loss, amountMinor: 100 })).ok).toBe(true);
+});
+
+it('keeps unregistered SUMIT outside the manual desk', async () => {
+  const { runtime } = await retiredSumit();
+  expect(await runtime.bookingContext('sumit:old:A')).toBeNull();
+  expect((await runtime.refunds.recordExternalRefund('sumit:old:A', proof(100))).ok).toBe(true);
 });

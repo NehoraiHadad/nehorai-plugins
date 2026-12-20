@@ -85,6 +85,36 @@ describe.skipIf(!connectionString)('Postgres', () => {
     expect(result.rows.some((r) => /using gin.*captureIds/i.test(r.indexdef))).toBe(true);
   });
 
+  it('locks checkout before payment when a grant competes with a commit', async () => {
+    const { runPostgresGrantTransaction } = await import('../src/index.js');
+    await create();
+    await owner.query(`insert into payments_core.records(body) values
+      ('{"type":"checkout","id":"a","version":1}'),
+      ('{"type":"payment","id":"p","checkoutId":"a","version":1}')`);
+    const pid = (await owner.query('select pg_backend_pid() as pid')).rows[0].pid;
+    await other.query('begin');
+    await other.query("select id from payments_core.records where kind='checkout' and id='a' for update");
+    const grant = runPostgresGrantTransaction(owner, async (reader) => {
+      await reader.get('payment', 'p');
+      return reader.get('checkout', 'a');
+    });
+    try {
+      // The writer already holds checkout. While the reader waits, the writer
+      // must still be able to lock payment without forming a deadlock.
+      for (let i = 0; i < 100; i++) {
+        const { rows } = await other.query('select pg_backend_pid() = any(pg_blocking_pids($1)) as waiting', [pid]);
+        if (rows[0].waiting) break;
+        if (i === 99) throw Error('grant did not wait for checkout');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const locked = await other.query("select id from payments_core.records where kind='payment' and id='p' for update nowait");
+      expect(locked.rowCount).toBe(1);
+    } finally {
+      await other.query('rollback');
+      await grant;
+    }
+  });
+
   it.each(['order', 'capture', 'dispute', 'mark'])('prevents a grant racing a matching %s insert', async (kind) => {
     const { runPostgresGrantTransaction } = await import('../src/index.js');
     const { createPayments } = await import('@nehorai/payments/core');
