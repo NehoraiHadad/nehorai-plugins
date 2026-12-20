@@ -14,7 +14,8 @@
     },
     "./sql/0001_payments_core.sql": "./sql/0001_payments_core.sql",
     "./sql/0002_payments_subscriptions.sql": "./sql/0002_payments_subscriptions.sql",
-    "./sql/0003_payments_reversals.sql": "./sql/0003_payments_reversals.sql"
+    "./sql/0003_payments_reversals.sql": "./sql/0003_payments_reversals.sql",
+    "./sql/0004_payments_evidence.sql": "./sql/0004_payments_evidence.sql"
   },
   "files": ["dist", "sql"],
   "scripts": {

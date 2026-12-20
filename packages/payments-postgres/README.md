@@ -6,6 +6,7 @@ Run the exported SQL files in order, each once, in one transaction, as the migra
 - `@nehorai/payments-postgres/sql/0001_payments_core.sql`
 - `@nehorai/payments-postgres/sql/0002_payments_subscriptions.sql` only for apps that use subscriptions
 - `@nehorai/payments-postgres/sql/0003_payments_reversals.sql`
+- `@nehorai/payments-postgres/sql/0004_payments_evidence.sql` for provider events and read marks
 
 Migration 0003 is required even without a reversal handler. Checkout-only apps run 0003 directly after 0001.
 
@@ -14,7 +15,7 @@ enabled. The existing `payments_core_get` and `payments_core_commit` RPCs read a
 claim it by key and version. No additional SQL migration, RPC or backfill is needed.
 
 Keep `payments_core` outside PostgREST's exposed schemas.
-Only the `public.payments_core_*` functions need to be reachable (nine for checkout only, twelve with subscriptions).
+Only the `public.payments_core_*` functions need to be reachable (thirteen for checkout only, sixteen with subscriptions).
 
 The functions use `SECURITY DEFINER` so the server can call them without access
 to the table. They run as its owner with an empty search path. RLS is enabled
@@ -52,6 +53,10 @@ doesn't encode it as a Postgres array. The list functions return
 import { sql } from 'drizzle-orm'
 
 const lists = new Set([
+  'payments_core_unhandled_events',
+  'payments_core_order_events',
+  'payments_core_open_marks',
+  'payments_core_stale_marks',
   'payments_core_due_checkouts',
   'payments_core_due_effects',
   'payments_core_open_holds',

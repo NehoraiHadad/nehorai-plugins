@@ -6,14 +6,24 @@
  * top-level fields the indexed queries need, omitting fields whose value is null/none.
  */
 import { oldestOpenOwed } from '@nehorai/payments/core';
-import { FieldPath, type CollectionReference, type DocumentSnapshot, type Firestore, type Transaction, type Query } from 'firebase-admin/firestore';
+import {
+  FieldPath,
+  type CollectionReference,
+  type DocumentSnapshot,
+  type Firestore,
+  type Transaction,
+  type Query,
+} from 'firebase-admin/firestore';
 import type {
   Checkout,
   Effect,
   PaymentFact,
   PaymentsRecord,
   PendingPayment,
-  ProviderAccount, ProviderEvent, ReadMark, GrantReader,
+  ProviderAccount,
+  ProviderEvent,
+  ReadMark,
+  GrantReader,
   Reversal,
   RecordOf,
   RecordType,
@@ -114,7 +124,7 @@ function fromSnapshot<T extends PaymentsRecord>(snap: DocumentSnapshot): T {
 export function createFirestorePaymentsStorage(
   db: Firestore,
   options: FirestorePaymentsStorageOptions = {}
-): SubscriptionStorage & { grantReader(tx:Transaction):GrantReader } {
+): SubscriptionStorage & { grantReader(tx: Transaction): GrantReader } {
   const prefix = options.collection ?? DEFAULT_COLLECTION;
   checkCollectionPrefix(prefix);
 
@@ -140,26 +150,28 @@ export function createFirestorePaymentsStorage(
     return collections[type];
   }
 
-  function grantReader(tx?:Transaction):GrantReader {
-    const query = (q: Query) => tx ? tx.get(q) : q.get();
+  function grantReader(tx?: Transaction): GrantReader {
+    const query = (q: Query) => (tx ? tx.get(q) : q.get());
     return {
-    async get<T extends RecordType>(type: T, id: string): Promise<RecordOf<T> | null> {
-      const ref = collectionFor(type).doc(encodeDocId(id));
-      const snap = tx ? await tx.get(ref) : await ref.get();
-      return snap.exists ? fromSnapshot<RecordOf<T>>(snap) : null;
-    },
+      async get<T extends RecordType>(type: T, id: string): Promise<RecordOf<T> | null> {
+        const ref = collectionFor(type).doc(encodeDocId(id));
+        const snap = tx ? await tx.get(ref) : await ref.get();
+        return snap.exists ? fromSnapshot<RecordOf<T>>(snap) : null;
+      },
 
-    async eventsForOrder({provider, merchantAccount}, orderId, captureId) {
-      const key = (id: string) => JSON.stringify([provider, merchantAccount, id]);
-      const events = collections.providerEvent;
-      const rows = (await query(events.where('orderKey','==',key(orderId)))).docs;
-      if (captureId) rows.push(...(await query(events.where('captureKeys','array-contains',key(captureId)))).docs);
-      return [...new Map(rows.map(row => [row.id, fromSnapshot<ProviderEvent>(row)])).values()];
-    },
-    async openReadMarks({provider, merchantAccount}, orderId) {
-      const key = JSON.stringify([provider, merchantAccount, orderId]);
-      return (await query(collections.readMark.where('openOrderKey','==',key))).docs.map(fromSnapshot<ReadMark>).filter(m => m.closedAtMs == null);
-    },
+      async eventsForOrder({ provider, merchantAccount }, orderId, captureId) {
+        const key = (id: string) => JSON.stringify([provider, merchantAccount, id]);
+        const events = collections.providerEvent;
+        const rows = (await query(events.where('orderKey', '==', key(orderId)))).docs;
+        if (captureId) rows.push(...(await query(events.where('captureKeys', 'array-contains', key(captureId)))).docs);
+        return [...new Map(rows.map((row) => [row.id, fromSnapshot<ProviderEvent>(row)])).values()];
+      },
+      async openReadMarks({ provider, merchantAccount }, orderId) {
+        const key = JSON.stringify([provider, merchantAccount, orderId]);
+        return (await query(collections.readMark.where('openOrderKey', '==', key))).docs
+          .map(fromSnapshot<ReadMark>)
+          .filter((m) => m.closedAtMs == null);
+      },
     };
   }
 
@@ -219,11 +231,7 @@ export function createFirestorePaymentsStorage(
     },
 
     async latestCheckout(orderId: string): Promise<Checkout | null> {
-      const snap = await collections.checkout
-        .where('orderId', '==', orderId)
-        .orderBy('sequence', 'desc')
-        .limit(1)
-        .get();
+      const snap = await collections.checkout.where('orderId', '==', orderId).orderBy('sequence', 'desc').limit(1).get();
       const doc = snap.docs[0];
       return doc ? fromSnapshot<Checkout>(doc) : null;
     },
@@ -254,21 +262,13 @@ export function createFirestorePaymentsStorage(
 
     async openHolds(limit: number): Promise<PaymentFact[]> {
       if (!checkLimit(limit)) return [];
-      const snap = await collections.payment
-        .orderBy('openHoldAtMs', 'asc')
-        .orderBy(FieldPath.documentId(), 'asc')
-        .limit(limit)
-        .get();
+      const snap = await collections.payment.orderBy('openHoldAtMs', 'asc').orderBy(FieldPath.documentId(), 'asc').limit(limit).get();
       return snap.docs.map((doc) => fromSnapshot<PaymentFact>(doc));
     },
 
     async subscribersWithOpenOwed(limit) {
       if (!checkLimit(limit)) return [];
-      const snap = await collections.subscriber
-        .orderBy('openOwedAtMs', 'asc')
-        .orderBy(FieldPath.documentId(), 'asc')
-        .limit(limit)
-        .get();
+      const snap = await collections.subscriber.orderBy('openOwedAtMs', 'asc').orderBy(FieldPath.documentId(), 'asc').limit(limit).get();
       return snap.docs.map((doc) => fromSnapshot<Subscriber>(doc));
     },
 
@@ -287,16 +287,26 @@ export function createFirestorePaymentsStorage(
     async dueReversals(nowMs, limit) {
       checkTime(nowMs);
       if (!checkLimit(limit)) return [];
-      const snap = await collections.reversal.where('nextCheckAtMs', '<=', nowMs)
-        .orderBy('nextCheckAtMs').orderBy(FieldPath.documentId()).limit(limit).get();
+      const snap = await collections.reversal
+        .where('nextCheckAtMs', '<=', nowMs)
+        .orderBy('nextCheckAtMs')
+        .orderBy(FieldPath.documentId())
+        .limit(limit)
+        .get();
       return snap.docs.map((doc) => fromSnapshot<Reversal>(doc));
     },
 
     async unhandledEvents() {
-      return (await collections.providerEvent.where('unhandledAtMs','>=',Number.MIN_SAFE_INTEGER).orderBy('unhandledAtMs','desc').get()).docs.map(fromSnapshot<ProviderEvent>).filter(e => !e.handled);
+      return (
+        await collections.providerEvent.where('unhandledAtMs', '>=', Number.MIN_SAFE_INTEGER).orderBy('unhandledAtMs', 'desc').get()
+      ).docs
+        .map(fromSnapshot<ProviderEvent>)
+        .filter((e) => !e.handled);
     },
     async staleReadMarks(untilMs) {
-      return (await collections.readMark.where('openedAtMs','<=',untilMs).get()).docs.map(fromSnapshot<ReadMark>).filter(m => m.closedAtMs == null);
+      return (await collections.readMark.where('openedAtMs', '<=', untilMs).get()).docs
+        .map(fromSnapshot<ReadMark>)
+        .filter((m) => m.closedAtMs == null);
     },
     async reversalsForPayment(paymentKey) {
       const snap = await collections.reversal.where('paymentKey', '==', paymentKey).get();
