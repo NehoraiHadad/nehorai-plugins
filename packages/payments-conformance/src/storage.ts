@@ -364,6 +364,28 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
     });
   });
 
+  it('indexes provider evidence and open reads by account, order and age', async () => {
+    const account = ACCOUNT;
+    const other = { ...account, merchantAccount: 'elsewhere' };
+    const event = { type: 'providerEvent', version: 1, id: 'e', account, orderId: 'O', captureId: 'C',
+      source: 'read', kind: 'refund', eventType: 'refund', receivedAtMs: T } as const;
+    const mark = { type: 'readMark', version: 1, id: 'r', account, orderId: 'O', checkoutId: 'a.1', openedAtMs: T } as const;
+    const db = await stored(event, mark, { ...event, id: 'new', account: other, receivedAtMs: T + 1 });
+    assert.deepEqual(ids(await db.unhandledEvents()), ['new', 'e']);
+    assert.deepEqual(await db.eventsForOrder(account, 'O'), [event]);
+    assert.deepEqual(await db.eventsForOrder(account, 'X', 'C'), [event]);
+    assert.deepEqual(await db.openReadMarks(other, 'O'), []);
+    assert.deepEqual(await db.openReadMarks(account, 'O'), [mark]);
+    assert.deepEqual(await db.staleReadMarks(T - 1), []);
+    assert.deepEqual(await db.staleReadMarks(T), [mark]);
+    const handled = { ...event, version: 2, handled: { by: 'owner', note: 'checked', atMs: T } };
+    assert.ok(await db.commit([handled, { ...mark, version: 2, closedAtMs: T }]));
+    assert.deepEqual(ids(await db.unhandledEvents()), ['new']);
+    assert.deepEqual(await db.eventsForOrder(account, 'O', 'C'), [handled]);
+    assert.deepEqual(await db.openReadMarks(account, 'O'), []);
+    assert.deepEqual(await db.staleReadMarks(T), []);
+  });
+
   describe(`${target.name}: queries`, () => {
     it('finds an order\'s latest checkout by number, not by text', async () => {
       const storage = await stored(checkout('a.2'), checkout('a.10'), checkout('a.9'), checkout('ab.11'));

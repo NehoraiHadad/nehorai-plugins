@@ -24,8 +24,12 @@ export const DEFAULT_CHECKOUT_POLICY: Readonly<CheckoutPolicy> = Object.freeze({
   lateWatchMs: Object.freeze([DAY, 3 * DAY, 7 * DAY]),
 });
 
+function watchStart(page: Checkout['page']) {
+  return Math.max(page.expiresAtMs, page.ownerDecidedAtMs ?? page.expiresAtMs);
+}
+
 export function watchEnd(page: Checkout['page'], policy: CheckoutPolicy) {
-  return page.expiresAtMs + (policy.lateWatchMs.at(-1) ?? policy.closeAfterMs);
+  return watchStart(page) + (policy.lateWatchMs.at(-1) ?? policy.closeAfterMs);
 }
 
 // A return, webhook or slow listing covers only the slots due when the read began.
@@ -59,7 +63,7 @@ export function nextCheck(checkout: Checkout, nowMs: number, reschedule: boolean
   }
   if (checkout.closedReason === 'not_opened') return uncertain ? retry : null;
   for (const offset of policy.lateWatchMs) {
-    const at = page.expiresAtMs + offset;
+    const at = watchStart(page) + offset;
     if (at > lastReadAtMs) return uncertain ? Math.min(at, retry) : at;
   }
   return uncertain ? retry : null;

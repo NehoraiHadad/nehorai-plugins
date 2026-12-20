@@ -6,6 +6,7 @@ Run the exported SQL files in order, each once, in one transaction, as the migra
 - `@nehorai/payments-postgres/sql/0001_payments_core.sql`
 - `@nehorai/payments-postgres/sql/0002_payments_subscriptions.sql` only for apps that use subscriptions
 - `@nehorai/payments-postgres/sql/0003_payments_reversals.sql`
+- `@nehorai/payments-postgres/sql/0004_payments_evidence.sql` for provider events and read marks
 
 Migration 0003 is required even without a reversal handler. Checkout-only apps run 0003 directly after 0001.
 
@@ -14,7 +15,7 @@ enabled. The existing `payments_core_get` and `payments_core_commit` RPCs read a
 claim it by key and version. No additional SQL migration, RPC or backfill is needed.
 
 Keep `payments_core` outside PostgREST's exposed schemas.
-Only the `public.payments_core_*` functions need to be reachable (nine for checkout only, twelve with subscriptions).
+Only the `public.payments_core_*` functions need to be reachable (fifteen for checkout only, eighteen with subscriptions).
 
 The functions use `SECURITY DEFINER` so the server can call them without access
 to the table. They run as its owner with an empty search path. RLS is enabled
@@ -29,6 +30,33 @@ import { createPostgresPaymentsStorage } from '@nehorai/payments-postgres'
 Supply `call(fn: string, args: Record<string, unknown>): Promise<unknown>`.
 Return the decoded result and throw on database errors. A commit returning
 `false` means a version conflict. Read again and recompute the writes.
+
+## Granting credits
+
+After positive capture confirmation, use a dedicated, idle node-postgres client
+for the whole transaction. Never pass a pool or issue independent HTTP RPCs.
+Check saved answers first. For a new grant the critical section looks like this.
+
+```ts
+import { runPostgresGrantTransaction } from '@nehorai/payments-postgres'
+
+const client = await pool.connect()
+try {
+  await runPostgresGrantTransaction(client, async reader => {
+    if (!(await runtime.canGrant(paymentKey, reader))) return
+    await grantCreditsOnce(client, paymentKey)
+  })
+} finally {
+  client.release()
+}
+```
+
+The helper uses repeatable read and locks existing payment and checkout rows.
+Migration 0004 makes evidence writes update per-account order and capture guards,
+including each capture in a dispute. The helper updates the same guards before
+commit so even a previously empty query detects intervening inserts. Retry the
+entire transaction on serialization failure (40001) or deadlock (40P01).
+An open read mark also requires a later retry. Keep all effects transactional.
 
 ## Supabase JS
 
@@ -52,6 +80,10 @@ doesn't encode it as a Postgres array. The list functions return
 import { sql } from 'drizzle-orm'
 
 const lists = new Set([
+  'payments_core_unhandled_events',
+  'payments_core_order_events',
+  'payments_core_open_marks',
+  'payments_core_stale_marks',
   'payments_core_due_checkouts',
   'payments_core_due_effects',
   'payments_core_open_holds',

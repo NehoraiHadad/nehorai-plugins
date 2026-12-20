@@ -372,6 +372,7 @@ export interface PaypalPurchaseUnit {
   amount?: PaypalMoney;
   payments?: {
     captures?: PaypalCapture[];
+    refunds?: PaypalRefund[];
   };
   [key: string]: unknown;
 }
@@ -919,3 +920,14 @@ export function mapPaypalError(
   const detailMsg = issue && description ? `${issue}: ${description}` : (issue ?? description);
   return str(body?.message) ?? detailMsg ?? str(body?.name) ?? `PayPal request failed (HTTP ${httpStatus})`;
 }
+export function readPaypalMoney(amount?: PaypalMoney) {
+  if (!amount || typeof amount.currency_code !== 'string' || !/^[A-Z]{3}$/.test(amount.currency_code) || typeof amount.value !== 'string' ||
+      !/^\d+(\.\d+)?$/.test(amount.value)) return null;
+  const currency = amount.currency_code;
+  const [whole, fraction = ''] = amount.value.split('.');
+  const exponent = currencyExponent(currency);
+  if (fraction.length > exponent) return null;
+  const amountMinor = Number(whole + fraction.padEnd(exponent, '0'));
+  return Number.isSafeInteger(amountMinor) && amountMinor > 0 ? { amountMinor, currency } : null;
+}
+export type CoreWebhookParams = Omit<PaypalWebhookVerifyParams,'webhookEvent'> & {rawBody:string};

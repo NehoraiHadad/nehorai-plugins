@@ -116,6 +116,7 @@ export function openCheckout(input: OpenCheckoutInput): OpenCheckoutDecision {
 
 /** The provider's page: its link, the total it asks for, and when it stops being payable. */
 export interface OpenedPage {
+  providerOrderId?: string;
   url: string;
   amountMinor: number;
   currency: string;
@@ -148,7 +149,12 @@ export function recordPage(
     const { url, amountMinor, currency, expiresAtMs } = answer.value;
     if (typeof url !== 'string' || url === '' || !Number.isSafeInteger(expiresAtMs)) throw new TypeError('the page has no link or no expiry');
     if (amountMinor === checkout.order.amountMinor && currency === checkout.order.currency) {
-      const page = { ...checkout.page, url, expiresAtMs };
+      const page = {
+        ...checkout.page,
+        url,
+        expiresAtMs,
+        ...(answer.value.providerOrderId && { providerOrderId: answer.value.providerOrderId }),
+      };
       const scheduled = nextOpenCheck(page, checkout.lastReadAtMs, policy);
       const retrying = undecided || (checkout.lastReadAtMs !== null && !checkout.lastReadComplete);
       const nextCheckAtMs = retrying ? Math.min(checkout.nextCheckAtMs ?? scheduled, scheduled) : scheduled;

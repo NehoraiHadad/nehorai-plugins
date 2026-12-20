@@ -15,6 +15,11 @@ export const accountId = (account: ProviderAccount) => `${account.provider}:${ac
 export interface CheckoutProvider<Page> {
   /** Providers with expiring credentials supply both the account and a cheap authenticated read. */
   readonly account?: ProviderAccount;
+  readonly capabilities?: { manualOnly?: boolean; webhookId?: string };
+  prepareCapture?(checkout: Checkout): Promise<{
+    evidence?: import('./records.js').ReturnEvidence;
+    capture?: () => Promise<MutationResult<{ paymentId: string }>>;
+  }>;
   keepAlive?(): Promise<ReadResult<void>>;
 
   /**

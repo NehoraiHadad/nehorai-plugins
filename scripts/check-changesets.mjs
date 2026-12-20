@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // CI: every package whose shipped files changed since the base branch has an added changeset.
-//   node scripts/check-changesets.mjs <base-ref>        e.g. origin/main
+//   node scripts/check-changesets.mjs [base-ref]        defaults to origin/main
 import { git as gitRaw, packagesAt } from './lib/git-tree.mjs';
 import { checkChangesetCoverage, isChangesetFile, packageDirsOf, parseChangeset, parseNameStatusZ } from './lib/changeset-coverage.mjs';
 
-const base = process.argv[2];
-if (!base) {
-  console.error('usage: node scripts/check-changesets.mjs <base-ref>');
-  process.exit(2);
+const base = process.argv[2] ?? 'origin/main';
+if (base === '--help' || base === '-h') {
+  console.log('usage: node scripts/check-changesets.mjs [base-ref] (default: origin/main)');
+  process.exit(0);
 }
 const git = (...args) => gitRaw(args);
 const mergeBase = git('merge-base', base, 'HEAD').trim();

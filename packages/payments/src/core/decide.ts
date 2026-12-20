@@ -29,7 +29,7 @@ import {
 } from './records.js';
 
 /** What the provider lists under a checkout's reference. Built by the provider's adapter. */
-export type CheckoutObservation =
+export type CheckoutObservation = { evidence?: import('./records.js').ReturnEvidence } & (
   | {
       status: 'read';
       /** When reading the listing began: it proves nothing about later payments. */
@@ -45,9 +45,11 @@ export type CheckoutObservation =
       payments: Array<{ payment: ProviderPayment; shown: Shown }>;
     }
   /** The provider could not be read at all. */
-  | { status: 'unreadable'; readAtMs: number };
+  | { status: 'unreadable'; readAtMs: number });
 
 export interface DecideOptions {
+  /** Only excuses uncertainty while scheduling. Never changes a recorded disposition. */
+  handledPayments?: ReadonlySet<string>;
   policy?: CheckoutPolicy;
   /**
    * Ids of payments already recorded for another checkout (`paymentsRecordedElsewhere`).
@@ -131,7 +133,7 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
   const listed = observation.status === 'read' ? observation.payments.map(({ payment, shown }) => ({ payment: factsOf(payment), shown })) : [];
   // A contradiction can prevent proof of nonpayment and still require a human decision.
   const canHold = observation.status === 'read' && !observation.truncated;
-  const complete = observation.status === 'read' && observation.complete && listed.every(({ shown }) => shown !== 'unsure');
+  const complete = observation.status === 'read' && observation.complete && listed.every(({ shown, payment }) => shown !== 'unsure' || options.handledPayments?.has(payment.paymentId));
   // An older listing that finishes late still adds the payments it shows. What it does not show
   // proves nothing: it never closes the checkout, ends the watch or moves the schedule.
   const newest = before.lastReadAtMs === null || readAtMs > before.lastReadAtMs;
@@ -272,7 +274,9 @@ export function decideCheckout(before: Checkout, observation: CheckoutObservatio
   // An older return can still prove payment after a newer empty sweep. Switch to the
   // late watch using the newest read time, without spending another payable slot.
   const reschedule = newest || next.state !== before.state;
-  next.nextCheckAtMs = nextCheck(next, nowMs, reschedule, hasUndecidedPayment(next), policy);
+  const handled = options.handledPayments;
+  const watched = handled?.size ? { ...next, payments: next.payments.filter(p => !handled.has(p.payment.paymentId)) } : next;
+  next.nextCheckAtMs = nextCheck(next, nowMs, reschedule, hasUndecidedPayment(watched), policy);
 
   return { checkout: next, writes: [next, ...records] };
 }

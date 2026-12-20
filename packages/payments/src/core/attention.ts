@@ -1,7 +1,7 @@
 import { available, checkoutRefusal } from './holds.js';
 import { type Override, overrides, renewalRefusal } from './renewal.js';
 import { normalizePayment, refundableBalance } from './reversals.js';
-import type { HoldReason, Order, PaymentFact } from './records.js';
+import type { HoldReason, Order, PaymentFact, ProviderAccount } from './records.js';
 import type { PaymentsStorage } from './storage.js';
 import type { Owed, Subscriber, SubscriptionStorage } from './subscriptions.js';
 
@@ -10,6 +10,7 @@ type Action = 'fulfilled' | 'dismissed' | 'requestRefund' | 'recordExternalRefun
 export type AttentionPage<Row> = { rows: Row[]; more: boolean };
 
 type PaymentDetails = {
+  account: ProviderAccount;
   paymentId: string;
   amountMinor: number;
   currency: string;
@@ -40,7 +41,7 @@ function lookahead(limit: number) {
   return limit + 1;
 }
 
-export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStorage) {
+export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStorage, manual = (_: PaymentFact['account']) => false) {
   // Only project the payment fields an operator needs. Provider evidence stays in storage.
   async function context(stored: PaymentFact, owner?: Subscriber) {
     const link = stored.subscription;
@@ -53,6 +54,7 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
     const { paymentId, amountMinor, currency } = fact.payment;
     const row = {
       paymentKey: fact.id,
+      account: fact.account,
       paymentId,
       amountMinor,
       currency,
@@ -68,8 +70,12 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
   function refunds(fact: PaymentFact): Action[] {
     const actions: Action[] = [];
     if (fact.subscription && !subscriptions) return actions;
-    if (refundableBalance(fact) > 0) actions.push('requestRefund');
-    if (!fact.reservedMinor && fact.refundedMinor < fact.payment.amountMinor && (fact.succeeded || fact.evidence?.lookup.shown === 'contradictory'))
+    if (!manual(fact.account) && refundableBalance(fact) > 0) actions.push('requestRefund');
+    if (
+      !fact.reservedMinor &&
+      fact.refundedMinor < fact.payment.amountMinor &&
+      (fact.succeeded || fact.evidence?.lookup.shown === 'contradictory')
+    )
       actions.push('recordExternalRefund');
     return actions;
   }
@@ -90,7 +96,15 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
           : [];
       if (allowed.length || (fact.checkoutId && checkout && !(await checkoutRefusal(db, checkout, fact, hold)))) actions.push('fulfilled');
       const renewal = allowed.length ? { period: period!, overrides: allowed } : null;
-      rows.push({ ...row, proven: fact.succeeded, reason: hold.reason, detail: hold.detail ?? null, heldAtMs: hold.heldAtMs, actions, renewal });
+      rows.push({
+        ...row,
+        proven: fact.succeeded,
+        reason: hold.reason,
+        detail: hold.detail ?? null,
+        heldAtMs: hold.heldAtMs,
+        actions,
+        renewal,
+      });
     }
     return { rows, more: held.length > limit };
   }
@@ -108,6 +122,7 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
         rows.push({
           ...obligation,
           actions: [],
+          account: null,
           paymentId: null,
           amountMinor: null,
           currency: null,

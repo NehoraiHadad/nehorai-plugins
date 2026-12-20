@@ -17,7 +17,7 @@ export type JsonObject = { [key: string]: Json };
  * payments never share a key with live ones. Neither part may contain ":".
  */
 export interface ProviderAccount {
-  /** "sumit", "paypal". Part of keys only: the core never branches on it. */
+  /** Provider kind, e.g. "sumit" or "paypal". PayPal remains manual-only after deregistration. */
   provider: string;
   merchantAccount: string;
 }
@@ -116,7 +116,8 @@ export interface Checkout {
   order: Order;
   /** 1 for the order's first checkout. A new one supersedes the one before it. */
   sequence: number;
-  page: { url: string | null; openedAtMs: number; expiresAtMs: number };
+  readMarkClosed?: boolean;
+  page: { providerOrderId?: string; ownerDecidedAtMs?: number; url: string | null; openedAtMs: number; expiresAtMs: number };
   state: CheckoutState;
   closedReason: ClosedReason | null;
   payments: SeenPayment[];
@@ -155,6 +156,9 @@ export interface ProviderAttempt {
   /** The provider's ids named by the answer, whatever the answer was. */
   providerIds: Record<string, string>;
   error: { kind: string; message: string } | null;
+  cause?: 'owner' | 'provider';
+  owner?: OwnerNote;
+  confirmedAtMs?: number;
   sentAtMs: number;
   answeredAtMs: number | null;
 }
@@ -221,6 +225,10 @@ export interface Alert {
   owedKind?: Owed['kind'];
   reason:
     | 'provider_rejected'
+    | 'provider_event'
+    | 'event_overdue'
+    | 'read_stuck'
+    | 'capture_pending'
     | 'owed'
     | 'delivery_conflict'
     | 'recovery_incomplete'
@@ -275,7 +283,19 @@ export interface Effect {
   result?: GrantResult | null;
 }
 
-export type PaymentsRecord = Checkout | ProviderAttempt | ProviderActivity | PaymentFact | Effect | Subscriber | Scan | PendingPayment | Reversal | ReversalClaim;
+export type PaymentsRecord =
+  | ProviderEvent
+  | ReadMark
+  | Checkout
+  | ProviderAttempt
+  | ProviderActivity
+  | PaymentFact
+  | Effect
+  | Subscriber
+  | Scan
+  | PendingPayment
+  | Reversal
+  | ReversalClaim;
 export type RecordType = PaymentsRecord['type'];
 export type RecordOf<T extends RecordType> = Extract<PaymentsRecord, { type: T }>;
 
@@ -294,4 +314,44 @@ export function parseCheckoutReference(app: string, reference: unknown): string 
   if (typeof reference !== 'string' || !reference.startsWith(`${app}:`)) return null;
   const id = reference.slice(app.length + 1);
   return /^[A-Za-z0-9_-]{1,64}\.[1-9][0-9]{0,8}$/.test(id) ? id : null;
+}
+
+export interface OwnerNote {
+  by: string;
+  note: string;
+  atMs: number;
+}
+export interface ReturnEvidence {
+  digest: string;
+  captureId?: string;
+  refundId?: string;
+  amountMinor?: number;
+  currency?: string;
+}
+export interface ProviderEvent extends Partial<ReturnEvidence> {
+  type: 'providerEvent';
+  version: number;
+  id: string;
+  account: ProviderAccount;
+  orderId?: string;
+  disputeId?: string;
+  captureIds?: string[];
+  source: 'read' | 'webhook';
+  eventType: string;
+  kind: 'refund' | 'dispute' | 'reversal' | 'other';
+  providerTimeMs?: number;
+  receivedAtMs: number;
+  handled?: OwnerNote & { bookingId?: string };
+}
+export type ProviderEventInput = Omit<ProviderEvent, 'type' | 'version' | 'receivedAtMs' | 'handled'>;
+export interface ReadMark {
+  type: 'readMark';
+  id: string;
+  version: number;
+  account: ProviderAccount;
+  orderId: string;
+  checkoutId: string;
+  openedAtMs: number;
+  closedAtMs?: number;
+  owner?: OwnerNote;
 }

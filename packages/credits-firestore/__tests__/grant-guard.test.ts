@@ -1,3 +1,4 @@
+import type { Transaction } from "firebase-admin/firestore";
 /**
  * Grant guards on every grant path, on a fake Firestore that buffers writes until
  * commit, refuses a read after a write, and re-runs an attempt the way the SDK does.
@@ -298,4 +299,50 @@ describe("a missing account", () => {
       });
     }
   );
+});
+
+describe("addCreditsIdempotent checkGrant", () => {
+  it("awaits one check per attempt before writes and skips replay and conflict", async () => {
+    const { db, fake, guard, store } = makeFakeDb();
+    const repo = new FirestoreCreditRepository(db);
+    const seen: boolean[] = [];
+    const checkGrant = vi.fn(async (tx: Transaction) => {
+      await Promise.resolve();
+      seen.push((await tx.get(guard)).exists);
+    });
+    fake.conflictOnce = () => store.set(GUARD, { reviewed: true });
+    expect((await idempotent(repo, {}, { checkGrant })).outcome).toBe("created");
+    expect(seen).toEqual([false, true]);
+    expect((await idempotent(repo, {}, { checkGrant })).outcome).toBe("replayed");
+    expect((await idempotent(repo, {}, { checkGrant, amount: 50 })).outcome).toBe("conflict");
+    expect(checkGrant).toHaveBeenCalledTimes(2);
+    expect(store.get(BALANCE)?.bonusCredits).toBe(40);
+  });
+
+  it("propagates the same refusal and leaves the balance, lots, journal and caller untouched", async () => {
+    const { db, guard, store } = makeFakeDb({ [GUARD]: { delivered: false } });
+    const repo = new FirestoreCreditRepository(db, { lotLedger: "on" });
+    const before = new Map(store);
+    const refusal = new Error("attempt refused");
+    const checkGrant = async (tx: Transaction) => {
+      await tx.get(guard);
+      throw refusal;
+    };
+    await expect(idempotent(repo, { onlyIf: { ref: guard, allow: () => true } }, {
+      checkGrant,
+      options: { lot: { funding: "paid", valueMicros: 1000 } },
+      alsoUpdate: { ref: guard, data: { delivered: true } },
+    })).rejects.toBe(refusal);
+    expect(store).toEqual(before);
+  });
+
+  it("honours the existing guards before checkGrant", async () => {
+    const { db, guard } = makeFakeDb({ [GUARD]: {} });
+    const repo = new FirestoreCreditRepository(db);
+    const checkGrant = vi.fn(async () => {});
+    await expect(idempotent(repo, { unlessExists: guard }, { checkGrant })).rejects.toBeInstanceOf(GrantBlockedError);
+    await expect(idempotent(repo, { onlyIf: { ref: guard, allow: () => false } }, { checkGrant }))
+      .rejects.toBeInstanceOf(GrantBlockedError);
+    expect(checkGrant).not.toHaveBeenCalled();
+  });
 });

@@ -102,3 +102,5 @@ export {
   mapEventToTransactionStatus,
   mapPaypalError,
 } from './paypal-types.js';
+export * from './core-provider.js';
+export type { CoreWebhookParams } from './paypal-types.js';

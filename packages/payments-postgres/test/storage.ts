@@ -8,9 +8,11 @@ export const migrations = [
   readFileSync(new URL('../sql/0001_payments_core.sql', import.meta.url), 'utf8'),
   readFileSync(new URL('../sql/0002_payments_subscriptions.sql', import.meta.url), 'utf8'),
   readFileSync(new URL('../sql/0003_payments_reversals.sql', import.meta.url), 'utf8'),
+  readFileSync(new URL('../sql/0004_payments_evidence.sql', import.meta.url), 'utf8'),
 ];
 
 const SETOF_FUNCTIONS = new Set([
+  'payments_core_unhandled_events', 'payments_core_order_events', 'payments_core_open_marks', 'payments_core_stale_marks',
   'payments_core_due_checkouts',
   'payments_core_due_effects',
   'payments_core_open_holds',
