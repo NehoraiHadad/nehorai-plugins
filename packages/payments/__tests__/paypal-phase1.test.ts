@@ -161,7 +161,7 @@ it('stuck mark blocks a grant, alerts, and owner closure holds a paused fulfil w
       () =>
         new Promise((resolve) => {
           resume = () => resolve({ status: 'unreadable', evidence, readAtMs: f.clock.ms });
-        }),
+        })
     );
   const work = f.settle();
   await vi.waitFor(() => expect(resume).toBeDefined());
@@ -169,7 +169,7 @@ it('stuck mark blocks a grant, alerts, and owner closure holds a paused fulfil w
   f.clock.ms += 16 * minute;
   await f.runtime.dailyCheck();
   expect(await f.storage.dueEffects(f.clock.ms, 100)).toContainEqual(
-    expect.objectContaining({ task: expect.objectContaining({ kind: 'alert' }) }),
+    expect.objectContaining({ task: expect.objectContaining({ kind: 'alert' }) })
   );
   await f.runtime.closeReadMark((await f.storage.openReadMarks(account, 'O'))[0].id, owner);
   resume();
@@ -244,7 +244,7 @@ it.each([
         amountMinor: 500,
         currency: 'ILS',
       })
-    ).ok,
+    ).ok
   ).toBe(false);
   const book = (refund: boolean, version: number, reference: string, extra = false, amount = 150) => {
     const p = { ...proof(amount, reference), factVersion: version, additional: extra };
@@ -270,4 +270,201 @@ it('routes a mixed batch by account', async () => {
   await f.check();
   expect(f.observations).toEqual(['b.1']);
   expect(f.grants.size).toBe(1);
+});
+
+it('requires webhook configuration and recovery before opening a manual account', async () => {
+  const f = await setup();
+  const options = { provider: f.provider, app: 'app', storage: f.storage, handlers: f.handlers };
+  expect(() => createPayments(options)).toThrow();
+  expect(() =>
+    createPayments({
+      ...options,
+      refunds: { reversed: f.reversed },
+      provider: { ...f.provider, capabilities: { manualOnly: true } },
+    })
+  ).toThrow();
+});
+
+it('refuses to claim an inherited reservation on a manual account', async () => {
+  const f = await setup();
+  await f.settle();
+  const legacy = createPayments({
+    provider: fixture().provider,
+    app: 'app',
+    storage: f.storage,
+    handlers: f.handlers,
+    refunds: { reversed: f.reversed },
+  });
+  const r = await legacy.refunds.requestRefund({
+    paymentKey,
+    requestId: 'prior',
+    by: 'staff',
+    reason: 'return',
+    amountMinor: 100,
+    currency: 'ILS',
+  });
+  if (!r.ok) throw Error(r.reason);
+  expect((await f.runtime.refunds.claimRefund(r.reversal.id, 'staff')).ok).toBe(false);
+});
+it('holds off on the provider call when a mark cannot be opened', async () => {
+  const f = await setup();
+  f.storage.commit = async () => false;
+  await expect(f.settle()).rejects.toThrow();
+  expect(f.observe).not.toHaveBeenCalled();
+  expect(f.post).not.toHaveBeenCalled();
+});
+it('does not send a stale capture claim', async () => {
+  const f = await setup();
+  f.state.rows = [];
+  const commit = f.storage.commit.bind(f.storage);
+  f.storage.commit = async (writes) => {
+    const ok = await commit(writes);
+    if (writes.some((w) => w.type === 'attempt' && w.state === 'sent')) f.clock.ms += minute;
+    return ok;
+  };
+  await f.settle();
+  await f.settle();
+  expect(f.post).not.toHaveBeenCalled();
+});
+it('ties a desk booking to the evidence, then names that booking without recovering twice', async () => {
+  const f = await setup();
+  await f.settle();
+  f.state.rows = [unclear];
+  f.state.evidence = evidence;
+  await f.settle();
+  const eventId = (await f.events())[0].id;
+  const context = await f.runtime.bookingContext(paymentKey);
+  const answer = await f.runtime.refunds.recordExternalRefund(paymentKey, {
+    ...proof(150, 'R'),
+    factVersion: context!.factVersion,
+    eventId,
+  });
+  if (!answer.ok) throw Error(answer.reason);
+  expect(await f.runtime.bookingContext(paymentKey)).toMatchObject({
+    requiresChoice: true,
+    bookings: [{ id: answer.reversal.id }],
+  });
+  await f.hook();
+  expect(await f.runtime.markHandled('paypal:merchant:E', owner, answer.reversal.id)).toBe(true);
+  expect(await f.runtime.listUnhandled()).toEqual([]);
+  f.clock.ms += 8 * DAY;
+  await f.check();
+  expect((await f.storage.get('checkout', id))?.nextCheckAtMs).toBeNull();
+  expect(f.reversed).toHaveBeenCalledOnce();
+});
+it('retries an interrupted fulfil after a refund event using the saved delivery answer', async () => {
+  const f = await setup();
+  const deliver = f.handlers.fulfil;
+  f.handlers.fulfil = async (task) => {
+    if (f.grants.has(task.key)) return;
+    return deliver(task);
+  };
+  const commit = f.storage.commit.bind(f.storage);
+  f.storage.commit = async (writes) =>
+    writes.some((w) => w.type === 'effect' && w.task.kind === 'fulfil' && w.doneAtMs !== null) ? false : commit(writes);
+  await f.settle();
+  expect(f.grants.size).toBe(1);
+  f.storage.commit = commit;
+  await f.hook();
+  f.clock.ms += 6 * minute;
+  await f.check();
+  expect((await f.settle())?.fulfilled).toBe(true);
+  await f.runtime.refunds.recordExternalRefund(paymentKey, { ...proof(), factVersion: (await f.fact()).version });
+  await f.check();
+  expect(f.reversed).toHaveBeenCalledOnce();
+});
+it.each([false, true])('prevents a stale sale when the refund read finishes first=%s', async (refundFirst) => {
+  const f = await setup();
+  const start = f.clock.ms;
+  let release!: () => void;
+  f.observe.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = () =>
+          resolve({
+            status: 'read',
+            complete: true,
+            readAtMs: start,
+            payments: refundFirst ? [paid] : [unclear],
+            evidence: refundFirst ? undefined : evidence,
+          });
+      })
+  );
+  const paused = f.runtime.settle(id);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  f.clock.ms++;
+  f.state.rows = refundFirst ? [unclear] : [paid];
+  f.state.evidence = refundFirst ? evidence : undefined;
+  await f.runtime.settle(id);
+  release();
+  await paused;
+  f.clock.ms += 8 * DAY;
+  await f.check();
+  expect(f.grants.size).toBe(0);
+  expect(await f.events()).toHaveLength(1);
+});
+it('retries the same fulfil while two clean reads are paused without saving a hold', async () => {
+  const f = await setup();
+  const releases: Array<() => void> = [];
+  for (let i = 0; i < 2; i++)
+    f.observe.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releases.push(() => resolve({ status: 'read', complete: true, readAtMs: f.clock.ms, payments: [paid] }));
+        })
+    );
+  const paused = Promise.all([f.runtime.settle(id), f.runtime.settle(id)]);
+  await vi.waitFor(() => expect(releases).toHaveLength(2));
+  await f.settle();
+  expect(f.grants.size).toBe(0);
+  expect((await f.fact()).disposition.status).toBe('fulfilled');
+  releases.forEach((r) => r());
+  await paused;
+  f.clock.ms += 2 * minute;
+  await f.check();
+  expect(f.grants.size).toBe(1);
+});
+it('routes subscription reads and sweeps separately from PayPal', async () => {
+  const { setup: subscription } = await import('./subscription-runtime-fixture.js');
+  const { input: monthly } = await import('./subscriptions-fixture.js');
+  const f = await setup();
+  const sumit = subscription();
+  const sumitAccount = { provider: 'sumit', merchantAccount: 'shop' };
+  const reads: string[] = [];
+  const runtime = createPayments({
+    app: 'app',
+    storage: f.storage,
+    now: () => f.clock.ms,
+    handlers: f.handlers,
+    refunds: { reversed: f.reversed },
+    subscriptions: { ...sumit.subscriptions, account: sumitAccount },
+    subscriptionHandlers: {
+      async periodPaid() {
+        return 'granted';
+      },
+      async entitlement() {},
+      async providerQuiet() {},
+    },
+    providers: [
+      f.provider,
+      {
+        account: sumitAccount,
+        openPage: fixture().provider.openPage,
+        async observe() {
+          return async (c) => {
+            reads.push(c.id);
+            return { status: 'read', complete: true, payments: [], readAtMs: f.clock.ms };
+          };
+        },
+      },
+    ],
+  });
+  await runtime.subscribe({ ...monthly, page: 'monthly' });
+  await runtime.settle('first.1');
+  f.clock.ms += 6 * minute;
+  await runtime.runDue({ limit: 50, deadlineMs: f.clock.ms + minute });
+  expect(reads.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(reads)).toEqual(new Set(['first.1']));
+  expect(f.grants.size).toBe(1);
+  expect(await f.storage.get('attempt', 'capture:first.1')).toBeNull();
 });
