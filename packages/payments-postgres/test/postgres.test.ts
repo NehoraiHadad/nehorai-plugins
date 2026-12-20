@@ -58,7 +58,10 @@ describe.skipIf(!connectionString)('Postgres', () => {
             public.payments_core_due_subscribers(bigint,integer), public.payments_core_due_pending(bigint,integer),
             public.payments_core_due_reversals(bigint,integer), public.payments_core_reversals_for_payment(text),
             public.payments_core_subscribers_by_customer(text,text,text);
+          drop function if exists public.payments_core_grant_get(text,text), public.payments_core_touch_grant(jsonb,text,text[]);
           drop table if exists payments_core.records;
+          drop function if exists payments_core.guard_evidence();
+          drop table if exists payments_core.grant_guards;
           drop function if exists payments_core.oldest_open_owed(jsonb);
           drop schema if exists payments_core;
         `);

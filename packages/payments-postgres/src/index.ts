@@ -1,4 +1,5 @@
 import type {
+  GrantReader,
   Checkout,
   ProviderEvent,
   ReadMark,
@@ -44,4 +45,49 @@ export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage {
         customer_id: customerId,
       }) as Promise<Subscriber[]>,
   };
+}
+
+/** Use a dedicated idle connection for the entire callback, including the credit write. Retry the whole transaction on 40001. */
+export async function runPostgresGrantTransaction<T>(
+  client: { query(sql: string, params?: unknown[]): Promise<{ rows: { value: unknown }[] }> },
+  work: (reader: GrantReader) => Promise<T>
+): Promise<T> {
+  const guards = new Map<string, { account: string; order: string; captures: Set<string> }>();
+  function guard(account: string, order: string, capture?: string) {
+    const key = JSON.stringify([account, order]);
+    const entry = guards.get(key) ?? { account, order, captures: new Set<string>() };
+    if (capture !== undefined) entry.captures.add(capture);
+    guards.set(key, entry);
+  }
+
+  await client.query('begin isolation level repeatable read');
+  try {
+    const result = await work({
+      async get<K extends RecordType>(type: K, id: string) {
+        const { rows } = await client.query('select public.payments_core_grant_get($1,$2) as value', [type, id]);
+        return rows[0]!.value as RecordOf<K> | null;
+      },
+      async openReadMarks(account, order) {
+        const acct = JSON.stringify(account);
+        guard(acct, order);
+        const { rows } = await client.query('select public.payments_core_open_marks($1,$2) as value', [acct, order]);
+        return rows.map(({ value }) => value as ReadMark);
+      },
+      async eventsForOrder(account, order, capture) {
+        const acct = JSON.stringify(account);
+        guard(acct, order, capture);
+        const { rows } = await client.query('select public.payments_core_order_events($1,$2,$3) as value', [acct, order, capture ?? null]);
+        return rows.map(({ value }) => value as ProviderEvent);
+      },
+    });
+    // Validate even empty query results against writes since our snapshot.
+    for (const { account, order, captures } of guards.values()) {
+      await client.query('select public.payments_core_touch_grant($1,$2,$3)', [account, order, [...captures]]);
+    }
+    await client.query('commit');
+    return result;
+  } catch (error) {
+    await client.query('rollback');
+    throw error;
+  }
 }
