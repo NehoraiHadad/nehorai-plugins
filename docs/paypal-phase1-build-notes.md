@@ -13,7 +13,7 @@ The contract is [PayPal core semantics](paypal-core-semantics.md). This branch s
 
 ## Delivery boundary
 
-The application owns the purchase transaction and saved answers. First return any saved answer or existing delivery. For a **new** grant call `runtime.confirmCapture(paymentKey)` outside the transaction. A false answer means block. Throwing means retry without saving a refusal. Recheck the purchase and attempt when saving either answer. In the transaction that writes the credits, call `runtime.canGrant(paymentKey, reader)` again. For Firestore use `storage.grantReader(tx)`. For Postgres use [runPostgresGrantTransaction](../packages/payments-postgres/README.md#granting-credits) on one dedicated connection for the check and credit write. Retry the entire transaction on serialization failure or deadlock. Use the updated 0004 migration, which includes the grant guards, two grant functions and a GIN index for multi-capture evidence. Databases using the earlier draft need these additions before using this helper. The default reader alone cannot make a separate credit write atomic.
+The application owns the purchase transaction and saved answers. First return any saved answer or existing delivery. For a **new** grant call `runtime.confirmCapture(paymentKey)` outside the transaction. A false answer means block. Throwing means retry without saving a refusal. Recheck the purchase and attempt when saving either answer. In the transaction that writes the credits, call `runtime.canGrant(paymentKey, reader)` again. For Firestore pass an async `checkGrant(tx)` to `addCreditsIdempotent`. Read the saved attempt answer with `tx.get` and run `runtime.canGrant(paymentKey, storage.grantReader(tx))`. Throw on refusal and let retryable read errors propagate. The check runs again on each new grant attempt. Replays and conflicting payment references return before the check. For Postgres use [runPostgresGrantTransaction](../packages/payments-postgres/README.md#granting-credits) on one dedicated connection for the check and credit write. Retry the entire transaction on serialization failure or deadlock. Use the updated 0004 migration, which includes the grant guards, two grant functions and a GIN index for multi-capture evidence. Databases using the earlier draft need these additions before using this helper. The default reader alone cannot make a separate credit write atomic.
 
 Handled evidence remains disqualifying for new grants. A pending capture without return evidence waits. An unreadable response with evidence blocks. Without evidence an unreadable response retries, while an otherwise valid order missing the payment refuses. One authenticated client belongs to one merchant. PayPal may omit the payee, so the configured account, order, CAPTURE intent, reference fields and totals must agree, and any explicit payee must match.
 
@@ -87,3 +87,22 @@ Setting `PAYMENTS_TEST_DATABASE_URL` selects real Postgres and skips PGlite.
 | `postgres.test.ts` | prevents a grant racing a matching dispute insert | Passed |
 | `postgres.test.ts` | prevents a grant racing a matching mark insert | Passed |
 | `postgres.test.ts` | locks checkout before payment when a grant competes with a commit | Passed |
+
+### Firestore credit grant check
+
+Ran both full suites sequentially at `7228ec0` from the repository root.
+
+```sh
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8081 pnpm --filter @nehorai/credits-firestore test --no-file-parallelism --reporter=verbose --reporter=json --outputFile.json=/tmp/credits-firestore-7228ec0.json
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8081 pnpm --filter @nehorai/payments-firestore test --no-file-parallelism --reporter=verbose --reporter=json --outputFile.json=/tmp/payments-firestore-7228ec0.json
+```
+
+| Package | Files | Passed | Skipped | Failed |
+| --- | ---: | ---: | ---: | ---: |
+| credits-firestore | 15 | 442 | 0 | 0 |
+| payments-firestore | 3 | 121 | 0 | 0 |
+
+Both transaction races passed.
+
+- `grant-guard.emulator.test.ts` — `checkGrant retries and refuses a saved answer committed outside the grant`. The retried credit transaction read the saved refusal and left the delivery, balance, journal and transaction history untouched.
+- `grant.emulator.test.ts` — `retries canGrant after an outside event wins before the credit write`. The retried payment check refused the grant.
