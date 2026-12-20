@@ -221,6 +221,60 @@ describe.skipIf(!emulator)("grant guards (emulator)", { timeout: 60_000 }, () =>
     expect((await getUserJournalCollection(db, userId).get()).size).toBe(1);
   });
 
+  it("checkGrant retries and refuses a saved answer committed outside the grant", async () => {
+    const userId = randomUUID();
+    const delivery = db.collection("deliveries").doc(userId);
+    const answer = db.collection("attempts").doc(userId);
+    await delivery.create({ delivered: false });
+    const refusal = new Error("attempt refused");
+    const seen: boolean[] = [];
+    let retrying!: () => void;
+    let resume!: () => void;
+    const retry = new Promise<void>(resolve => { retrying = resolve; });
+    const saved = new Promise<void>(resolve => { resume = resolve; });
+    let attempts = 0;
+    const store = {
+      collection: (path: string) => db.collection(path),
+      runTransaction: (run: (tx: Transaction) => Promise<unknown>) =>
+        db.runTransaction(async tx => {
+          if (++attempts > 1) {
+            retrying();
+            await saved;
+          }
+          return run(tx);
+        }),
+    } as unknown as Firestore;
+    const grant = () => new FirestoreCreditRepository(store).addCreditsIdempotent({
+      userId, paymentRef: userId, amount: 40, description: "Pack",
+      alsoUpdate: { ref: delivery, data: { delivered: true } },
+      async checkGrant(tx) {
+        const refused = (await tx.get(answer)).exists;
+        seen.push(refused);
+        if (refused) throw refusal;
+      },
+    });
+
+    // Hold a read lock on the delivery so the grant cannot update it. Let
+    // Firestore retry the grant, then save the refusal before the retry reads.
+    let granting: ReturnType<typeof grant> | undefined;
+    try {
+      await db.runTransaction(async tx => {
+        expect((await tx.get(delivery)).get("delivered")).toBe(false);
+        granting ??= grant();
+        await Promise.race([retry, granting.then(() => { throw Error("Grant committed before retry"); })]);
+        tx.create(answer, { refused: true });
+      });
+    } finally {
+      resume();
+    }
+    await expect(granting).rejects.toBe(refusal);
+    expect(attempts).toBeGreaterThan(1);
+    expect(seen).toEqual([false, true]);
+    expect((await answer.get()).exists).toBe(true);
+    expect((await delivery.get()).get("delivered")).toBe(false);
+    expect(await landed(userId, false)).toBe(false);
+  });
+
   describe("onlyIf and a refund", () => {
     async function payment() {
       const userId = randomUUID();
