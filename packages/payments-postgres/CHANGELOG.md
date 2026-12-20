@@ -1,5 +1,16 @@
 # @nehorai/payments-postgres
 
+## 0.4.0
+
+### Minor Changes
+
+- c1562b6: Add account-routed PayPal credit pack capture, durable webhook and order evidence, and manual refund and chargeback controls. Apply Postgres migration 0004 before enabling this version. Custom storage implementations need the new event and read mark queries.
+
+### Patch Changes
+
+- Updated dependencies [c1562b6]
+  - @nehorai/payments@0.11.0
+
 ## 0.3.2
 
 ### Patch Changes
