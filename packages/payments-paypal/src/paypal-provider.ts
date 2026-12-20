@@ -405,17 +405,18 @@ export class PaypalProvider
    * Capture an approved order. A REAL capture call.
    * Doc: https://developer.paypal.com/docs/api/orders/v2/#orders_capture
    */
-  async capture(params: CapturePaymentParams): Promise<CaptureResult> {
+  async capture(params: CapturePaymentParams): Promise<CaptureResult & { httpStatus?: number }> {
     try {
       const res = await this.request(
         'POST',
         PAYPAL_ENDPOINTS.captureOrder(params.providerIntentId),
-        { capture:true, idempotencyKey: params.idempotencyKey ?? params.providerIntentId }
+        { capture: true, idempotencyKey: params.idempotencyKey ?? params.providerIntentId }
       );
       if (!res.ok) {
         const err = res.data as PaypalErrorResponse;
         return {
           success: false,
+          httpStatus: res.status,
           error: mapPaypalError(err, res.status),
           errorCode: err?.name ?? String(res.status),
         };
@@ -425,13 +426,15 @@ export class PaypalProvider
       if (order.status !== 'COMPLETED' || capture?.status !== 'COMPLETED') {
         return {
           success: false,
+          httpStatus: res.status,
           error: `Capture not completed (status ${capture?.status ?? order.status ?? 'unknown'})`,
         };
       }
-      if (typeof capture.id !== 'string' || !capture.id) return { success: false, error: 'Missing capture id' };
+      if (typeof capture.id !== 'string' || !capture.id) return { success: false, httpStatus: res.status, error: 'Missing capture id' };
       const currency = capture.amount?.currency_code;
       return {
         success: true,
+        httpStatus: res.status,
         providerTransactionId: capture.id,
         status: 'captured',
         capturedAmount:
@@ -1025,8 +1028,8 @@ export class PaypalProvider
     path: string,
     options: { body?: unknown; idempotencyKey?: string; capture?:boolean } = {}
   ): Promise<RawResult> {
-    const signal = options.capture ? AbortSignal.timeout(60000) : undefined;
     const token = await this.getAccessToken();
+    const signal = options.capture ? AbortSignal.timeout(60_000) : undefined;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
@@ -1047,7 +1050,14 @@ export class PaypalProvider
 
     // PayPal returns 200/201 with a body; 204 (no content) on some ops.
     const text = await response.text();
-    const data = text ? JSON.parse(text) : {};
+    let data;
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch (error) {
+      if (!options.capture || response.ok) throw error;
+      // Keep an explicit HTTP refusal even if the error body is not JSON.
+      data = {};
+    }
     return { ok: response.ok, status: response.status, data };
   }
 

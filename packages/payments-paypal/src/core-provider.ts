@@ -58,8 +58,11 @@ export function createPaypalCheckoutProvider(
             authorizationCode: id,
             idempotencyKey: key('capture', id),
           });
-          if (!result.success || !result.providerTransactionId)
-            return providerError('unknown_outcome', result.error ?? 'Missing PayPal capture');
+          if (!result.success || !result.providerTransactionId) {
+            const status = result.httpStatus;
+            const rejected = status !== undefined && status >= 400 && status < 500 && ![408, 409, 429].includes(status);
+            return providerError(rejected ? 'rejected' : 'unknown_outcome', result.error ?? 'Missing PayPal capture');
+          }
           return providerOk({ paymentId: result.providerTransactionId });
         },
       };

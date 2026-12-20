@@ -43,7 +43,7 @@ function map(raw: string, account: ProviderAccount): ProviderEventInput | null {
   const up = list(r.links).find((l) => l.rel === 'up')?.href;
   const linked = typeof up === 'string' ? up.match(/\/captures\/([a-zA-Z0-9_-]+)(?:[?#/]|$)/)?.[1] : undefined;
   const captureIds = transactions.map((t) => id(t.seller_transaction_id)).filter((v): v is string => !!v);
-  const captureId = id(related.capture_id) ?? id(r.capture_id) ?? linked ?? (kind === 'reversal' ? id(r.id) : captureIds[0]);
+  const captureId = id(related.capture_id) ?? id(r.capture_id) ?? linked ?? captureIds[0];
   const orderId = id(related.order_id) ?? id(r.order_id) ?? (eventType.startsWith('CHECKOUT.ORDER.') ? id(r.id) : undefined);
   const refundId = id(r.refund_id) ?? (kind === 'refund' ? id(r.id) : undefined);
   const disputeId = id(r.dispute_id);

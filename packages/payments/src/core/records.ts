@@ -156,7 +156,7 @@ export interface ProviderAttempt {
   /** The provider's ids named by the answer, whatever the answer was. */
   providerIds: Record<string, string>;
   error: { kind: string; message: string } | null;
-  cause?: 'owner';
+  cause?: 'owner' | 'provider';
   owner?: OwnerNote;
   confirmedAtMs?: number;
   sentAtMs: number;

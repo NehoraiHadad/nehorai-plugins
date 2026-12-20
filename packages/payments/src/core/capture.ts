@@ -6,6 +6,11 @@ import type { CheckoutProvider } from './provider.js';
 import type { Checkout, ProviderAttempt } from './records.js';
 import type { PaymentsStorage } from './storage.js';
 
+function captureAnswer(attempt: ProviderAttempt, answer: Parameters<typeof recordAnswer>[1], at: number): ProviderAttempt {
+  const result = recordAnswer(attempt, answer, at);
+  return result.state === 'failed' ? { ...result, cause: 'provider' } : result;
+}
+
 const key = (checkout: Checkout) => 'capture:' + checkout.id;
 const live = (checkout: Checkout, at: number) =>
   checkout.state === 'open' && checkout.payments.length === 0 && at < checkout.page.expiresAtMs;
@@ -62,7 +67,7 @@ export async function captureApproved<Page>(
     }
     // A concurrent read can already have proved the capture.
     // Even if saving the answer fails, the durable sent attempt protects the follow-up read.
-    await storage.commit([recordAnswer(attempt, answer, now())]).catch(() => false);
+    await storage.commit([captureAnswer(attempt, answer, now())]).catch(() => false);
     return;
   }
   throw Error('Could not claim capture ' + id);
@@ -89,5 +94,5 @@ export async function recoverCapture(
   if (attempt.providerIds.paymentId && attempt.providerIds.paymentId !== payment.paymentId) return;
   const ids = { paymentId: payment.paymentId };
   const answer = shown === 'succeeded' ? providerOk(ids) : providerError('rejected', 'Capture declined', { evidence: ids });
-  return { ...recordAnswer(attempt, answer, now()), confirmedAtMs: now() };
+  return { ...captureAnswer(attempt, answer, now()), confirmedAtMs: now() };
 }
