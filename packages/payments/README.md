@@ -16,6 +16,10 @@ or webhook. A read covers only slots due when it began. Later slots stay
 fixed. Failed, incomplete or undecided reads retry in five minutes while
 open or within a day during late watch, even beyond the last slot.
 
+A `Settlement` also has `capturing`: true while a capture this checkout sent is
+not yet proven by a read. The payment may be completing, so show "confirming",
+never "could not reach the provider".
+
 **Custom providers must change `observe`** to return a function.
 
 ```ts
