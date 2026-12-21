@@ -1,5 +1,12 @@
 # @nehorai/payments-nextjs
 
+## 0.3.8
+
+### Patch Changes
+
+- Updated dependencies [f3aebee]
+  - @nehorai/payments@0.12.0
+
 ## 0.3.7
 
 ### Patch Changes
