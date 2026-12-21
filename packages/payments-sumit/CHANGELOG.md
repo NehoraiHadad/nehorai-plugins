@@ -1,5 +1,12 @@
 # @nehorai/payments-sumit
 
+## 0.17.3
+
+### Patch Changes
+
+- Updated dependencies [a8cdb01]
+  - @nehorai/payments@0.13.0
+
 ## 0.17.2
 
 ### Patch Changes
