@@ -691,3 +691,42 @@ it('never routes a retired PayPal proof through the legacy single-provider fallb
   expect((await runtime.bookingContext(paymentKey))?.requiresChoice).toBe(false);
   await expect(runtime.confirmCapture(paymentKey)).rejects.toThrow('Unknown provider account');
 });
+
+it('says capturing while a sent capture is unanswered and the read shows no payment', async () => {
+  const f = await setup();
+  f.state.rows = [];
+  let answer!: () => void;
+  f.post.mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    return { ok: true, value: { paymentId: 'C' } };
+  });
+  const returning = f.settle();
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  const concurrent = (await f.runtime.settle(id))!;
+  expect(concurrent.capturing).toBe(true);
+  expect(concurrent.checkout.lastReadComplete).toBe(false);
+  expect(concurrent.fulfilled).toBe(false);
+  // The provider answers and the read shows the payment.
+  f.state.rows = [paid];
+  answer();
+  await returning;
+  const settled = (await f.runtime.settle(id))!;
+  expect(settled.capturing).toBe(false);
+  expect(settled.checkout.state).toBe('paid');
+});
+
+it.each([
+  ['a complete read with no payment', { status: 'read', complete: true, payments: [] }, true],
+  ['an incomplete read', { status: 'read', complete: false, payments: [] }, false],
+  ['an unreadable provider', { status: 'unreadable' }, false],
+])('never says capturing for a provider without a capture step: %s', async (_name, read, complete) => {
+  const f = fixture();
+  f.provider.observe = async () => async () => ({ readAtMs: f.clock.ms, ...read }) as CheckoutObservation;
+  await f.runtime.startCheckout(input);
+  const settled = (await f.runtime.settle('a.1'))!;
+  expect(settled.capturing).toBe(false);
+  expect(settled.checkout.state).toBe('open');
+  expect(settled.checkout.lastReadComplete).toBe(complete);
+});

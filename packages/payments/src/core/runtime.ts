@@ -49,6 +49,8 @@ export interface Settlement {
   checkout: Checkout;
   /** The winning grant finished, including when another worker delivered it. */
   fulfilled: boolean;
+  /** A capture this checkout sent is not yet proven by a read: the payment may be completing. Say "confirming", never "unreachable". */
+  capturing: boolean;
 }
 
 /** What one run of the sweep did. The caller logs `errors`: each item stays due and is tried again. */
@@ -341,25 +343,34 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     const before = await storage.get('checkout', checkoutId);
     if (!before) return null;
     const checkout = await settleCheckout(before);
+    const capturing = await capturePending(storage, checkout);
     const id = checkout.winningPaymentId;
     if (checkout.order.kind === 'subscription_first') {
       if (subscriptions) {
         const { checkOnReturn } = worker();
         await updateSubscriber(checkout.order.subjectId, async (s) => s && checkOnReturn(s));
       }
-      if (id === null) return { checkout, fulfilled: false };
+      if (id === null) return { checkout, fulfilled: false, capturing };
       const key = `period_paid:${paymentKey(checkout.account, id)}`;
       let effect = await storage.get('effect', key);
       if (effect && effect.doneAtMs === null) {
         await runEffect(effect);
         effect = await storage.get('effect', key);
       }
-      return { checkout, fulfilled: effect?.result === 'granted' && !(await reversed(paymentKey(checkout.account, id))) };
+      return {
+        checkout,
+        fulfilled: effect?.result === 'granted' && !(await reversed(paymentKey(checkout.account, id))),
+        capturing,
+      };
     }
-    if (id === null) return { checkout, fulfilled: false };
+    if (id === null) return { checkout, fulfilled: false, capturing };
     const key = paymentKey(checkout.account, id);
     const effect = await storage.get('effect', checkout.fulfilKey ?? `fulfil:${key}`);
-    return { checkout, fulfilled: !!effect && effect.result !== 'blocked' && effect.doneAtMs !== null && !(await reversed(key)) };
+    return {
+      checkout,
+      fulfilled: !!effect && effect.result !== 'blocked' && effect.doneAtMs !== null && !(await reversed(key)),
+      capturing,
+    };
   }
 
   async function settleReference(reference: unknown) {
