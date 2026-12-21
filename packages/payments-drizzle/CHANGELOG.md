@@ -1,5 +1,12 @@
 # @nehorai/payments-drizzle
 
+## 0.2.8
+
+### Patch Changes
+
+- Updated dependencies [f3aebee]
+  - @nehorai/payments@0.12.0
+
 ## 0.2.7
 
 ### Patch Changes

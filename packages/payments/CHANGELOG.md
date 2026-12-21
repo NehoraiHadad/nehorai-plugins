@@ -1,5 +1,11 @@
 # @nehorai/payments
 
+## 0.12.0
+
+### Minor Changes
+
+- f3aebee: `Settlement` now has a required `capturing` field: true while a capture this checkout sent is still unanswered, so the return page can say "confirming" instead of "could not reach the provider".
+
 ## 0.11.0
 
 ### Minor Changes
