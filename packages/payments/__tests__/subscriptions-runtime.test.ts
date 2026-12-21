@@ -131,12 +131,14 @@ it('resolves a held renewal once and records superseded delivery with the comple
     period: 1,
   };
   expect((await f.runtime.openHolds(2)).rows).toMatchObject([{ renewal: { period: 1, overrides: ['evidence'] } }]);
+  // A later period was already delivered. The resolution runs its delivery before it returns.
+  f.state.last = 200;
   expect((await f.runtime.resolveHold(request)).ok).toBe(true);
+  expect((await f.subscriber()).owed[0].kind).toBe('superseded');
   expect((await f.runtime.openHolds(2)).rows).toEqual([]);
   expect((await f.runtime.resolveHold(request)).ok).toBe(false);
-  f.state.last = 200;
   await f.sweep();
-  expect((await f.subscriber()).owed[0].kind).toBe('superseded');
+  expect((await f.subscriber()).owed).toHaveLength(1);
   expect((await f.runtime.openOwed(2)).rows).toMatchObject([{ kind: 'superseded', actions: ['resolveOwed'] }]);
   const effect = (await f.storage.get('effect', 'period_paid:sim:test:2'))!;
   expect(effect.result).toBe('superseded');
@@ -456,4 +458,13 @@ it('keeps operator proof on a contradictory renewal through the next provider re
   f.clock.ms += DAY;
   await f.sweep();
   expect(await f.storage.get('payment', key)).toMatchObject({ refundedMinor: 500, disposition: { hold: { resolution: { action: 'refunded' } } } });
+});
+it('publishes the entitlement a cancel shortens before the call returns', async () => {
+  const f = setup();
+  await f.start();
+  const before = f.entitlements.length;
+  expect(await f.runtime.requestCancel('buyer', 1, 'user', 'stop')).toBe(true);
+  const { entitledUntilMs } = (await f.subscriber()).subscriptions[0];
+  expect(f.entitlements.slice(before)).toEqual([entitledUntilMs]);
+  expect((await f.storage.dueEffects(f.clock.ms, 50)).filter((e) => e.task.kind === 'entitlement')).toEqual([]);
 });

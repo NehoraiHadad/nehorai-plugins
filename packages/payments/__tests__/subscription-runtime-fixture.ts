@@ -14,6 +14,7 @@ export function setup(recovery = true) {
   const calls: string[] = [];
   const grants = new Set<string>();
   const quiet = new Set<string>();
+  const entitlements: Array<number | null> = [];
   const delivered = new Map<string, GrantResult>();
   const state = { erased: false, last: -1, saveCard: false };
   const provider: SubscriptionProvider = {
@@ -77,7 +78,9 @@ export function setup(recovery = true) {
         delivered.set(key, result);
         return result;
       },
-      async entitlement() {},
+      async entitlement({ entitledUntilMs }) {
+        entitlements.push(entitledUntilMs);
+      },
       async providerQuiet({ key }) {
         quiet.add(key);
       },
@@ -96,5 +99,5 @@ export function setup(recovery = true) {
     await sweep();
     await sweep();
   };
-  return { ...f, runtime, subscriber, subscribe, pay, start, sweep, state, provider, rows, calls, items, quiet, periods: grants, subscriptions };
+  return { ...f, runtime, subscriber, subscribe, pay, start, sweep, state, provider, rows, calls, items, quiet, entitlements, periods: grants, subscriptions };
 }

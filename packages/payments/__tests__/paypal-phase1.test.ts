@@ -90,6 +90,28 @@ it('stores evidence before deciding, retries conflicts and ends the dismissed wa
   expect((await f.settle())?.checkout.lastReadComplete).toBe(false);
 });
 
+it('alerts the owner about an unmatched webhook before acknowledging it, once', async () => {
+  const f = await setup();
+  expect(await f.hook()).toBe(true);
+  expect(f.alerts).toEqual(['provider_event']);
+  expect(await f.storage.get('effect', 'alert:event:paypal:merchant:E')).toMatchObject({ doneAtMs: f.clock.ms });
+  expect(await f.hook()).toBe(true);
+  await f.check();
+  expect(f.alerts).toEqual(['provider_event']);
+});
+it('acknowledges a stored webhook even when its alert fails, and the sweep sends it', async () => {
+  const f = await setup();
+  const alert = f.handlers.alert;
+  f.handlers.alert = async () => {
+    throw Error('mail down');
+  };
+  expect(await f.hook()).toBe(true);
+  expect(await f.storage.get('effect', 'alert:event:paypal:merchant:E')).toMatchObject({ doneAtMs: null, tries: 1 });
+  f.handlers.alert = alert;
+  f.clock.ms += minute;
+  await f.check();
+  expect(f.alerts).toEqual(['provider_event']);
+});
 it.each(['providerEvent', 'payment'])('fails closed when %s commit fails', async (type) => {
   const f = await setup();
   f.state.evidence = evidence;
@@ -144,10 +166,12 @@ it('deduplicates concurrent evidence, closes both marks, reminds only until hand
   f.state.evidence = evidence;
   expect(await Promise.all([f.confirm(), f.confirm()])).toEqual([false, false]);
   expect(await f.storage.openReadMarks(account, 'O')).toEqual([]);
-  expect(await f.storage.dueEffects(f.clock.ms, 100)).toHaveLength(1);
+  // One alert for the one stored event, sent by the call that stored it.
+  expect(f.alerts).toEqual(['provider_event']);
+  expect(await f.storage.dueEffects(f.clock.ms, 100)).toEqual([]);
   f.clock.ms += 4 * DAY;
   await f.runtime.dailyCheck();
-  expect(await f.storage.dueEffects(f.clock.ms, 100)).toHaveLength(2);
+  expect(f.alerts).toEqual(['provider_event', 'event_overdue']);
   await f.runtime.markHandled((await f.events())[0].id, owner);
   f.state.rows = [unclear];
   f.clock.ms += 5 * DAY;
@@ -169,9 +193,7 @@ it('stuck mark blocks a grant, alerts, and owner closure holds a paused fulfil w
   await expect(f.runtime.canGrant(paymentKey)).rejects.toThrow();
   f.clock.ms += 16 * minute;
   await f.runtime.dailyCheck();
-  expect(await f.storage.dueEffects(f.clock.ms, 100)).toContainEqual(
-    expect.objectContaining({ task: expect.objectContaining({ kind: 'alert' }) })
-  );
+  expect(f.alerts).toContain('read_stuck');
   await f.runtime.closeReadMark((await f.storage.openReadMarks(account, 'O'))[0].id, owner);
   resume();
   await work;

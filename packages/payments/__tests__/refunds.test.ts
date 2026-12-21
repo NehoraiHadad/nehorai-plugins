@@ -160,7 +160,7 @@ it('allows only a later proven checkout payment to be refunded', async () => {
 });
 
 it('records actual excess loss once, never offers a negative amount and alerts on incomplete recovery', async () => {
-  const { api, fact, clock, storage, provider, handlers, alerts } = await sale();
+  const { fact, clock, storage, provider, handlers, alerts } = await sale();
   const effects: ReversedTask[] = [];
   const report = handlers.alert;
   handlers.alert = async (alert) => {
@@ -181,15 +181,16 @@ it('records actual excess loss once, never offers a negative amount and alerts o
       },
     },
   });
-  const r = accepted(await api.requestRefund(request));
-  await api.claimRefund(r.id, 'staff');
+  const { refunds } = runtime;
+  const r = accepted(await refunds.requestRefund(request));
+  await refunds.claimRefund(r.id, 'staff');
   const dispute = proof(200, 'dispute');
-  await api.recordChargeback(paymentKey, 'open', dispute);
-  await api.recordProof(r.id, 'proven', proof());
-  await api.recordChargeback(paymentKey, 'lost', dispute);
-  expect(await api.recordChargeback(paymentKey, 'won', dispute)).toEqual({ ok: false, reason: 'refused' });
-  await runtime.runDue({ limit: 50, deadlineMs: clock.ms + HOUR });
-  await runtime.runDue({ limit: 50, deadlineMs: clock.ms + HOUR });
+  await refunds.recordChargeback(paymentKey, 'open', dispute);
+  await refunds.recordProof(r.id, 'proven', proof());
+  await refunds.recordChargeback(paymentKey, 'lost', dispute);
+  expect(await refunds.recordChargeback(paymentKey, 'won', dispute)).toEqual({ ok: false, reason: 'refused' });
+  // Each decision ran its effects before it returned: the sweep finds nothing left.
+  expect((await runtime.runDue({ limit: 50, deadlineMs: clock.ms + HOUR })).effects).toBe(0);
   expect(effects.map((e) => e.cumulativeMinor).sort()).toEqual([500, 700]);
   expect(refundableBalance(await fact())).toBe(0);
   expect(alerts).toContain('reversal_conflict');

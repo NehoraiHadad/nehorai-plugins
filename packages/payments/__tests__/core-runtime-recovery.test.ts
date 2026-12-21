@@ -98,18 +98,23 @@ it('records a failed grant, honours backoff and retries the same key', async () 
 
 it('leaves later items unclaimed at the deadline and isolates a failed effect commit', async () => {
   const { runtime, storage, clock, sweep, handlers, closed } = fixture();
+  const close = handlers.close!;
+  // Each cancel runs its close at once. Fail those runs, so the three closes wait for the sweep.
+  handlers.close = async () => {
+    throw Error('close later');
+  };
   for (const id of ['a', 'b', 'c']) {
     await runtime.startCheckout({ ...input, order: { ...order, id } });
     await runtime.cancel(id);
   }
-  const close = handlers.close!;
+  clock.ms += minute;
   handlers.close = async (task) => {
     await close(task);
     clock.ms += minute;
   };
   expect(await runtime.runDue({ deadlineMs: clock.ms, limit: 10 })).toEqual({ checkouts: 0, effects: 0, errors: [] });
   expect(await sweep()).toEqual({ checkouts: 0, effects: 1, errors: [] });
-  expect((await storage.dueEffects(clock.ms, 10)).map((e) => e.tries)).toEqual([0, 0]);
+  expect((await storage.dueEffects(clock.ms, 10)).map((e) => e.tries)).toEqual([1, 1]);
   interrupt(storage, 1, false);
   expect(await sweep()).toEqual({ checkouts: 0, effects: 1, errors: [{ id: 'close:b.1', message: 'database disconnected' }] });
   expect(closed).toEqual(['a.1', 'c.1']);

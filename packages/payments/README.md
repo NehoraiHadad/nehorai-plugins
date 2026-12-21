@@ -20,6 +20,11 @@ A `Settlement` also has `capturing`: true while a capture this checkout sent is
 not yet proven by a read. The payment may be completing, so show "confirming",
 never "could not reach the provider".
 
+Every call except `runDue` runs the effects it just committed before it returns:
+a refund booking calls `refunds.reversed`, a stored webhook sends its alert, a
+fulfilled hold delivers. A handler that throws does not fail the call. Its effect
+stays due and `runDue` retries it, so keep running `runDue`.
+
 **Custom providers must change `observe`** to return a function.
 
 ```ts
