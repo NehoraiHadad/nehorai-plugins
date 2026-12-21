@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { createPayments, InMemoryPaymentsStorage } from '@nehorai/payments/core';
+import { createPayments, InMemoryPaymentsStorage, type Alert } from '@nehorai/payments/core';
 import { createPaypalCheckoutProvider, PaypalProvider } from '../src/index.js';
 
 export const reference = 'sc:pack.1';
@@ -23,12 +23,13 @@ export function setup() {
   const account = paypal.account;
   const storage = new InMemoryPaymentsStorage();
   const fulfil = vi.fn(async () => {});
+  const alert = vi.fn(async (_: Alert & { key: string }) => {});
   const runtime = createPayments({
     app: 'sc',
     provider: paypal,
     storage,
     now,
-    handlers: { fulfil, async alert() {} },
+    handlers: { fulfil, alert },
     refunds: { async reversed() {} },
   });
   const unit = { custom_id: reference, reference_id: reference, amount: { ...amount } };
@@ -86,5 +87,5 @@ export function setup() {
       transmissionSig: 'sig',
       transmissionTime: 'time',
     });
-  return { open, approve, hook, raw, runtime, state, storage, calls, clock, fulfil, unit, paypal };
+  return { open, approve, hook, raw, runtime, state, storage, calls, clock, fulfil, alert, unit, paypal };
 }

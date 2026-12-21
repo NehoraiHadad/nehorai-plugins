@@ -37,12 +37,13 @@ it('resolves one of two holds atomically with its grant, even when two people ac
   expect(await storage.get('payment', winner)).toMatchObject({
     disposition: { status: 'held', hold: { resolution: { action: 'fulfilled', by: 'operator', note: 'checked', atMs: clock.ms } } },
   });
-  expect(await storage.dueEffects(clock.ms, 10)).toMatchObject([
-    {
-      id: `fulfil:${winner}`,
-      task: { kind: 'fulfil', checkoutId: 'a.1', order, account, payment: { amountMinor: 500 } },
-    },
-  ]);
+  // The resolution delivered before it returned. Nothing is left for the sweep.
+  expect(await storage.get('effect', `fulfil:${winner}`)).toMatchObject({
+    task: { kind: 'fulfil', checkoutId: 'a.1', order, account, payment: { amountMinor: 500 } },
+    doneAtMs: clock.ms,
+  });
+  expect([...grants.values()]).toEqual([order]);
+  expect(await storage.dueEffects(clock.ms, 10)).toEqual([]);
   await sweep();
   expect([...grants.values()]).toEqual([order]);
   expect(await runtime.settle('a.1')).toMatchObject({ fulfilled: true, checkout: { state: 'paid' } });

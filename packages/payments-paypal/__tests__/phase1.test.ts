@@ -21,11 +21,15 @@ it.each([
   };
   const commit = vi.spyOn(f.storage, 'commit');
   for (let i = 0; i < 2; i++) expect(await f.hook(type, resource)).toBe(200);
-  expect(commit).toHaveBeenCalledTimes(1);
-  expect(commit.mock.calls[0][0]).toEqual([
+  const stored = commit.mock.calls.filter(([writes]) => writes.some((w) => w.type === 'providerEvent'));
+  expect(stored).toHaveLength(1);
+  expect(stored[0][0]).toEqual([
     expect.objectContaining({ type: 'providerEvent', id: 'paypal:shop:E', kind, eventType: type, orderId: 'O' }),
     expect.objectContaining({ task: expect.objectContaining({ kind: 'alert' }) }),
   ]);
+  // The first delivery sent the owner alert before answering. The redelivery sends nothing.
+  expect(f.alert).toHaveBeenCalledOnce();
+  expect(f.alert).toHaveBeenCalledWith(expect.objectContaining({ reason: 'provider_event', detail: 'paypal:shop:E' }));
   expect(JSON.stringify(commit.mock.calls)).not.toContain('secret');
   expect(f.calls.every((c) => c.path.endsWith('verify-webhook-signature'))).toBe(true);
 });
@@ -40,7 +44,8 @@ it('keys verified unknown and malformed events by exact body', async () => {
   const f = setup();
   for (const raw of ['{', '{  }', '{"id":99}']) for (let i = 0; i < 2; i++) expect(await f.raw(raw)).toBe(200);
   expect(await f.runtime.listUnhandled()).toHaveLength(3);
-  expect(await f.storage.dueEffects(f.clock.ms, 20)).toHaveLength(3);
+  expect(f.alert).toHaveBeenCalledTimes(3);
+  expect(await f.storage.dueEffects(f.clock.ms, 20)).toEqual([]);
 });
 it.each([false, true])('checks storage after ambiguous commit, committed=%s', async (committed) => {
   const f = setup();
@@ -116,7 +121,7 @@ it('refuses fresh and subsequent clean confirmations after a pending refund on a
   f.state.refunds = [];
   expect(await f.runtime.confirmCapture('paypal:shop:C')).toBe(false);
   expect(await f.runtime.listUnhandled()).toMatchObject([{ refundId: 'R', orderId: 'O', captureId: 'C' }]);
-  expect((await f.storage.dueEffects(f.clock.ms, 50)).filter((w) => w.task.kind === 'alert')).toHaveLength(1);
+  expect(f.alert.mock.calls.filter(([a]) => a.reason === 'provider_event')).toHaveLength(1);
 });
 it('checks account, order and reference before capture', async () => {
   const f = setup();
