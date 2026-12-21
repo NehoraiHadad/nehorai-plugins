@@ -1,5 +1,12 @@
 # @nehorai/payments-firestore
 
+## 0.5.2
+
+### Patch Changes
+
+- Updated dependencies [a8cdb01]
+  - @nehorai/payments@0.13.0
+
 ## 0.5.1
 
 ### Patch Changes

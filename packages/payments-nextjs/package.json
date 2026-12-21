@@ -1,6 +1,6 @@
 {
   "name": "@nehorai/payments-nextjs",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "description": "Next.js App Router integration for @nehorai/payments",
   "type": "module",
   "main": "./dist/index.cjs",
