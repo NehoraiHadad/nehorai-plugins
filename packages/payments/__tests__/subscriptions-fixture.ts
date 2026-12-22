@@ -57,6 +57,8 @@ export function activate(method: string | null = 'card') {
     orders: [],
     attempts: [],
     quietEmitted: false,
+    // A complete payment list far in the future: unit tests of orders decide non-payment by time alone.
+    payments: { completeThroughMs: Number.MAX_SAFE_INTEGER, nextListAtMs: Number.MAX_SAFE_INTEGER, undecidedSequences: [] },
   };
   const result = checkSubscriber(opened.subscriber, read, now, policy);
   if (result.attempt) read.attempts.push(result.attempt);

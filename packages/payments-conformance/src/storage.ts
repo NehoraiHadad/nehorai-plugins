@@ -500,6 +500,13 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c1'), [subRecord]);
       assert.deepEqual(await storage.dueSubscribers(T + HOUR, 10), [subRecord]);
       assert.deepEqual(await storage.duePending(T + MINUTE, 10), [pendingDue]);
+      assert.deepEqual(await storage.undecidedPending(ACCOUNT, 'c1'), [pendingDue]);
+      assert.deepEqual(await storage.undecidedPending(ACCOUNT, 'other'), []);
+      assert.deepEqual(await storage.undecidedPending({ ...ACCOUNT, merchantAccount: 'other' }, 'c1'), []);
+      // Deciding the renewal removes it from the query.
+      const decided = next(pendingDue, { nextCheckAtMs: null });
+      assert.equal(await storage.commit([decided]), true);
+      assert.deepEqual(await storage.undecidedPending(ACCOUNT, 'c1'), []);
     });
 
     it('enforces optimistic versioning on subscriber, scan and pending', async () => {

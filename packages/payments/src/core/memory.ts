@@ -85,6 +85,18 @@ export class InMemoryPaymentsStorage implements SubscriptionStorage {
     );
   }
 
+  async undecidedPending({ provider, merchantAccount }: ProviderAccount, customerId: string) {
+    return copy(
+      this.all('pending').filter(
+        (p) =>
+          p.nextCheckAtMs !== null &&
+          p.customerId === customerId &&
+          p.account.provider === provider &&
+          p.account.merchantAccount === merchantAccount
+      )
+    );
+  }
+
   async dueEffects(nowMs: number, limit: number): Promise<Effect[]> {
     return this.oldest('effect', (e) => e.dueAtMs, nowMs, limit);
   }

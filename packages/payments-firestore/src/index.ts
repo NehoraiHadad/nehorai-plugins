@@ -333,5 +333,21 @@ export function createFirestorePaymentsStorage(
         .get();
       return snap.docs.map((doc) => fromSnapshot<Subscriber>(doc));
     },
+
+    async undecidedPending(account: ProviderAccount, customerId: string): Promise<PendingPayment[]> {
+      // Undecided renewals are a short queue: every one is decided within days (`decidePayment`). Reading the
+      // queue by the field every undecided row already has needs no new field, so rows written by older
+      // versions are found too.
+      const snap = await collections.pending.where('nextCheckAtMs', '>=', Number.MIN_SAFE_INTEGER).get();
+      return snap.docs
+        .map((doc) => fromSnapshot<PendingPayment>(doc))
+        .filter(
+          (p) =>
+            p.nextCheckAtMs !== null &&
+            p.customerId === customerId &&
+            p.account.provider === account.provider &&
+            p.account.merchantAccount === account.merchantAccount
+        );
+    },
   };
 }

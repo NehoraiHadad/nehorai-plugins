@@ -143,6 +143,8 @@ export interface SubscriptionStorage extends PaymentsStorage {
   dueSubscribers(nowMs: number, limit: number): Promise<Subscriber[]>;
   duePending(nowMs: number, limit: number): Promise<PendingPayment[]>;
   subscribersByCustomer(account: ProviderAccount, customerId: string): Promise<Subscriber[]>;
+  /** Renewals found for this customer whose decision is still open (`nextCheckAtMs !== null`), in any order. */
+  undecidedPending(account: ProviderAccount, customerId: string): Promise<PendingPayment[]>;
 }
 
 export interface RecurringItem {

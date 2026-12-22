@@ -44,6 +44,12 @@ export function createPostgresPaymentsStorage(call: Call): SubscriptionStorage {
         merchant_account: merchantAccount,
         customer_id: customerId,
       }) as Promise<Subscriber[]>,
+    undecidedPending: ({ provider, merchantAccount }, customerId) =>
+      call('payments_core_undecided_pending', {
+        provider,
+        merchant_account: merchantAccount,
+        customer_id: customerId,
+      }) as Promise<PendingPayment[]>,
   };
 }
 
