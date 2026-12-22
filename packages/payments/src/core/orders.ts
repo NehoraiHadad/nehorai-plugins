@@ -22,6 +22,13 @@ export interface SubscriberRead {
   orders: OrderRead[];
   quietEmitted: boolean;
   activeMethod?: { customerId: string; id: string | null };
+  /**
+   * What the account's payment list has shown. Non-payment is concluded only after a complete list
+   * covers the unpaid deadline and no renewal found for the subscription is still undecided: a renewal
+   * charged in time but decided later must not find its order already cancelled. Only a renewal that
+   * names the subscription's order counts; an unrelated payment of the same customer never blocks.
+   */
+  payments: { completeThroughMs: number; nextListAtMs: number; undecidedSequences: number[] };
 }
 
 function scheduleRead(order: StandingOrder, now: number) {
@@ -134,9 +141,15 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
         relistFromMs = Math.min(relistFromMs ?? now, created.sentAtMs);
       }
       if (list || order.nextReadAtMs! <= now) scheduleRead(order, now);
-      if (activeBinding(order) && sub.status === 'live' && !sub.stop && now > sub.paidEndMs! + policy.endUnpaidAfterDays * DAY) {
-        stop(sub, { by: 'system', reason: 'unpaid', atMs: now });
-        alert(change, 'order_failed', `Unpaid ${order.terms!.reference}`, now, sub);
+      const unpaidAtMs = sub.paidEndMs! + policy.endUnpaidAfterDays * DAY;
+      if (activeBinding(order) && sub.status === 'live' && !sub.stop && now > unpaidAtMs) {
+        const { completeThroughMs, nextListAtMs, undecidedSequences } = read.payments;
+        if (undecidedSequences.includes(sub.sequence)) due(s, now + HOUR);
+        else if (completeThroughMs <= unpaidAtMs) due(s, Math.max(nextListAtMs, now));
+        else {
+          stop(sub, { by: 'system', reason: 'unpaid', atMs: now });
+          alert(change, 'order_failed', `Unpaid ${order.terms!.reference}`, now, sub);
+        }
       }
     }
     const resuming = !!sub.resume;

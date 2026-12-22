@@ -60,7 +60,7 @@ function admit(change: Change, sub: Subscription, fact: PaymentFact, period: num
   publish(change, sub, now, policy);
 }
 
-function renewalCandidates(customers: Subscriber[], { customerId, recurringItemIds }: PendingPayment) {
+export function renewalCandidates(customers: Subscriber[], { customerId, recurringItemIds }: PendingPayment) {
   const subscriptions = customers.flatMap(s =>
     s.subscriptions.flatMap(sub => sub.customerId === customerId && sub.order?.terms ? [{ s, sub, order: sub.order }] : [])
   );

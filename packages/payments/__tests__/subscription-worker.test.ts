@@ -1,8 +1,8 @@
-import { it, expect } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import type { PaymentsRecord, RenewalRow } from '../src/core/index.js';
 import { DAY, HOUR } from '../src/core/periods.js';
 import { providerOk, providerError } from '../src/types/provider-result.js';
-import { now, feb, item, row } from './subscriptions-fixture.js';
+import { now, feb, item, row, policy } from './subscriptions-fixture.js';
 import { setup } from './subscription-runtime-fixture.js';
 
 it('holds erasure through an incomplete order list until a recorded decision', async () => {
@@ -76,4 +76,74 @@ it('batches an incomplete listing with its alert and keeps both cursors', async 
     { type: 'scan', completeThroughMs: now, historyCursorMs: now },
     { type: 'effect', task: { alert: { reason: 'listing_incomplete' } } },
   ]);
+});
+
+describe('ending for non-payment waits for payments already found', () => {
+  async function outage(lookup: 'ok' | 'down') {
+    const f = setup();
+    await f.start();
+    const paidEnd = (await f.subscriber()).subscriptions[0].paidEndMs!;
+    f.rows.push(row(feb, '2'));
+    if (lookup === 'down') f.provider.getPayment = async () => providerError('unavailable', 'down');
+    // The worker returns after an outage longer than the unpaid limit.
+    f.clock.ms = paidEnd + (policy.endUnpaidAfterDays + 5) * DAY;
+    await f.sweep();
+    return f;
+  }
+
+  it('admits a renewal charged during the outage before deciding non-payment', async () => {
+    const f = await outage('ok');
+    const sub = (await f.subscriber()).subscriptions[0];
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
+    expect(sub.stop).toBeNull();
+    expect(sub.periods).toHaveLength(2);
+  });
+
+  it('does not end while a found renewal cannot be read yet', async () => {
+    const f = await outage('down');
+    let sub = (await f.subscriber()).subscriptions[0];
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
+    expect(sub.stop).toBeNull();
+    f.provider.getPayment = async (p) => providerOk(f.rows.find((r) => r.payment.paymentId === p.seen.payment.paymentId)!);
+    f.clock.ms += HOUR;
+    await f.sweep();
+    sub = (await f.subscriber()).subscriptions[0];
+    expect(sub.stop).toBeNull();
+    expect(sub.periods).toHaveLength(2);
+  });
+
+  it('does not end while the payment list is unreadable', async () => {
+    const f = setup();
+    await f.start();
+    const paidEnd = (await f.subscriber()).subscriptions[0].paidEndMs!;
+    f.provider.listPayments = async () => providerError('unavailable', 'down');
+    f.clock.ms = paidEnd + (policy.endUnpaidAfterDays + 5) * DAY;
+    await f.sweep();
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
+    expect((await f.subscriber()).subscriptions[0].stop).toBeNull();
+  });
+
+  it('is not blocked by an unrelated payment of the same customer', async () => {
+    const f = setup();
+    await f.start();
+    const paidEnd = (await f.subscriber()).subscriptions[0].paidEndMs!;
+    const oneOff = row(feb, 'x');
+    oneOff.recurringItemIds = [];
+    f.rows.push(oneOff);
+    f.clock.ms = paidEnd + (policy.endUnpaidAfterDays + 5) * DAY;
+    await f.sweep();
+    await f.sweep();
+    expect(await f.storage.undecidedPending(f.subscriptions.account, 'c')).toHaveLength(1);
+    expect((await f.subscriber()).subscriptions[0].stop).toMatchObject({ by: 'system', reason: 'unpaid' });
+  });
+
+  it('still ends an unpaid subscription once the list is read and nothing is pending', async () => {
+    const f = setup();
+    await f.start();
+    const paidEnd = (await f.subscriber()).subscriptions[0].paidEndMs!;
+    f.clock.ms = paidEnd + (policy.endUnpaidAfterDays + 5) * DAY;
+    await f.sweep();
+    await f.sweep();
+    expect((await f.subscriber()).subscriptions[0].stop).toMatchObject({ by: 'system', reason: 'unpaid' });
+  });
 });

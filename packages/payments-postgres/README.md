@@ -7,6 +7,7 @@ Run the exported SQL files in order, each once, in one transaction, as the migra
 - `@nehorai/payments-postgres/sql/0002_payments_subscriptions.sql` only for apps that use subscriptions
 - `@nehorai/payments-postgres/sql/0003_payments_reversals.sql`
 - `@nehorai/payments-postgres/sql/0004_payments_evidence.sql` for provider events and read marks
+- `@nehorai/payments-postgres/sql/0005_payments_undecided_pending.sql` after 0002, for apps that use subscriptions
 
 Migration 0003 is required even without a reversal handler. Checkout-only apps run 0003 directly after 0001.
 
@@ -93,6 +94,7 @@ const lists = new Set([
   'payments_core_due_reversals',
   'payments_core_reversals_for_payment',
   'payments_core_subscribers_by_customer',
+  'payments_core_undecided_pending',
 ])
 const bind = (args: Record<string, unknown>) => sql.join(
   Object.entries(args).map(([key, value]) => {

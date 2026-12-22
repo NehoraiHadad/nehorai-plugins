@@ -2,8 +2,9 @@ import { pastItem, mustConfirmEnd } from './resume.js';
 import { activeBinding, hasUnexpectedOrders } from './order-review.js';
 import { providerError } from '../types/provider-result.js';
 import { canSendCreate, checkSubscriber, orderAnswer, type OrderRead, type SubscriberRead } from './orders.js';
-import { decidePayment } from './renewal.js';
+import { decidePayment, renewalCandidates } from './renewal.js';
 import { paymentKey, type Checkout, type ProviderAccount, type ProviderAttempt } from './records.js';
+import { HOUR } from './periods.js';
 import { scanPayments, scanWindows, startScan } from './scan.js';
 import type { PendingPayment, RenewalRow, Subscriber, SubscriptionPolicy, SubscriptionProvider, SubscriptionStorage } from './subscriptions.js';
 
@@ -119,7 +120,19 @@ export function subscriptionWorker(
       }
     }
     const quietEmitted = !!(await storage.get('effect', `provider_quiet:${s.id}`));
-    const read: SubscriberRead = { checkouts, facts, attempts, orders, quietEmitted };
+    // Subscribing creates the scan; a subject erased before ever subscribing has none.
+    const scan = await storage.get('scan', scanId);
+    const undecidedSequences = new Set<number>();
+    for (const customerId of new Set(s.subscriptions.flatMap((sub) => (sub.customerId ? [sub.customerId] : [])))) {
+      for (const p of await storage.undecidedPending(account, customerId)) {
+        for (const { sub } of renewalCandidates([s], p)) undecidedSequences.add(sub.sequence);
+      }
+    }
+    const listed = scan
+      ? { completeThroughMs: scan.completeThroughMs, nextListAtMs: scan.nextCheckAtMs }
+      : { completeThroughMs: Number.NEGATIVE_INFINITY, nextListAtMs: now() + HOUR };
+    const payments = { ...listed, undecidedSequences: [...undecidedSequences] };
+    const read: SubscriberRead = { checkouts, facts, attempts, orders, quietEmitted, payments };
     let decision = checkSubscriber(s, read, now(), policy, sendOrders);
     // Preview the observation before reading a card. Only the final decision is committed.
     const { methodCustomerId: customerId } = decision;
@@ -132,11 +145,10 @@ export function subscriptionWorker(
       decision = checkSubscriber(s, read, now(), policy, sendOrders);
     }
     if (decision.relistFromMs !== null) {
-      const scan = (await storage.get('scan', scanId))!;
       decision.writes.push({
-        ...scan,
-        version: scan.version + 1,
-        completeThroughMs: Math.min(scan.completeThroughMs, decision.relistFromMs),
+        ...scan!,
+        version: scan!.version + 1,
+        completeThroughMs: Math.min(scan!.completeThroughMs, decision.relistFromMs),
         nextCheckAtMs: now(),
       });
     }

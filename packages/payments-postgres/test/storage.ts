@@ -9,6 +9,7 @@ export const migrations = [
   readFileSync(new URL('../sql/0002_payments_subscriptions.sql', import.meta.url), 'utf8'),
   readFileSync(new URL('../sql/0003_payments_reversals.sql', import.meta.url), 'utf8'),
   readFileSync(new URL('../sql/0004_payments_evidence.sql', import.meta.url), 'utf8'),
+  readFileSync(new URL('../sql/0005_payments_undecided_pending.sql', import.meta.url), 'utf8'),
 ];
 
 const SETOF_FUNCTIONS = new Set([
@@ -22,6 +23,7 @@ const SETOF_FUNCTIONS = new Set([
   'payments_core_due_reversals',
   'payments_core_reversals_for_payment',
   'payments_core_subscribers_by_customer',
+  'payments_core_undecided_pending',
 ]);
 
 type Query = (sql: string, params: unknown[]) => Promise<{ rows: { value: unknown }[] }>;
