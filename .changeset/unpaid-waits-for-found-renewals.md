@@ -2,7 +2,6 @@
 '@nehorai/payments': minor
 '@nehorai/payments-firestore': minor
 '@nehorai/payments-postgres': minor
-'@nehorai/payments-conformance': minor
 ---
 
 A subscription is no longer ended for non-payment while a renewal is still being decided.
