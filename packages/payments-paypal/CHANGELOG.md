@@ -1,5 +1,12 @@
 # @nehorai/payments-paypal
 
+## 0.4.3
+
+### Patch Changes
+
+- Updated dependencies [2b05d76]
+  - @nehorai/payments@0.14.0
+
 ## 0.4.2
 
 ### Patch Changes
