@@ -191,8 +191,9 @@ export function stopUnpaid(change: Change, sub: Subscription, what: string, now:
 /** Stopped only for non-payment. A renewal charged before it may still turn up. */
 export const stoppedUnpaid = (s: Subscriber, sub: Subscription) => s.erasedAtMs === null && sub.status === 'live' && stopCause(sub.stop) === 'unpaid';
 
-/** A renewal was found since: the paid time that the unpaid stop judged has moved. */
-export const paidAfterAll = (s: Subscriber, sub: Subscription) => stoppedUnpaid(s, sub) && sub.stop!.paidEndMs !== undefined && sub.paidEndMs! > sub.stop!.paidEndMs;
+/** A renewal was found since, and kept: the paid time that the unpaid stop judged has moved. */
+export const paidAfterAll = (s: Subscriber, sub: Subscription) =>
+  stoppedUnpaid(s, sub) && sub.stop!.paidEndMs !== undefined && sub.paidEndMs! > sub.stop!.paidEndMs && sub.periods.at(-1)?.reversedAtMs === undefined;
 
 /** Take such a stop back. Only while no cancellation can have reached the provider. */
 export function withdrawUnpaid(s: Subscriber, sub: Subscription) {
@@ -241,6 +242,15 @@ export function requestResume(before: Subscriber, sequence: number, now: number,
   due(change.subscriber, now);
   publish(change, sub, now, policy);
   return change;
+}
+
+/**
+ * Whether to offer the customer a cancel. Also before the first grant, once the provider may charge under
+ * the agreement. A page nobody approved needs none: it expires.
+ */
+export function canCancel(sub: Subscription): boolean {
+  if (sub.status === 'ended' || (sub.stop && !sub.resume)) return false;
+  return sub.status === 'live' || (!!sub.agreement && agreementMayBill(sub.agreement));
 }
 
 export function requestCancel(before: Subscriber, sequence: number, by: 'user' | 'admin', reason: string, now: number, policy: SubscriptionPolicy) {

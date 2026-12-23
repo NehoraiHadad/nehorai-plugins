@@ -11,6 +11,9 @@ export function priceMismatch(payment: Pick<PaymentFact['payment'], 'amountMinor
   return null;
 }
 
+/** Decided to be granted: by the core, or by a person who released it. */
+export const accepted = ({ disposition: d }: PaymentFact) => d.status === 'fulfilled' || (d.status === 'held' && d.hold.resolution?.action === 'fulfilled');
+
 export function available(fact: PaymentFact) {
   return !fact.reservedMinor && !fact.disputedMinor && !reversedMinor(fact);
 }

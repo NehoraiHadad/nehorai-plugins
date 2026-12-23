@@ -13,6 +13,7 @@ import {
 import { DAY } from '../src/core/periods.js';
 import { providerError } from '../src/types/provider-result.js';
 import { setup } from './subscription-runtime-fixture.js';
+import { now, row } from './subscriptions-fixture.js';
 
 // Questions every app asks. The answers live here so that no app repeats a rule of the core.
 const problems = async (f: ReturnType<typeof setup>) => subscriberProblems(f.storage, await f.subscriber(), f.clock.ms);
@@ -80,6 +81,50 @@ describe('a grant, whoever the provider is', () => {
     expect(await f.runtime.confirmCapture(paymentKey)).toBe(false);
     expect(await f.runtime.canGrant(paymentKey)).toBe(false);
     expect(stopCause((await f.subscriber()).subscriptions[0].stop)).toBe('reversed');
+  });
+
+  it('grants only a payment that was accepted', async () => {
+    const f = setup();
+    await f.start();
+    const [key] = f.periods.values();
+    const paymentKey = key.slice('period_paid:'.length);
+    const decided = async (over: Partial<PaymentFact>) => {
+      const fact = (await f.storage.get('payment', paymentKey))!;
+      await f.storage.commit([{ ...fact, ...over, version: fact.version + 1 }]);
+      const answers = [await f.runtime.canGrant(paymentKey), await f.runtime.confirmCapture(paymentKey)];
+      expect(answers[0]).toBe(answers[1]);
+      return answers[0];
+    };
+    const hold = { reason: 'wrong_amount' as const, detail: '', heldAtMs: 1 };
+    const resolved = (action: 'fulfilled' | 'dismissed') => ({ ...hold, resolution: { action, by: 'owner', note: 'seen', atMs: 2 } });
+    expect(await decided({ disposition: { status: 'held', hold: { ...hold, resolution: null } } })).toBe(false);
+    expect(await decided({ disposition: { status: 'held', hold: resolved('dismissed') } })).toBe(false);
+    expect(await decided({ disposition: { status: 'held', hold: resolved('fulfilled') } })).toBe(true);
+    expect(await decided({ succeeded: false, disposition: { status: 'declined' } })).toBe(false);
+  });
+
+  it('tells the return page about a payment that went back', async () => {
+    const f = setup();
+    const { commit } = f.storage;
+    let refunded = false;
+    // The refund is recorded while the grant is being delivered.
+    f.storage.commit = async (writes) => {
+      const ok = await commit.call(f.storage, writes);
+      const done = writes.find((w) => w.type === 'effect' && w.task.kind === 'period_paid' && w.doneAtMs !== null);
+      if (ok && done && !refunded) {
+        refunded = true;
+        const paymentKey = done.id.slice('period_paid:'.length);
+        const { payment } = (await f.storage.get('payment', paymentKey))!;
+        const proof = { by: 'owner', reference: 'r', evidence: 'seen', effectiveAtMs: f.clock.ms, amountMinor: payment.amountMinor, currency: payment.currency };
+        expect(await f.runtime.refunds.recordExternalRefund(paymentKey, proof)).toMatchObject({ ok: true });
+      }
+      return ok;
+    };
+    await f.subscribe();
+    f.payments.push(row(now, '1'));
+    expect(await f.runtime.settle('first.1')).toMatchObject({ fulfilled: false, state: 'held' });
+    expect(refunded).toBe(true);
+    expect(await f.runtime.settle('first.1')).toMatchObject({ fulfilled: false, state: 'held' });
   });
 
   it('knows no delivery of a payment it never saw', async () => {

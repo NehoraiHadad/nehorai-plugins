@@ -406,7 +406,9 @@ export function finishAgreement(change: Change, sub: Subscription, now: number, 
     if (agreement.cancelTries === 0) withdrawUnpaid(change.subscriber, sub);
     if (sub.stop || sub.status === 'ended') agreement.cancelAtMs ??= now;
     // A charge made before the unpaid stop turned up. Its delivery decides whether the stop still holds.
-    if (agreement.cancelTries === 0 && stoppedUnpaid(change.subscriber, sub) && !agreement.sales.every(settled)) agreement.cancelAtMs = now + HOUR;
+    // A held sale waits for a person, and billing must not go on meanwhile.
+    const deciding = !agreement.sales.every(settled) && !agreement.sales.some((sale) => sale.decision === 'held');
+    if (agreement.cancelTries === 0 && stoppedUnpaid(change.subscriber, sub) && deciding) agreement.cancelAtMs = now + HOUR;
   } else agreement.cancelAtMs = null;
   const ended = sub.status === 'ended';
   const quiet = agreement.id === null ? ended : agreementEnded(agreement) && agreement.readAtMs !== null && agreement.readAtMs >= agreement.statusAtMs! + SALES_LAG_MS;

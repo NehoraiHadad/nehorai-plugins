@@ -1,5 +1,5 @@
 import type { ProviderAttempt } from './records.js';
-import type { Agreement, StandingOrder, Subscriber, Subscription } from './subscriptions.js';
+import type { Agreement, StandingOrder, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
 
 export function hasUnexpectedOrders(s: Subscriber) {
   return s.orderAlerts.some(key => key.startsWith('order_unexpected:'));
@@ -43,5 +43,17 @@ export function activeBinding(order: StandingOrder) {
   return order.state === 'unresolved' && id !== null && order.observedIds?.includes(id) === true;
 }
 
-export const cancelMayHaveArrived = (order: StandingOrder, attempts: ProviderAttempt[]) =>
-  attempts.some((a) => a.operation === 'cancel_order' && a.state !== 'failed' && order.attemptKeys.includes(a.id));
+/** An order request is over, answered or not, this long after it was recorded. */
+export const requestOverMs = (policy: SubscriptionPolicy) => 60_000 + policy.requestTimeoutMs + policy.maxRunMs;
+
+/**
+ * Whether a cancellation we sent may have reached the provider. Only two things rule it out: the
+ * answer that it was never accepted, or the order read active once the request was surely over.
+ * An attempt that a read marked `failed` proves nothing by itself: it may still be on its way.
+ */
+export const cancelMayHaveArrived = (order: StandingOrder, attempts: ProviderAttempt[], policy: SubscriptionPolicy) =>
+  attempts.some((a) => {
+    if (a.operation !== 'cancel_order' || !order.attemptKeys.includes(a.id)) return false;
+    if (a.state === 'failed' && a.error && a.error.kind !== 'unknown_outcome') return false;
+    return order.missing || order.statusReadAtMs === null || order.statusReadAtMs <= a.sentAtMs + requestOverMs(policy);
+  });

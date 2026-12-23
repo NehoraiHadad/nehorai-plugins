@@ -1,6 +1,6 @@
 import { lastDeliveryId, nameAgreement, newAgreement, recordAgreementPage, resolveSale, saleDelivered, saleMayBeGranted, saleOf, stopFirstPage } from './agreements.js';
 import { attention } from './attention.js';
-import { available, checkoutRefusal, type HoldResult } from './holds.js';
+import { accepted, available, checkoutRefusal, type HoldResult } from './holds.js';
 import { closeUndelivered, finishBlocked, reportLateDelivery } from './delivery.js';
 import { manualRefunds, remindOperators } from './refunds.js';
 import { fullyReversed, normalizePayment, readPayment, type RefundHandlers } from './reversals.js';
@@ -329,24 +329,23 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     /** The provider's answers already decide these payments, and it tells of a return on no other channel. */
     async function decidedByReads(key: string, reader: GrantReader) {
       const fact = await reader.get('payment', key);
-      return fact && !manual(fact.account) ? fact : null;
+      return fact && !manual(fact.account) ? normalizePayment(fact) : null;
     }
 
     /** Run again inside the grant transaction. An open mark throws so the caller saves no refusal. */
     async function canGrant(key: string, reader: GrantReader = storage) {
       const plain = await decidedByReads(key, reader);
-      if (plain) return !fullyReversed(plain);
+      if (plain) return plain.succeeded && accepted(plain) && !fullyReversed(plain);
       const renewal = await reader.get('payment', key);
       if (renewal?.subscription && renewal.checkoutId === null) return saleMayBeGranted(normalizePayment(renewal), reader);
       const ctx = await proofContext(key, reader);
       if (!ctx) return false;
       const { fact, orderId, checkout } = ctx;
       if ((await reader.openReadMarks(fact.account, orderId)).length) throw Error('Order read in flight');
-      const d = fact.disposition;
       return (
         fact.succeeded &&
         available(fact) &&
-        (d.status === 'fulfilled' || (d.status === 'held' && d.hold.resolution?.action === 'fulfilled')) &&
+        accepted(fact) &&
         checkout.winningPaymentId === fact.payment.paymentId &&
         !checkout.readMarkClosed &&
         !(await hasReturnEvidence(reader, fact.account, orderId, fact.payment.paymentId))
@@ -449,14 +448,20 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       if (!before) return null;
       const checkout = await settleCheckout(before);
       const id = checkout.winningPaymentId;
-      const winner = id === null ? null : await readPayment(storage, paymentKey(checkout.account, id));
+      let winner = id === null ? null : await readPayment(storage, paymentKey(checkout.account, id));
       if (checkout.order.kind === 'subscription_first') {
         if (subscriptions && !byAgreement(checkout)) {
           const { checkOnReturn } = worker();
           await updateSubscriber(checkout.order.subjectId, async (s) => s && checkOnReturn(s));
         }
       }
-      const fulfilled = !!winner && !fullyReversed(winner) && (await delivered(checkout, winner));
+      let fulfilled = false;
+      if (winner) {
+        const granted = await delivered(checkout, winner);
+        // The money may have gone back while the grant ran.
+        winner = (await readPayment(storage, winner.id))!;
+        fulfilled = granted && !fullyReversed(winner);
+      }
       const capturing = await capturePending(storage, checkout);
       const agreement = byAgreement(checkout) ? ((await agreementOf(checkout))?.agreement ?? null) : null;
       return { checkout, fulfilled, state: settlementState({ checkout, winner, fulfilled, capturing, agreement }) };

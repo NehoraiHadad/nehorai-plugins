@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agreementProblem, agreementUndecided, createPayments, periodDelivery, stillRenews } from '../src/core/index.js';
+import { agreementProblem, agreementUndecided, canCancel, createPayments, periodDelivery, stillRenews } from '../src/core/index.js';
 import { DAY, HOUR, minute, paypal, plan, policy, world } from './fake-paypal.js';
 import { fixture } from './runtime-fixture.js';
 import { setup as sumit } from './subscription-runtime-fixture.js';
@@ -451,6 +451,42 @@ describe('ending', () => {
     expect(w.grants).toEqual(['paypal:M:S1', 'paypal:M:S2']);
     expect(w.cancels).toEqual([]);
     expect(await w.sub()).toMatchObject({ status: 'live', stop: null, agreement: { status: 'active', cancelAtMs: null } });
+  });
+
+  it('cancels an unpaid agreement although a charge made after the stop waits for its refund', async () => {
+    const w = world();
+    await w.live();
+    let late: { id: string } | undefined;
+    const commit = w.storage.commit.bind(w.storage);
+    w.storage.commit = async (records) => {
+      const written = await commit(records);
+      const stopped = records.some((r) => r.type === 'subscriber' && r.subscriptions[0].stop?.reason === 'unpaid');
+      if (written && stopped && !late) {
+        late = w.charge('I-1', { at: w.clock.ms });
+        await w.webhook('I-1');
+      }
+      return written;
+    };
+    await w.pass(50 * DAY, 6 * HOUR);
+    expect(late).toBeDefined();
+    expect((await w.fact(late!)).disposition).toMatchObject({ hold: { reason: 'late', resolution: null } });
+    expect(w.cancels).toEqual(['I-1']);
+    expect(await w.sub()).toMatchObject({ status: 'ended' });
+  });
+
+  it('lets a buyer cancel whatever may still charge them', async () => {
+    const w = world();
+    await w.subscribe();
+    expect(canCancel(await w.sub())).toBe(false);
+    w.approve('I-1').amountMinor = 700;
+    await w.webhook('I-1');
+    // The first charge is held for its amount, and PayPal keeps billing.
+    expect(await w.sub()).toMatchObject({ status: 'awaiting_first_payment' });
+    expect(canCancel(await w.sub())).toBe(true);
+    await w.runtime.requestCancel('buyer', 1, 'user', 'enough');
+    expect(canCancel(await w.sub())).toBe(false);
+    await w.pass(DAY);
+    expect(w.cancels).toEqual(['I-1']);
   });
 
   it('says a first payment was granted also when it took the owner to release it', async () => {

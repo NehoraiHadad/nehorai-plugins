@@ -1,6 +1,6 @@
 import { alertItem, observe } from './observe.js';
 import { planResume, refreshMethod, reviewItems, mustConfirmEnd } from './resume.js';
-import { activeBinding, blocksBillingClearance, cancelMayHaveArrived, hasUnexpectedOrders, observedIds, pastMayBill } from './order-review.js';
+import { activeBinding, blocksBillingClearance, cancelMayHaveArrived, hasUnexpectedOrders, observedIds, pastMayBill, requestOverMs } from './order-review.js';
 import { recurringMayBill } from '../types/provider-result.js';
 import { recordAnswer } from './checkout.js';
 import { newEffect } from './effects.js';
@@ -56,7 +56,7 @@ function begin(change: Change, sub: Subscription, now: number, policy: Subscript
   const sendBy = now + 60_000;
   if (create) {
     order.state = 'creating';
-    order.quietAfterMs = sendBy + policy.requestTimeoutMs + policy.maxRunMs;
+    order.quietAfterMs = now + requestOverMs(policy);
     order.nextReadAtMs = sendBy;
   } else order.nextReadAtMs = now;
   const attempt: ProviderAttempt = {
@@ -150,7 +150,7 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
         relistFromMs = Math.min(relistFromMs ?? now, created.sentAtMs);
       }
       if (list || order.nextReadAtMs! <= now) scheduleRead(order, now);
-      if (activeBinding(order) && stoppedUnpaid(s, sub) && !cancelMayHaveArrived(order, read.attempts)) {
+      if (activeBinding(order) && stoppedUnpaid(s, sub) && !cancelMayHaveArrived(order, read.attempts, policy)) {
         withdrawUnpaid(s, sub);
         // A renewal charged before the stop turned up. Whether the stop still holds is not known yet.
         if (sub.stop && read.payments.undecidedSequences.includes(sub.sequence)) order.retryAtMs = Math.max(order.retryAtMs ?? 0, now + HOUR);

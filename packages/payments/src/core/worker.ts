@@ -148,7 +148,7 @@ function standingOrders(
     if (!create && paidAfterAll(current, sub)) {
       // A renewal was found after the unpaid stop was recorded. Nothing was sent, so the stop is taken back.
       const earlier = await Promise.all(sub.order!.attemptKeys.filter((id) => id !== attempt.id).map(async (id) => (await storage.get('attempt', id))!));
-      if (!cancelMayHaveArrived(sub.order!, earlier)) {
+      if (!cancelMayHaveArrived(sub.order!, earlier, policy)) {
         await storage.commit([recordAnswer(attempt, providerError('not_sent', 'A renewal was found'), now())]);
         return check((await storage.get('subscriber', subjectId))!);
       }

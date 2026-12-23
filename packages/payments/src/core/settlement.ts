@@ -1,5 +1,6 @@
 import { hasUndecidedPayment } from './decide.js';
 import type { Checkout, PaymentFact } from './records.js';
+import { fullyReversed } from './reversals.js';
 import type { Agreement } from './subscriptions.js';
 
 /**
@@ -7,7 +8,7 @@ import type { Agreement } from './subscriptions.js';
  * - `open`: the page may still be paid, and a whole read shows no payment.
  * - `unreachable`: the provider could not be read whole just now. Nothing is concluded.
  * - `confirming`: money may have moved. Never offer to pay again.
- * - `held`: a payment waits for a person, or goes back.
+ * - `held`: a payment waits for a person, goes back, or went back.
  * - `paid`: paid and delivered.
  * - `unpaid`: closed without a payment.
  */
@@ -34,7 +35,7 @@ const refused = (fact: PaymentFact | null) => fact?.disposition.status === 'held
 
 export function settlementState({ checkout, winner, fulfilled, capturing, agreement }: Seen): SettlementState {
   if (fulfilled) return 'paid';
-  if (refused(winner)) return 'held';
+  if (refused(winner) || (winner && fullyReversed(winner))) return 'held';
   if (checkout.state === 'paid' || hasUndecidedPayment(checkout)) return 'confirming';
   if (checkout.closedReason === 'held' || [...checkout.payments, ...(agreement?.sales ?? [])].some((seen) => seen.decision === 'held')) return 'held';
   if (checkout.state === 'closed') return 'unpaid';
