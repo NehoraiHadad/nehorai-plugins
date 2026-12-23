@@ -14,7 +14,7 @@
 import { closeEffect } from './decide.js';
 import { cancelCheckout, recordPage, type OpenedPage } from './checkout.js';
 import type { MutationResult } from '../types/provider-result.js';
-import { agreementEnded, agreementMayBill } from './order-review.js';
+import { agreementEnded, agreementMayBill, deliveryPending } from './order-review.js';
 import { alertEffect, newEffect } from './effects.js';
 import { alert, due, edit, owe, publish, stop, type Change } from './lifecycle.js';
 import { DAY, HOUR } from './periods.js';
@@ -92,7 +92,13 @@ function saleEnd(sales: AgreementSale[], index: number, read: AgreementRead, rea
   return fits ? next : calendar;
 }
 
-const otherPurchases = (s: Subscriber, sub: Subscription) => s.subscriptions.filter((other) => other.sequence > sub.sequence && other.endedReason !== 'not_paid');
+/** Subscriptions this one would run beside, or was replaced by. An older one counts too: pages may be found paid in any order. */
+const otherPurchases = (s: Subscriber, sub: Subscription) =>
+  s.subscriptions.filter(
+    (other) =>
+      other.sequence !== sub.sequence &&
+      (other.status === 'live' || deliveryPending(other) || (other.sequence > sub.sequence && other.endedReason !== 'not_paid'))
+  );
 
 /** Charged after the subscription was stopped, after its page expired unpaid, or replaced since. */
 function tooLate(s: Subscriber, sub: Subscription, atMs: number) {
@@ -193,9 +199,9 @@ function decideSales(change: Change, sub: Subscription, ctx: AgreementContext): 
   for (const [index, sale] of sales.entries()) {
     if (settled(sale)) continue;
     if (sale.decision !== null) break;
-    const newer = otherPurchases(s, sub);
+    const others = otherPurchases(s, sub);
     // Whether a newer purchase replaces this one is known once its page is paid or closed.
-    if (sub.status === 'ended' && newer.some((other) => other.status === 'awaiting_first_payment')) break;
+    if (sub.status === 'ended' && others.some((other) => other.status === 'awaiting_first_payment')) break;
     if (tooLate(s, sub, sale.atMs)) {
       holdSale(change, sub, sale, index, 'late', 'charged after the subscription ended', now);
       owe(change, sub, paymentKey(accountOf(s, sub), sale.id), 'refund', 'late agreement sale', now, sale.id);
@@ -342,6 +348,16 @@ export function recordAgreementPage(
   return { url, change };
 }
 
+/** The provider named the agreement before our own create answer was stored, or that answer was lost. */
+export function nameAgreement(before: Subscriber, sequence: number, id: string, now: number, policy: SubscriptionPolicy): Change {
+  const change = edit(before);
+  const sub = change.subscriber.subscriptions[sequence - 1];
+  sub.agreement!.id = id;
+  sub.agreement!.closedAtMs = null;
+  finishAgreement(change, sub, now, policy);
+  return change;
+}
+
 function endUnpaidPage(change: Change, sub: Subscription, page: Checkout, { readAtMs, now }: AgreementContext) {
   const agreement = sub.agreement!;
   if (agreement.sales.length) {
@@ -484,7 +500,7 @@ export function grantableSale(subscriber: Subscriber | null | undefined, fact: P
   const hold = fact.disposition.status === 'held' ? fact.disposition.hold : null;
   if (!found || !hold || hold.resolution || found.sale.decision !== 'held' || hold.reason === 'late' || subscriber!.erasedAtMs !== null) return null;
   const { sub, sale } = found;
-  // It would run beside the newer one.
+  // It would run beside the other one.
   if (otherPurchases(subscriber!, sub).length) return null;
   return sale.status === 'completed' && sale.refundSeenAtMs === null && !priceMismatch(fact.payment, sub.plan) && !fact.disputedMinor && !reversedMinor(fact) ? found : null;
 }

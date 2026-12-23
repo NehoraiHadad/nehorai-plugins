@@ -1,4 +1,4 @@
-import { newAgreement, recordAgreementPage, resolveSale, saleDelivered, saleMayBeGranted, saleOf, stopFirstPage } from './agreements.js';
+import { nameAgreement, newAgreement, recordAgreementPage, resolveSale, saleDelivered, saleMayBeGranted, saleOf, stopFirstPage } from './agreements.js';
 import { attention } from './attention.js';
 import { available, checkoutRefusal, type HoldResult } from './holds.js';
 import { closeUndelivered, finishBlocked, reportLateDelivery } from './delivery.js';
@@ -265,6 +265,23 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     async function observeReference(reference: unknown, account: ProviderAccount, orderId: string) {
       const c = await boundCheckout(reference, account, orderId);
       return c ? settle(c.id) : null;
+    }
+
+    /**
+     * The provider says an agreement under our reference changed. Its id is stored first when our own create
+     * answer has not named it. Null when the reference is not ours or already has another agreement.
+     */
+    async function observeAgreement(reference: unknown, account: ProviderAccount, agreementId: string) {
+      const id = parseCheckoutReference(app, reference);
+      const c = id && (await storage.get('checkout', id));
+      if (!c || !agreementId || !byAgreement(c) || accountId(c.account) !== accountId(account)) return null;
+      for (let i = 0; i < MAX_ATTEMPTS; i++) {
+        const found = await agreementOf(c);
+        if (found?.agreement.id === agreementId) return settle(c.id);
+        if (!found || found.agreement.id !== null) return null;
+        await storage.commit(nameAgreement(found.subscriber, found.sub.sequence, agreementId, now(), subscriptions!.policy).writes);
+      }
+      throw new Error(`Could not name the agreement of ${c.id}`);
     }
 
     async function approveReference(reference: unknown, account: ProviderAccount, orderId: string) {
@@ -754,6 +771,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       refunds,
       approveReference,
       observeReference,
+      observeAgreement,
       notCaptured,
       canGrant,
       confirmCapture,

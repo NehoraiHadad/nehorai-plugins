@@ -100,6 +100,24 @@ describe('first payment', () => {
     expect((await w.subscriber()).owed).toMatchObject([{ kind: 'refund', paymentKey: key(sale) }]);
   });
 
+  it('learns the agreement from the provider when our own answer is late or lost', async () => {
+    for (const lost of [false, true]) {
+      const w = world();
+      w.state.loseCreate = lost;
+      w.state.beforeAnswer = async () => {
+        const { reference } = w.agreements.get('I-1')!;
+        expect(await w.runtime.observeAgreement(reference, { ...paypal, merchantAccount: 'other' }, 'I-1')).toBeNull();
+        expect(await w.runtime.observeAgreement(reference, paypal, 'I-1')).not.toBeNull();
+        expect(await w.runtime.observeAgreement(reference, paypal, 'I-9')).toBeNull();
+      };
+      expect((await w.subscribe()).status === 'redirect').toBe(!lost);
+      expect(await w.sub()).toMatchObject({ status: 'awaiting_first_payment', stop: null, agreement: { id: 'I-1' } });
+      await w.pass(4 * HOUR);
+      expect(await w.sub()).toMatchObject({ status: 'ended', endedReason: 'not_paid', agreement: { id: 'I-1', closedAtMs: null } });
+      expect(w.alerts).toEqual([]);
+    }
+  });
+
   it('ends a page whose answer was lost', async () => {
     const w = world();
     w.state.loseCreate = true;
@@ -492,6 +510,64 @@ describe('reviewed races and boundaries', () => {
     await w.webhook('I-1');
     expect(second).toEqual({ status: 'checking' });
     expect((await w.subscriber()).subscriptions).toMatchObject([{ status: 'live' }]);
+  });
+
+  /** Two pages closed as unpaid. Both were approved in time, and PayPal shows it only now. */
+  async function twoLateFinds() {
+    const w = world();
+    await w.subscribe();
+    await w.pass(4 * HOUR);
+    await w.subscribe();
+    await w.pass(4 * HOUR);
+    return { w, a: w.approve('I-1', w.start + HOUR), b: w.approve('I-2', w.start + 5 * HOUR) };
+  }
+  /** Run something between the decision to grant a sale and its delivery. */
+  function beforeDelivery(w: ReturnType<typeof world>, sale: { id: string }, act: () => Promise<unknown>) {
+    const commit = w.storage.commit.bind(w.storage);
+    const seen = { result: undefined as unknown };
+    let done = false;
+    w.storage.commit = async (records) => {
+      const written = await commit(records);
+      if (written && !done && records.some((r) => r.type === 'effect' && r.id === `period_paid:${key(sale)}`)) {
+        done = true;
+        seen.result = await act();
+      }
+      return written;
+    };
+    return seen;
+  }
+
+  it.each([
+    ['the newer is found first', 'I-2', 'I-1', false],
+    ['the newer is still being delivered', 'I-2', 'I-1', true],
+    ['the older is found first', 'I-1', 'I-2', false],
+    ['the older is still being delivered', 'I-1', 'I-2', true],
+  ])('starts one subscription when two closed pages were paid in time and %s', async (_, first, second, between) => {
+    const { w, a, b } = await twoLateFinds();
+    const [won, late] = first === 'I-1' ? [a, b] : [b, a];
+    if (between) beforeDelivery(w, won, () => w.webhook(second));
+    await w.webhook(first);
+    await w.webhook(second);
+    expect(w.grants).toEqual([key(won)]);
+    expect((await w.subscriber()).subscriptions.map((s) => s.status).sort()).toEqual(['ended', 'live']);
+    expect((await w.fact(late)).disposition).toMatchObject({ hold: { reason: 'late' } });
+    expect((await w.subscriber()).owed).toMatchObject([{ kind: 'refund', paymentKey: key(late) }]);
+  });
+
+  it.each([true, false])('does not let the owner release a held sale beside another one (during its delivery=%s)', async (between) => {
+    for (const [held, other] of [['I-1', 'I-2'], ['I-2', 'I-1']]) {
+      const { w, a, b } = await twoLateFinds();
+      const [sale, won] = held === 'I-1' ? [a, b] : [b, a];
+      w.state.block = key(sale);
+      await w.webhook(held);
+      w.state.block = '';
+      expect((await w.fact(sale)).disposition).toMatchObject({ hold: { reason: 'blocked' } });
+      const release = () => w.runtime.resolveHold({ paymentKey: key(sale), action: 'fulfilled', ...owner });
+      const seen = between ? beforeDelivery(w, won, release) : { result: undefined };
+      await w.webhook(other);
+      expect(between ? seen.result : await release()).toMatchObject({ ok: false });
+      expect(w.grants).toEqual([key(won)]);
+    }
   });
 
   it('does not let the owner revive an old subscription beside a newer one', async () => {

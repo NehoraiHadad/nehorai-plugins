@@ -17,10 +17,12 @@ export function pastMayBill(s: Subscriber, sub: Subscription, now: number) {
     (o.quietAfterMs !== null && now <= o.quietAfterMs)) ?? false;
 }
 
+/** A granted sale the app has not answered for yet. It will bring its subscription back, whatever its status says now. */
+export const deliveryPending = ({ agreement }: Subscription) => agreement?.sales.some((sale) => sale.decision === 'granted' && !sale.delivered) ?? false;
+
 export function blocksBillingClearance(subscriber: Subscriber, sub: Subscription, now: number) {
   if (pastMayBill(subscriber, sub, now)) return true;
-  // A sale on its way to the app will bring this subscription back.
-  if (sub.agreement?.sales.some((sale) => sale.decision === 'granted' && !sale.delivered)) return true;
+  if (deliveryPending(sub)) return true;
   const order = sub.order;
   if (!order) return false;
   if (order.state === 'exists' || order.state === 'creating' || order.state === 'wanted') return true;
