@@ -1,5 +1,15 @@
 # @nehorai/payments-sumit
 
+## 0.17.5
+
+### Patch Changes
+
+- ffc6680: A standing order that the customer canceled at SUMIT is reported with `canceledBy: 'customer'`.
+- Updated dependencies [ffc6680]
+- Updated dependencies [ffc6680]
+- Updated dependencies [ffc6680]
+  - @nehorai/payments@0.15.0
+
 ## 0.17.4
 
 ### Patch Changes

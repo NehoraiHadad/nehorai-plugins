@@ -1,5 +1,46 @@
 # @nehorai/payments
 
+## 0.15.0
+
+### Minor Changes
+
+- ffc6680: Subscriptions that the provider bills by itself (PayPal agreements), beside the standing orders we send.
+  
+  `subscriptions.providers` takes a list: at most one `standing_order` source and any number of `agreement`
+  sources. `subscribe` takes an optional `account`; a subject still has one live or pending subscription in all.
+  Each read of an agreement decides its sales in the order they were charged. Access advances only from delivered
+  sales, a returned payment is never granted, and a cancellation counts only once a read shows it.
+  When two closed pages were both paid in time, the first one found wins and the other is held for a refund.
+  `observeAgreement(reference, account, agreementId)` is for webhooks: it stores the agreement if our own create answer
+  has not named it, then reads it.
+  A subscription stopped for non-payment goes on when a renewal charged before the stop is found before any
+  cancellation was sent, for a standing order and an agreement alike.
+  The single `{ provider, account, salesEnabled }` form is unchanged.
+  
+  `periodPaid` now receives `periodEndMs` and `admittedAtMs`, for every subscription.
+- ffc6680: The core answers what apps used to work out for themselves.
+  
+  - `Settlement.state` says what a return page shows (`open`, `unreachable`, `confirming`, `held`, `paid`, `unpaid`) for
+    every provider and kind of order. It replaces `Settlement.capturing`.
+  - `confirmCapture` and `canGrant` answer for a payment of every provider, so a handler asks them before each new grant
+    and names no provider. `returnReported(paymentKey, reader)` says whether the provider told of money going back.
+  - `subscriberProblems(reader, subscriber, nowMs)` lists the orders and agreements a person must look at, and
+    `isSubscriberProblem(alert)` says which alerts belong in that queue.
+  - `periodDelivery(reader, paymentKey)`, which replaces `lastDeliveryId`, `canCancel(sub)`, `stillRenews(sub)`, `agreementUndecided(agreement, sinceMs)`,
+    `agreementProblem(agreement)`, `stopCause(stop)`, `stoppedAtMs(stop)`, `refundRecordable(fact)` and
+    `chargebackRecordable(fact, reversals)`.
+  - `RecurringItem.canceledBy: 'customer'` is how an adapter says that the customer canceled at the provider. The stop is
+    recorded as `customer_at_provider`. Stops stored as `customer_at_sumit` are still read.
+  - A PayPal page may be opened for any kind of one-time order, not only `credit_pack`.
+- ffc6680: A subscriber may hold subscriptions on several provider accounts.
+  
+  - `Subscription.account` names the account each new subscription is billed on. Older records have none: the
+    subscriber's own account applies (`accountOf`). No backfill is needed.
+  - `subscribersByCustomer(account, customerId)` matches the account and the customer of the same subscription. Before, it
+    compared the account of the subscriber's first purchase, so a renewal on any other account was never found. Custom
+    storage implementations must do the same (`hasCustomer`); the conformance suite checks it.
+  - Postgres: apply `sql/0006_payments_subscription_accounts.sql` after 0002. Firestore needs no change of indexes or data.
+
 ## 0.14.0
 
 ### Minor Changes
