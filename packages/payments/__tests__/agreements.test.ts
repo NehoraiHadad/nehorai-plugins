@@ -805,6 +805,60 @@ describe('reviewed races and boundaries', () => {
     expect(w.reversals).toEqual([key(sale)]);
   });
 
+  /** The app granted, its answer was lost, and the whole sale is booked as refunded before the retry. */
+  async function refundedBeforeTheRetry(w: ReturnType<typeof world>, sale: { id: string }, granted: number) {
+    const commit = w.storage.commit.bind(w.storage);
+    let lost = false;
+    w.storage.commit = async (records) => {
+      if (!lost && records.some((r) => r.type === 'effect' && r.task.kind === 'period_paid' && r.doneAtMs !== null)) {
+        lost = true;
+        throw Error('crash');
+      }
+      return commit(records);
+    };
+    await w.webhook('I-1').catch(() => {});
+    expect(w.grants).toHaveLength(granted);
+    expect(await booked(w, sale, (await w.fact(sale)).version)).toMatchObject({ ok: true });
+    const at = w.clock.ms;
+    await w.pass(3 * HOUR);
+    expect(w.reversals).toEqual([key(sale)]);
+    expect(w.entitled.at(-1)).toBe(at);
+    await w.pass(DAY);
+    expect(w.cancels).toEqual(['I-1']);
+    expect(w.grants).toHaveLength(granted);
+    expect(await w.sub()).toMatchObject({ status: 'ended', stop: { reason: 'reversed' } });
+    expect((await w.sub()).agreement!.sales.at(-1)).toMatchObject({ decision: 'granted', delivered: true });
+  }
+
+  it('takes the access back when a first grant is refunded before its answer arrived', async () => {
+    const w = world();
+    await w.subscribe();
+    await refundedBeforeTheRetry(w, w.approve('I-1'), 1);
+  });
+
+  it('takes the access back when a renewal grant is refunded before its answer arrived', async () => {
+    const w = world();
+    await w.live();
+    w.clock.ms = w.month(w.start);
+    await refundedBeforeTheRetry(w, w.charge('I-1'), 2);
+  });
+
+  it('grants nothing when the refund is booked before the app was ever asked', async () => {
+    const w = world();
+    await w.subscribe();
+    const sale = w.approve('I-1');
+    const { periodPaid } = w.handlers;
+    w.handlers.periodPaid = async () => { throw Error('down'); };
+    await w.webhook('I-1').catch(() => {});
+    expect(await booked(w, sale, (await w.fact(sale)).version)).toMatchObject({ ok: true });
+    w.handlers.periodPaid = periodPaid;
+    await w.pass(DAY);
+    expect(w.grants).toEqual([]);
+    expect(w.entitled).toEqual([]);
+    expect(w.cancels).toEqual(['I-1']);
+    expect((await w.sub()).agreement!.sales[0]).toMatchObject({ decision: 'refunded', delivered: false });
+  });
+
   it('cancels an abandoned link used much later before it can charge twice', async () => {
     const w = world();
     await w.subscribe();
