@@ -93,81 +93,32 @@ All PayPal behaviour lives behind `kind: 'agreement'`. Every SUMIT code path kee
 manual account in `subscriptions.providers` only with `kind: 'agreement'`. `requestRefund`/`claimRefund` stay refused;
 refunds of subscription sales are booked on the desk (`recordExternalRefund`/`recordChargeback`, keyed by sale id).
 
-### 4.3 The agreement record and its checkout
+### 4.3 The agreement, as built
 
-New `Subscription.agreement` (agreement subscriptions only):
+This replaces the first draft's separate cycle, page and queue machinery (its history is in §10 and §11).
 
-```
-agreement: {
-  id: string | null            // I-…, stored as soon as any answer names it (identity, not capture)
-  state: 'creating' | 'awaiting_approval' | 'approved' | 'active' | 'suspended' | 'cancelled' | 'expired'
-         | 'abandoned_pending'  // checkout closed while PayPal may still accept the approval
-  approvalDeadlineMs: number    // page expiry; after it, abandoned_pending until a read proves it can no longer bill
-  approvalObservedAtMs: number | null  // when we first SAW approval; never used as the approval time
-  firstSale: { saleId, atMs } | null    // cycle 0's sale; its PayPal timestamp is the approval anchor (V2)
-  firstChargeDueMs: number | null       // the page deadline while unapproved; start_time if one is set
-  sales: Record<saleId, { atMs, amountMinor, currency, status, seenRefundedAtMs? }>  // every sale ever read
-  cycleDecisions: Array<{ index, decision: 'granted' | 'held' | 'refunded' | 'dismissed', saleId, atMs, by? }>
-  cycles: Array<{ index, startMs, endMs | null, saleId | null }>  // learned boundaries, append-only (§4.4)
-  lastReadMs, nextReadMs
-}
-```
+- `Subscription.agreement` (`core/subscriptions.ts`) holds the agreement id, its last status with PayPal's own time,
+  and every sale ever read with one decision each.
+- **One read, one decision.** `readAgreement` returns the status and the whole sale history. `applyAgreementRead`
+  (`core/agreements.ts`, pure) decides everything from it: the first page, the periods, the end and the next look.
+  The checkout sweep and the renewal queue never decide an agreement's money. A partial history is a failed read.
+- **Identity is separate from capture.** An `I-…` named by any answer or webhook is stored, also on a closed page.
+- **Lateness uses PayPal's timestamps**, never the time we noticed. A sale charged before the page deadline completes
+  the purchase whenever it is seen. One charged after it, or after a stop, is held `late` with a refund task.
+- **First charge** (D-PS4): due + 24 h, decided only on a read taken at least 6 h after the due time.
+- **Cancel does not decide money.** It ends future billing and counts only when a later read shows it.
+- **An unapproved agreement cannot be cancelled** (P5: 404). It is followed at growing intervals, and cancelled if the
+  buyer approves the old link. It does not block a new purchase. An erasure waits until it is closed.
+- **A 404 is believed only before approval.** An approved agreement does not vanish, and another account's
+  credentials look exactly the same. It is reported as unreadable, and nothing is concluded.
 
-- **Identity is separate from capture** (`runtime.ts:417` drops `providerOrderId` without `prepareCapture`;
-  `checkout.ts:142` loses ids on a late answer). The create answer's `I-…` is written to the attempt **and** to
-  `sub.agreement.id` even when the checkout is already closed; a late id on a closed checkout moves the agreement to
-  `abandoned_pending` and is followed (below), never dropped.
-- **Sale ownership.** The checkout decides only the agreement's **first charged sale** (cycle 0). Every other sale of
-  the agreement belongs to the period path (§4.4). `observe(checkout)` therefore returns only cycle-0 evidence; a
-  renewal sale is never seen by the checkout path, so it can never become a checkout `duplicate`
-  (`decide.ts:255` + `renewal.ts:87`).
-- **Approval time is PayPal's, never ours.** With `SUBSCRIBE_NOW` the first charge happens at approval (V2), so the
-  cycle-0 sale's PayPal timestamp is the approval anchor. When we first *observe* approval only records when we knew;
-  it never decides lateness.
-- **Deadlines are separate.**
-  - Approval: the page's own expiry. With no cycle-0 sale and no approval seen by then → checkout `abandoned`,
-    agreement `abandoned_pending`. A cycle-0 sale found later is judged by **its own timestamp**: charged before the
-    page deadline → the purchase completes normally, whenever we see it; charged after → `late` (below).
-  - First charge: due at `firstChargeDueMs`; N11 deadline = `firstChargeDueMs + 24 h`. Only past it, with the
-    agreement `ACTIVE` and no cycle-0 sale in a read **taken at least 6 h after `firstChargeDueMs`** (V6 lag), the
-    core sends one `cancelOrder` and the checkout ends `checkout_abandoned`.
-- **Cancel does not decide money.** `CANCELLED` (buyer, us, or PayPal) ends future billing only. A sale charged before
-  the cancel is still searched for (full-history reads for `endUnpaidAfterDays` after the cancel) and, if it is
-  cycle 0, completes the purchase for the period it paid; it is never held as `late` because of the cancel.
-- **`abandoned_pending`.** PayPal documents `/cancel` for ACTIVE/SUSPENDED only; an APPROVAL_PENDING agreement may
-  not be cancellable (P5). The core keeps the agreement linked and reads it daily, **each read with the full
-  transaction history**. If it turns `ACTIVE` (the buyer approved an old link) the core cancels it. Any sale found
-  under it, whatever the agreement status at read time (it may already be `CANCELLED` again), is held `late` with a
-  refund task for the owner, and alerted. It is closed only when a read shows `CANCELLED`/`EXPIRED` (or PayPal no
-  longer knows it, P5) **and** a full-history read taken ≥ 6 h after that status time shows no sale (V6). It never blocks a new purchase: an abandoned_pending agreement is not "live or pending".
-  `provider_quiet` (erasure) waits for it to be closed.
+### 4.4 Periods and their order
 
-### 4.4 Cycles and periods: learned from PayPal, ordered by time
-
-The core calendar would hold valid PayPal renewals (V3 and P6). The first draft's "sequential index + paidAt +
-interval" rule broke on retries (a sale on 11 Feb for the 1 Feb cycle shifted the next expected date) and on
-processing order (`duePending` sorts by document id). Replaced by:
-
-- **Cycle boundaries come from PayPal reads**, never from charge times. Each agreement read gives
-  `billing_info.cycle_executions[].cycles_completed` and `next_billing_time`. When a read shows `cycles_completed = k`
-  with `next_billing_time = T`, cycle `k` (0-based) starts at `T` if not yet known; cycle 0 starts at the approval.
-  Learned boundaries are append-only and survive cancellation. A cycle's end is the next cycle's start; the last
-  cycle's end is the latest `next_billing_time`, or unknown.
-- **Sales are attributed by time order over the full history.** Every read lists the agreement's transactions from
-  the agreement start to now (a few rows a year), keeps charged sales (`COMPLETED`, `REFUNDED`,
-  `PARTIALLY_REFUNDED`), sorts them by `time`, then id. The *k*-th charged sale is cycle *k*'s sale. This holds with
-  `auto_bill_outstanding: false` (D10): a cycle has at most one successful charge; retries stop after one succeeds.
-  A read where charged sales exceed `cycles_completed` holds the extra sales `unclear` (alert).
-- **Decision is per agreement, in time order, atomically.** Rows are not decided one by one from `duePending`: one
-  agreement read produces the full ordered list and one transaction admits the next undecided cycles in order. A
-  cycle whose sale is not yet visible (lag) stops the walk; later sales wait (no index is ever skipped).
-- A cycle's period is granted only when: its sale is in the list as `COMPLETED`, the amount and currency equal the
-  frozen terms, the sale id is new (`period_paid:<paymentKey>`), and the grant guard passes (§4.5).
-  `paidEndMs` = that cycle's learned end. A read's `next_billing_time` is attached to cycle *k* **only** when the
-  same read shows `cycles_completed = k + 1` (it is then exactly cycle *k*'s end). When a cycle's end was never
-  observed (an outage spanned it, or the agreement is cancelled), its end is the cycle's learned start plus the plan
-  interval in PayPal's own date rule (P6 fixes the month-end rule; until then a start on day 29–31 holds the cycle for
-  the owner instead of guessing). Never the current `next_billing_time` for an older cycle.
+- Sales are taken in PayPal's time order, and the next one is admitted only after the previous one is settled
+  (delivered, refunded or dismissed). Access advances only from delivered sales.
+- A period ends when the next sale was charged. The newest one ends at `next_billing_time`, when the same read counts
+  exactly the known sales in `cycles_completed` and the date is within one interval. Otherwise it is one plan interval.
+- Amount and currency must equal the frozen terms, and the grant guard (§4.5) must pass.
 
 ### 4.5 Grant guard (blocker 1)
 
@@ -241,17 +192,12 @@ Entitlement follows granted cycles only; a `refunded`/`dismissed` cycle gives no
 
 ### 4.11 Ordered delivery
 
-Admission is ordered (§4.4), but `period_paid` effects with equal due times are dispatched by document id
-(`payments-firestore/src/index.ts:255`), and the app handler refuses an older grant after a newer one
-(`superseded`). For agreement periods, cycle *k*'s `period_paid` effect carries `after: period_paid:<sale of k−1>`;
-the effect runner leaves it waiting until that predecessor is done (or its cycle is `refunded`/`dismissed`). Two
-workers cannot reorder them: the claim of an effect re-checks the predecessor inside the claim transaction. SUMIT
-effects carry no `after` and are dispatched exactly as today.
+No ordering exists between effects: §4.4 creates a sale's `period_paid` effect only after the previous sale is settled.
 
 ## 5. PayPal adapter (`@nehorai/payments-paypal`)
 
 - One adapter per merchant (§4.1): packs unchanged; `subscription_first` creates the agreement.
-- **Catalog**: one product per app; one plan per `(environment, merchant, app, planId, priceVersion, currency)`,
+- **Catalog**: one product per app; one plan per `(environment, merchant, app, planId, amount, currency)`,
   created on demand with `PayPal-Request-Id = sha256` of that full identity, stored by the app under the same key.
   Before an approval link is returned the adapter reads the plan and checks price, currency, interval,
   `total_cycles 0`, `auto_bill_outstanding false`; a mismatch refuses the checkout. A price change makes a new plan;
@@ -259,9 +205,11 @@ effects carry no `after` and are dispatched exactly as today.
   Plan settings: `MONTH×1`, `total_cycles 0`, `auto_bill_outstanding false` (D10), `payment_failure_threshold 1`,
   no setup fee.
 - **Create**: `POST /v1/billing/subscriptions`, `custom_id` = checkout reference (N9), request id = sha256(account,
-  'create', reference), `SUBSCRIBE_NOW`, `NO_SHIPPING`, locale, return/cancel URLs.
-- **Reads**: `readOrder(id)` = `GET /subscriptions/{id}`; `listOrderPayments(id)` = full history
-  `/transactions?start_time=<agreement create − 1 d>&end_time=<now>`.
+  'create', reference), `SUBSCRIBE_NOW`, `NO_SHIPPING`, locale, return/cancel URLs. **Never sent twice:** in the
+  sandbox (2026-12-23) a repeated request id returned the same product and plan, but a second agreement. After a lost
+  answer the page closes unpaid. Nobody received that agreement's approval link, so it cannot be charged.
+- **Reads**: `readAgreement(id)` = `GET /subscriptions/{id}?fields=plan` (the plan gives the interval), then the full
+  history `/transactions?start_time=<agreement create − 1 d>&end_time=<now>`, over every page.
 - **Webhook**: verify as today; `BILLING.SUBSCRIPTION.*` and `PAYMENT.SALE.COMPLETED/PENDING/DENIED` → locate the
   subscription by agreement id or `custom` and schedule an immediate read; `PAYMENT.SALE.REFUNDED/REVERSED` and
   disputes on a sale → `ingestProviderEvent` with `captureId = saleId` (desk + grant guard); an unknown agreement →

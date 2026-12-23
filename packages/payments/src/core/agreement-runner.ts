@@ -70,10 +70,15 @@ export function agreementRunner(
     }
     onRead?.(account);
     const read = result.value;
-    await update(subjectId, sequence, async (latest, checkout) =>
-      applyAgreementRead(latest, { sequence, checkout, read, readAtMs, now: now(), policy, ...(await known(account, latest, sequence, read)) })
-    );
-    return true;
+    let concluded = true;
+    await update(subjectId, sequence, async (latest, checkout) => {
+      const { status } = latest.subscriptions[sequence - 1].agreement!;
+      // An agreement that was approved does not vanish. Another account's credentials look exactly like this.
+      concluded = read.status !== 'missing' || status === 'approval_pending' || status === 'missing';
+      if (!concluded) return agreementUnreadable(latest, sequence, `Agreement ${id} is not known to the provider`, now());
+      return applyAgreementRead(latest, { sequence, checkout, read, readAtMs, now: now(), policy, ...(await known(account, latest, sequence, read)) });
+    });
+    return concluded;
   }
 
   async function cancel(subjectId: string, sequence: number) {

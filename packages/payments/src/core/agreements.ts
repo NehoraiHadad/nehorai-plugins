@@ -337,6 +337,7 @@ function endUnpaidPage(change: Change, sub: Subscription, page: Checkout, { read
 export function finishAgreement(change: Change, sub: Subscription, now: number, policy: SubscriptionPolicy) {
   const agreement = sub.agreement!;
   if (agreementMayBill(agreement)) {
+    agreement.closedAtMs = null;
     if (sub.stop || sub.status === 'ended') agreement.cancelAtMs ??= now;
   } else agreement.cancelAtMs = null;
   const ended = sub.status === 'ended';

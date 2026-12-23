@@ -108,6 +108,9 @@ interface RawResult {
   data: unknown;
 }
 
+/** One answered call, or why there is no answer. `sent` tells whether PayPal may have acted. */
+export type PaypalExchange = RawResult | { sent: boolean; message: string };
+
 export class PaypalProvider
   implements IPaymentProvider, ISubscriptionProvider
 {
@@ -117,6 +120,7 @@ export class PaypalProvider
   readonly supportsSplitPayments = false;
 
   get webhookId() { return this.config.webhookId; }
+  get environment() { return this.config.environment; }
 
   private readonly config: PaypalProviderConfig;
   private readonly baseUrl: string;
@@ -1023,13 +1027,26 @@ export class PaypalProvider
   // Helpers
   // ==========================================================================
 
+  /** A call that never throws and tells a request that never left from an answer that was lost. */
+  async exchange(method: 'GET' | 'POST', path: string, options: { body?: unknown; idempotencyKey?: string } = {}): Promise<PaypalExchange> {
+    let sent = false;
+    try {
+      await this.getAccessToken();
+      sent = true;
+      return await this.request(method, path, { ...options, timeoutMs: 20_000 });
+    } catch (error) {
+      return { sent, message: error instanceof Error ? error.message : 'PayPal did not answer' };
+    }
+  }
+
   private async request(
     method: 'GET' | 'POST',
     path: string,
-    options: { body?: unknown; idempotencyKey?: string; capture?:boolean } = {}
+    options: { body?: unknown; idempotencyKey?: string; capture?:boolean; timeoutMs?: number } = {}
   ): Promise<RawResult> {
     const token = await this.getAccessToken();
-    const signal = options.capture ? AbortSignal.timeout(60_000) : undefined;
+    const timeoutMs = options.capture ? 60_000 : options.timeoutMs;
+    const signal = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',

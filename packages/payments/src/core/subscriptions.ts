@@ -1,4 +1,4 @@
-import type { Listing, ProviderResult, ReadResult, RecurringStatus } from '../types/provider-result.js';
+import type { Listing, MutationResult, ProviderResult, ReadResult, RecurringStatus } from '../types/provider-result.js';
 import type { Order, ProviderAccount, ProviderPayment, SeenPayment, Shown } from './records.js';
 import type { PaymentsStorage } from './storage.js';
 
@@ -138,7 +138,7 @@ export interface AgreementProvider {
   /** Read the state first and then the whole sale history. A partial history is a failed read. */
   readAgreement(id: string): Promise<ReadResult<AgreementRead>>;
   /** One send only. Success means accepted: a later read confirms it. */
-  cancelAgreement(id: string, reason: string): Promise<OrderResult<Record<string, string>>>;
+  cancelAgreement(id: string, reason: string): Promise<MutationResult<Record<string, string>>>;
 }
 
 export interface Owed {

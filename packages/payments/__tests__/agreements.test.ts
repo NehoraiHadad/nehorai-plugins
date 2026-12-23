@@ -410,6 +410,33 @@ describe('ending', () => {
     expect(await w.sub()).toMatchObject({ status: 'live', stop: null });
   });
 
+  it('does not believe that an approved agreement vanished', async () => {
+    const w = world();
+    await w.live();
+    w.agreements.get('I-1')!.status = 'missing';
+    await w.pass(2 * DAY, 6 * HOUR);
+    expect(await w.sub()).toMatchObject({ status: 'live', stop: null, agreement: { status: 'active' } });
+    expect((await w.sub()).agreement!.unreadableSinceMs).not.toBeNull();
+    w.agreements.get('I-1')!.status = 'active';
+    await w.pass(DAY, 6 * HOUR);
+    expect(await w.sub()).toMatchObject({ status: 'live', stop: null, agreement: { unreadableSinceMs: null } });
+  });
+
+  it('cancels an agreement that was closed as missing and is active after all', async () => {
+    const w = world();
+    await w.subscribe();
+    w.agreements.get('I-1')!.status = 'missing';
+    await w.pass(8 * DAY, 6 * HOUR);
+    expect(await w.sub()).toMatchObject({ status: 'ended', agreement: { nextReadAtMs: null } });
+    Object.assign(w.agreements.get('I-1')!, { status: 'active', statusAtMs: w.clock.ms });
+    await w.webhook('I-1');
+    expect((await w.sub()).agreement!.closedAtMs).toBeNull();
+    await w.pass(2 * HOUR);
+    expect(w.cancels).toEqual(['I-1']);
+    await w.pass(3 * DAY, 6 * HOUR);
+    expect(await w.sub()).toMatchObject({ agreement: { status: 'cancelled', nextReadAtMs: null } });
+  });
+
   it.each([true, false])('is quiet after an erasure only once nothing can be charged (approved=%s)', async (approved) => {
     const w = world();
     await w.subscribe();

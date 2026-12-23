@@ -1,22 +1,24 @@
 import { createHash } from 'node:crypto';
 import { providerError, providerOk } from '@nehorai/payments/types';
 import type { CheckoutProvider, ProviderAccount } from '@nehorai/payments/core';
+import { paypalAgreements, type PaypalPlanPage, type PaypalSubscriptionsConfig } from './core-agreement.js';
 import { observeOrder, owns, readOrder } from './core-order.js';
 import { webhook, type PaypalRuntime } from './core-webhook.js';
 import type { PaypalProvider } from './paypal-provider.js';
 import type { CoreWebhookParams } from './paypal-types.js';
 
-export interface PaypalPage {
-  returnUrl: string;
-  cancelUrl: string;
+export type { PaypalCatalogStore, PaypalSubscriptionsConfig } from './core-agreement.js';
+
+export interface PaypalPage extends PaypalPlanPage {
   description?: string;
 }
 
 export function createPaypalCheckoutProvider(
   client: PaypalProvider,
-  { merchantAccount, now = Date.now }: { merchantAccount: string; now?: () => number }
+  { merchantAccount, now = Date.now, subscriptions }: { merchantAccount: string; now?: () => number; subscriptions?: PaypalSubscriptionsConfig }
 ) {
   const account = Object.freeze({ provider: 'paypal', merchantAccount });
+  const agreements = subscriptions && paypalAgreements(client, account, subscriptions, now);
   const key = (operation: string, id: string) =>
     createHash('sha256')
       .update(JSON.stringify([account, operation, id]))
@@ -27,6 +29,8 @@ export function createPaypalCheckoutProvider(
     account,
     capabilities: { manualOnly: true, webhookId: client.webhookId },
     async openPage(checkout, page) {
+      if (checkout.order.kind === 'subscription_first')
+        return agreements ? agreements.openPage(checkout, page) : providerError('invalid_request', 'PayPal subscriptions are not configured');
       if (!owns(account, checkout)) return providerError('invalid_request', 'Expected a credit pack for this account');
       const { amountMinor, currency, subjectId } = checkout.order;
       const result = await client.createPaymentIntent({
@@ -74,6 +78,8 @@ export function createPaypalCheckoutProvider(
   return {
     ...provider,
     account,
+    /** For `subscriptions.providers`, as the provider of an `agreement` source. */
+    agreements,
     handleWebhook: (runtime: PaypalRuntime, params: CoreWebhookParams) => webhook(client, account, runtime, params),
   };
 }
