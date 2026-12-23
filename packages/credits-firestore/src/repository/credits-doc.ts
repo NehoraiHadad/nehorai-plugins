@@ -149,6 +149,16 @@ export interface GrantGuardOptions {
   onlyIf?: { ref: DocumentReference; allow: (snap: DocumentSnapshot) => boolean };
 }
 
+/** The guards of a grant that applies once per key, with the caller's own check. */
+export interface CheckedGrantOptions extends GrantGuardOptions {
+  /**
+   * Read additional grant conditions in this transaction. Runs on each new grant
+   * attempt after unlessExists and onlyIf, never on replay or conflict. Use only
+   * transaction reads, since Firestore can retry. Throw to abort without writing.
+   */
+  checkGrant?: (tx: Transaction) => Promise<void>;
+}
+
 /** A guard refused the grant before any write. */
 export class GrantBlockedError extends Error {
   constructor(
