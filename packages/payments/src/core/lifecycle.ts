@@ -1,11 +1,11 @@
-import { activeBinding, blocksBillingClearance, observedIds } from './order-review.js';
+import { activeBinding, agreementEnded, agreementMayBill, blocksBillingClearance, observedIds } from './order-review.js';
 import { normalizePayment, fullyReversed } from './reversals.js';
 import { cancelCheckout, openCheckout, type OpenCheckoutInput } from './checkout.js';
 import { alertEffect, newEffect, subscriptionIds } from './effects.js';
 import { accountOf } from './storage.js';
 import { DAY, HOUR, instant, periodEnd, scheduleFor } from './periods.js';
 import { paymentKey, type Alert, type Checkout, type PaymentFact, type PaymentsRecord, type ProviderAccount } from './records.js';
-import type { OrderTerms, Owed, Plan, StandingOrder, Stop, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
+import type { Agreement, OrderTerms, Owed, Plan, StandingOrder, Stop, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
 
 interface Subject {
   app: string;
@@ -60,7 +60,7 @@ export function resolveOwed(before: Subscriber, paymentKey: string, kind: Exclud
 }
 
 export function openSubscription(
-  input: Subject & Pick<OpenCheckoutInput, 'validForMs' | 'policy'> & { plan: Plan; orderId: string; salesEnabled: boolean }
+  input: Subject & Pick<OpenCheckoutInput, 'validForMs' | 'policy'> & { plan: Plan; orderId: string; salesEnabled: boolean; agreement?: Agreement }
 ) {
   const { subjectId, account, app, nowMs, orderId, plan } = input;
   const before = input.subscriber ?? empty(input);
@@ -97,17 +97,23 @@ export function openSubscription(
     paidEndMs: null,
     entitledUntilMs: null,
     order: null,
+    ...(input.agreement && { agreement: input.agreement }),
     stop: null,
   });
-  due(subscriber, Math.min(nowMs + HOUR, opened.checkout.nextCheckAtMs!));
+  if (input.agreement) {
+    // The agreement's own reads decide its first page. The checkout sweep never looks at it.
+    opened.checkout.nextCheckAtMs = null;
+    due(subscriber, input.agreement.nextReadAtMs);
+  } else due(subscriber, Math.min(nowMs + HOUR, opened.checkout.nextCheckAtMs!));
   return { ...opened, subscriber, writes: [subscriber, ...opened.writes] };
 }
 
 export function publish(change: Change, sub: Subscription, now: number, policy: SubscriptionPolicy) {
   const { subscriber: s, writes } = change;
-  const order = sub.order;
-  if (!order || sub.status !== 'live') return;
-  const expected = activeBinding(order) && !order.termsMismatch && !sub.stop;
+  const { order, agreement } = sub;
+  if ((!order && !agreement) || sub.status !== 'live') return;
+  const renews = agreement ? agreementMayBill(agreement) : activeBinding(order!) && !order!.termsMismatch;
+  const expected = renews && !sub.stop;
   const reversed = sub.periods.at(-1)?.reversedAtMs;
   const until = reversed !== undefined && reversed < sub.paidEndMs! ? reversed : sub.paidEndMs! + (expected ? policy.graceDays * DAY : 0);
   if (sub.entitledUntilMs !== until) {
@@ -120,7 +126,10 @@ export function publish(change: Change, sub: Subscription, now: number, policy: 
       )
     );
   }
-  if (!activeBinding(order) && ['never', 'not_created', 'unresolved', 'ended'].includes(order.state)) {
+  const over = agreement
+    ? agreementEnded(agreement)
+    : !activeBinding(order!) && ['never', 'not_created', 'unresolved', 'ended'].includes(order!.state);
+  if (over) {
     if (now < until) due(s, until);
     else {
       sub.status = 'ended';
@@ -152,6 +161,7 @@ export function stop(sub: Subscription, reason: Stop) {
   else if (reason.by === 'admin' && sub.stop?.by === 'user') sub.stop = { ...reason, atMs: sub.stop.atMs };
   if (sub.resume) sub.resume = null;
   sub.stop ??= reason;
+  if (sub.agreement && agreementMayBill(sub.agreement)) sub.agreement.cancelAtMs ??= reason.atMs;
   const order = sub.order;
   if (!order) return;
   if (order.state === 'wanted' || order.state === 'not_created') {

@@ -1,4 +1,4 @@
-import type { StandingOrder, Subscriber, Subscription } from './subscriptions.js';
+import type { Agreement, StandingOrder, Subscriber, Subscription } from './subscriptions.js';
 
 export function hasUnexpectedOrders(s: Subscriber) {
   return s.orderAlerts.some(key => key.startsWith('order_unexpected:'));
@@ -25,6 +25,11 @@ export function blocksBillingClearance(subscriber: Subscriber, sub: Subscription
   return order.state === 'unresolved' && (observedIds(subscriber, order).length > 0 ||
     (order.quietAfterMs !== null && now <= order.quietAfterMs));
 }
+
+export const agreementEnded = ({ status }: Agreement) => status === 'cancelled' || status === 'expired' || status === 'missing';
+
+/** The provider may charge under it, now or after a suspension. */
+export const agreementMayBill = ({ id, status }: Agreement) => id !== null && (status === 'approved' || status === 'active' || status === 'suspended');
 
 /** A confirmed binding may coexist with other items still under review. */
 export function activeBinding(order: StandingOrder) {

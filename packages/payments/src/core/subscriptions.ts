@@ -45,7 +45,7 @@ export interface StandingOrder {
 }
 
 export interface Stop {
-  by: 'user' | 'admin' | 'system' | 'erasure' | 'customer_at_sumit';
+  by: 'user' | 'admin' | 'system' | 'erasure' | 'customer_at_sumit' | 'customer_at_provider';
   reason: string;
   atMs: number;
   /** When a pending resume of this stop was withdrawn. */
@@ -68,9 +68,77 @@ export interface Subscription {
   paidEndMs: number | null;
   entitledUntilMs: number | null;
   order: StandingOrder | null;
+  /** Set instead of `order` when the provider bills by itself (see agreements.ts). */
+  agreement?: Agreement;
   stop: Stop | null;
   resume?: { atMs: number } | null;
   pastOrders?: StandingOrder[];
+}
+
+/** `missing`: the provider no longer knows the agreement. */
+export type AgreementStatus = 'approval_pending' | 'approved' | 'active' | 'suspended' | 'cancelled' | 'expired' | 'missing';
+
+/** One charge the provider made under an agreement, and what was decided about it. */
+export interface AgreementSale {
+  id: string;
+  atMs: number;
+  amountMinor: number;
+  currency: string;
+  status: SaleStatus;
+  /** When a read first showed money going back. Never cleared. */
+  refundSeenAtMs: number | null;
+  /** The end of the period it pays, learned from the provider. Never moves once set. */
+  endMs: number | null;
+  decision: null | 'granted' | 'held' | 'refunded' | 'dismissed';
+  decidedAtMs: number | null;
+  /** The app confirmed the grant. Only then does paid time advance. */
+  delivered: boolean;
+  deliveries: number;
+  ownerGrantAtMs: number | null;
+}
+
+export type SaleStatus = 'completed' | 'partially_refunded' | 'refunded' | 'pending' | 'declined';
+
+export interface Agreement {
+  /** Null until the provider's answer names it. */
+  id: string | null;
+  status: AgreementStatus;
+  statusAtMs: number | null;
+  /** When the approval page stops being payable. A first charge after it is late. */
+  deadlineMs: number;
+  openedAtMs: number;
+  /** Every charge ever seen, in the order they were made. */
+  sales: AgreementSale[];
+  readAtMs: number | null;
+  nextReadAtMs: number | null;
+  unreadableSinceMs: number | null;
+  unreadableAlerted?: boolean;
+  cancelTries: number;
+  /** When a cancellation is sent next; null when none is wanted. */
+  cancelAtMs: number | null;
+  /** It can bill no more and every sale has a final decision. */
+  closedAtMs: number | null;
+}
+
+/** One look at an agreement: its state and its whole sale history. */
+export interface AgreementRead {
+  id: string;
+  status: AgreementStatus | 'unknown';
+  statusAtMs: number | null;
+  /** Null only when the agreement is `missing`. */
+  reference: string | null;
+  cyclesCompleted: number | null;
+  nextBillingAtMs: number | null;
+  interval: { unit: 'day' | 'month'; count: number };
+  sales: Array<Pick<AgreementSale, 'id' | 'atMs' | 'amountMinor' | 'currency' | 'status'>>;
+}
+
+/** A provider that bills by itself under an agreement. The page is opened by its checkout adapter. */
+export interface AgreementProvider {
+  /** Read the state first and then the whole sale history. A partial history is a failed read. */
+  readAgreement(id: string): Promise<ReadResult<AgreementRead>>;
+  /** One send only. Success means accepted: a later read confirms it. */
+  cancelAgreement(id: string, reason: string): Promise<OrderResult<Record<string, string>>>;
 }
 
 export interface Owed {

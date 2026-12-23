@@ -9,6 +9,7 @@
  * It takes the test runner's `describe` and `it`, so it has no runner dependency.
  */
 import assert from 'node:assert/strict';
+import { agreementStories } from './agreement-stories.js';
 import { attentionStories } from './attention-stories.js';
 import { deliveryStories } from './delivery-stories.js';
 import { refundBoundaries } from './refund-boundaries.js';
@@ -193,6 +194,7 @@ const next = <R extends PaymentsRecord>(record: R, change: Partial<R> = {}): R =
 const ids = (records: Array<{ id: string }>) => records.map((record) => record.id);
 
 export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, it: define }: StorageTestApi): void {
+  agreementStories(target, { describe, it: define });
   attentionStories(target, { describe, it: define });
   deliveryStories(target, { describe, it: define });
   refundBoundaries(target, { describe, it: define });

@@ -39,4 +39,5 @@ export { canResume, openSubscription, requestCancel, requestResume, requestErasu
 export * from './orders.js';
 export * from './scan.js';
 export * from './renewal.js';
-export type { SubscriptionOptions } from './worker.js';
+export type { StandingOrderSource, SubscriptionOptions, SubscriptionSource } from './worker.js';
+export type { AgreementSource } from './agreement-runner.js';

@@ -102,6 +102,14 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
   let relistFromMs: number | null = null;
   reviewItems(change, read, now);
   for (const sub of s.subscriptions) {
+    if (sub.agreement) {
+      // Its reads decide everything (agreements.ts). Here only time passes.
+      publish(change, sub, now, policy);
+      due(s, sub.agreement.nextReadAtMs);
+      due(s, sub.agreement.cancelAtMs);
+      if (sub.agreement.closedAtMs === null) quiet = false;
+      continue;
+    }
     const checkout = read.checkouts.find((c) => c.id === sub.firstCheckoutId)!;
     firstPayment(change, sub, checkout, read.facts, now);
     if (sub.status === 'awaiting_first_payment') quiet = false;

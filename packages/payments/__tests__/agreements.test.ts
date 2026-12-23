@@ -1,0 +1,463 @@
+import { describe, expect, it } from 'vitest';
+import { createPayments } from '../src/core/index.js';
+import { DAY, HOUR, minute, paypal, plan, policy, world } from './fake-paypal.js';
+import { fixture } from './runtime-fixture.js';
+import { setup as sumit } from './subscription-runtime-fixture.js';
+
+const key = (sale: { id: string }) => `paypal:M:${sale.id}`;
+const owner = { by: 'owner', note: 'checked at PayPal' };
+const booked = (w: ReturnType<typeof world>, sale: { id: string }, factVersion: number, amountMinor = 500) =>
+  w.runtime.refunds.recordExternalRefund(key(sale), {
+    factVersion, by: 'owner', reference: 'R-' + sale.id, evidence: 'dashboard', effectiveAtMs: w.clock.ms, amountMinor, currency: 'ILS',
+  });
+
+describe('first payment', () => {
+  it('grants at once and gives access until the date PayPal names', async () => {
+    const w = world();
+    const sale = await w.live();
+    expect(w.grants).toEqual([key(sale)]);
+    const sub = await w.sub();
+    expect(sub).toMatchObject({ status: 'live', paidEndMs: w.month(w.start), account: paypal });
+    expect(w.entitled).toEqual([w.month(w.start) + policy.graceDays * DAY]);
+    expect((await w.storage.get('checkout', 'o1.1'))).toMatchObject({ state: 'paid', winningPaymentId: sale.id, nextCheckAtMs: null });
+    expect(await w.runtime.settle('o1.1')).toMatchObject({ fulfilled: true });
+  });
+
+  it('waits for a sale that is listed late, without any webhook', async () => {
+    const w = world();
+    w.state.lag = 40 * minute;
+    await w.subscribe();
+    w.approve('I-1');
+    await w.webhook('I-1');
+    expect(w.grants).toEqual([]);
+    expect(await w.subscribe()).toEqual({ status: 'checking' });
+    await w.pass(2 * HOUR, 5 * minute);
+    expect(w.grants).toHaveLength(1);
+  });
+
+  it('decides nothing twice when webhooks repeat and race', async () => {
+    const w = world();
+    await w.subscribe();
+    w.approve('I-1');
+    await Promise.allSettled([1, 2, 3, 4].map(() => w.webhook('I-1')));
+    await w.pass(HOUR, 5 * minute);
+    expect(w.grants).toHaveLength(1);
+    expect((await w.sub()).periods).toHaveLength(1);
+  });
+
+  it('reuses the open page and refuses another plan or a second provider', async () => {
+    const w = world();
+    const first = await w.subscribe();
+    expect(await w.subscribe()).toEqual(first);
+    expect(await w.subscribe({ plan: { ...plan, amountMinor: 900 } })).toEqual({ status: 'order_changed' });
+    w.state.down = true;
+    expect(await w.subscribe()).toEqual({ status: 'checking' });
+  });
+
+  it('completes a purchase approved just before the deadline and seen after it', async () => {
+    const w = world();
+    w.state.lag = 5 * HOUR;
+    await w.subscribe();
+    w.clock.ms += 3 * HOUR - minute;
+    w.approve('I-1');
+    await w.pass(8 * HOUR);
+    expect(w.grants).toHaveLength(1);
+    expect((await w.sub()).status).toBe('live');
+  });
+
+  it('ends an unpaid page and lets the buyer start again', async () => {
+    const w = world();
+    await w.subscribe();
+    await w.pass(4 * HOUR);
+    expect(await w.sub()).toMatchObject({ status: 'ended', endedReason: 'not_paid' });
+    expect(await w.storage.get('checkout', 'o1.1')).toMatchObject({ state: 'closed', closedReason: 'unpaid' });
+    expect(await w.subscribe()).toMatchObject({ status: 'redirect' });
+  });
+
+  it('cancels an approved agreement that never charged', async () => {
+    const w = world();
+    await w.subscribe();
+    Object.assign(w.agreements.get('I-1')!, { status: 'active', statusAtMs: w.clock.ms });
+    await w.pass(23 * HOUR);
+    expect(w.cancels).toEqual([]);
+    await w.pass(3 * HOUR);
+    expect(w.cancels).toEqual(['I-1']);
+    expect((await w.sub()).status).toBe('ended');
+    expect(w.alerts).toContain('order_failed');
+  });
+
+  it('keeps and follows an agreement whose answer came after the page was closed', async () => {
+    const w = world();
+    w.state.beforeAnswer = async () => { await w.runtime.requestCancel('buyer', 1, 'user', 'changed my mind'); };
+    expect(await w.subscribe()).toMatchObject({ status: 'closed' });
+    expect((await w.sub()).agreement).toMatchObject({ id: 'I-1', closedAtMs: null });
+    w.clock.ms += HOUR;
+    const sale = w.approve('I-1');
+    await w.pass(2 * DAY);
+    expect(w.cancels).toEqual(['I-1']);
+    expect(w.grants).toEqual([]);
+    expect((await w.fact(sale)).disposition).toMatchObject({ status: 'held', hold: { reason: 'late' } });
+    expect((await w.subscriber()).owed).toMatchObject([{ kind: 'refund', paymentKey: key(sale) }]);
+  });
+
+  it('ends a page whose answer was lost', async () => {
+    const w = world();
+    w.state.loseCreate = true;
+    await w.subscribe();
+    await w.pass(4 * HOUR);
+    expect(await w.sub()).toMatchObject({ status: 'ended', agreement: { id: null } });
+  });
+});
+
+describe('an old approval link', () => {
+  it('holds a late first charge, cancels the agreement and closes after the refund', async () => {
+    const w = world();
+    await w.subscribe();
+    await w.pass(2 * DAY);
+    const sale = w.approve('I-1');
+    // Approved and cancelled again between two looks.
+    Object.assign(w.agreements.get('I-1')!, { status: 'cancelled', statusAtMs: w.clock.ms + minute });
+    await w.pass(4 * DAY);
+    expect(w.grants).toEqual([]);
+    const fact = await w.fact(sale);
+    expect(fact.disposition).toMatchObject({ hold: { reason: 'late' } });
+    expect((await w.sub()).agreement!.closedAtMs).toBeNull();
+    expect(await booked(w, sale, fact.version)).toMatchObject({ ok: true });
+    await w.pass(DAY);
+    expect((await w.sub()).agreement!.closedAtMs).not.toBeNull();
+    expect((await w.subscriber()).owed.every((o) => o.resolution)).toBe(true);
+    expect(w.reversals).toEqual([]);
+  });
+
+  it.each([true, false])('completes a charge made in time only when nothing newer was bought (newer=%s)', async (newer) => {
+    const w = world();
+    w.state.lag = 5 * HOUR;
+    await w.subscribe();
+    // PayPal's own state lags too, so the page ends as unpaid first.
+    const at = w.clock.ms + HOUR;
+    await w.pass(4 * HOUR);
+    const sale = w.approve('I-1', at);
+    if (newer) {
+      w.state.lag = 0;
+      await w.subscribe();
+      w.approve('I-2');
+      await w.webhook('I-2');
+    }
+    await w.pass(3 * DAY);
+    expect(w.grants.includes(key(sale))).toBe(!newer);
+    if (newer) expect((await w.fact(sale)).disposition).toMatchObject({ hold: { reason: 'late' } });
+    expect(w.grants).toHaveLength(1);
+  });
+});
+
+describe('renewals', () => {
+  it('extends access for each month, also when PayPal charged on a retry', async () => {
+    const w = world();
+    await w.live();
+    const second = w.month(w.start), third = w.month(second);
+    await w.pass(second + 10 * DAY - w.clock.ms, 6 * HOUR);
+    // The retry of 10 Feb's charge: the next one is still due on 10 March.
+    w.charge('I-1');
+    await w.pass(2 * DAY, 6 * HOUR);
+    expect(await w.sub()).toMatchObject({ status: 'live', paidEndMs: third });
+    w.clock.ms = third;
+    w.charge('I-1');
+    await w.pass(DAY, 6 * HOUR);
+    expect(w.grants).toHaveLength(3);
+    expect((await w.sub()).paidEndMs).toBe(w.month(third));
+    expect((await w.sub()).periods.map((p) => p.index)).toEqual([0, 1, 2]);
+  });
+
+  it('delivers two renewals found together in the order they were charged', async () => {
+    const w = world();
+    await w.live();
+    const second = w.month(w.start), third = w.month(second);
+    const b = w.charge('I-1', { at: second }), c = w.charge('I-1', { at: third });
+    w.clock.ms = third + HOUR;
+    await w.sweep();
+    // The first is admitted alone. The second waits for its delivery.
+    expect(w.grants.slice(1)).toEqual([key(b)]);
+    await w.pass(HOUR, 5 * minute);
+    expect(w.grants.slice(1)).toEqual([key(b), key(c)]);
+    expect((await w.sub()).paidEndMs).toBe(w.month(third));
+  });
+
+  it('does not end for non-payment a renewal it had not looked for yet', async () => {
+    const w = world();
+    await w.live();
+    const second = w.month(w.start);
+    w.charge('I-1', { at: second });
+    w.clock.ms = second + 20 * DAY;
+    await w.pass(HOUR, 5 * minute);
+    expect(w.grants).toHaveLength(2);
+    expect(w.cancels).toEqual([]);
+  });
+
+  it('stops successors while a renewal is blocked, then delivers it once the owner grants it', async () => {
+    const w = world();
+    await w.live();
+    const second = w.month(w.start), third = w.month(second);
+    const b = w.charge('I-1', { at: second }), c = w.charge('I-1', { at: third });
+    w.state.block = key(b);
+    w.clock.ms = third;
+    await w.pass(3 * HOUR);
+    expect(w.grants).toHaveLength(1);
+    expect((await w.sub()).paidEndMs).toBe(second);
+    w.state.block = '';
+    const page = await w.runtime.openHolds(10);
+    expect(page.rows).toMatchObject([{ paymentKey: key(b), actions: expect.arrayContaining(['fulfilled', 'dismissed']) }]);
+    expect(await w.runtime.resolveHold({ paymentKey: key(b), action: 'fulfilled', ...owner })).toEqual({ ok: true });
+    expect(await w.runtime.resolveHold({ paymentKey: key(b), action: 'fulfilled', ...owner })).toMatchObject({ ok: false });
+    await w.pass(HOUR, 5 * minute);
+    expect(w.grants.slice(1)).toEqual([key(b), key(c)]);
+  });
+
+  it('continues past a dismissed renewal, which gives no paid time', async () => {
+    const w = world();
+    await w.live();
+    const second = w.month(w.start), third = w.month(second);
+    const b = w.charge('I-1', { at: second, amountMinor: 400 });
+    w.clock.ms = second;
+    await w.pass(HOUR);
+    expect((await w.fact(b)).disposition).toMatchObject({ hold: { reason: 'wrong_amount' } });
+    expect(await w.runtime.resolveHold({ paymentKey: key(b), action: 'fulfilled', ...owner })).toMatchObject({ ok: false });
+    expect(await w.runtime.resolveHold({ paymentKey: key(b), action: 'dismissed', ...owner })).toEqual({ ok: true });
+    const c = w.charge('I-1', { at: third });
+    w.clock.ms = third;
+    await w.pass(DAY);
+    expect(w.grants.slice(1)).toEqual([key(c)]);
+  });
+
+  it('follows existing subscriptions when sales are closed', async () => {
+    const w = world();
+    await w.live();
+    w.state.salesOpen = false;
+    w.clock.ms = w.month(w.start);
+    w.charge('I-1');
+    await w.pass(DAY);
+    expect(w.grants).toHaveLength(2);
+    expect(await w.subscribe({ subjectId: 'other' })).toEqual({ status: 'unavailable' });
+  });
+});
+
+describe('money that went back', () => {
+  it.each(['refund', 'dispute'] as const)('never grants a sale with an unbooked %s', async (kind) => {
+    const w = world();
+    await w.subscribe();
+    const sale = w.approve('I-1');
+    await w.refundEvent(sale, kind);
+    await w.webhook('I-1');
+    await w.pass(DAY);
+    expect(w.grants).toEqual([]);
+    expect(w.entitled).toEqual([]);
+    expect((await w.fact(sale)).disposition).toMatchObject({ hold: { reason: 'unclear' } });
+  });
+
+  it('grants a disputed sale only after the owner handled the event', async () => {
+    const w = world();
+    await w.subscribe();
+    const sale = w.approve('I-1');
+    await w.refundEvent(sale, 'dispute');
+    await w.webhook('I-1');
+    const grant = () => w.runtime.resolveHold({ paymentKey: key(sale), action: 'fulfilled', ...owner });
+    expect(await grant()).toMatchObject({ ok: false });
+    await w.runtime.markHandled(`paypal:M:E-${sale.id}`, owner);
+    expect(await grant()).toEqual({ ok: true });
+    expect(w.grants).toEqual([key(sale)]);
+    expect((await w.sub()).status).toBe('live');
+  });
+
+  it('stops a delivery when the refund is seen between the decision and the grant', async () => {
+    const w = world();
+    await w.live();
+    const second = w.month(w.start);
+    w.clock.ms = second;
+    const sale = w.charge('I-1');
+    const commit = w.storage.commit.bind(w.storage);
+    let told = false;
+    w.storage.commit = async (records) => {
+      const written = await commit(records);
+      if (written && !told && records.some((r) => r.type === 'effect' && r.id === `period_paid:${key(sale)}`)) {
+        told = true;
+        await w.refundEvent(sale);
+      }
+      return written;
+    };
+    await w.webhook('I-1');
+    expect(told).toBe(true);
+    expect(w.grants).toHaveLength(1);
+    expect(await w.sub()).toMatchObject({ paidEndMs: second });
+    expect((await w.fact(sale)).disposition).toMatchObject({ hold: { reason: 'blocked' } });
+  });
+
+  it('tells the owner once about a refund found only by reading', async () => {
+    const w = world();
+    const sale = await w.live();
+    w.agreements.get('I-1')!.sales[0].status = 'refunded';
+    await w.pass(3 * DAY);
+    expect(w.alerts.filter((a) => a === 'provider_event')).toHaveLength(1);
+    expect(await w.runtime.listUnhandled()).toMatchObject([{ captureId: sale.id, source: 'read' }]);
+  });
+
+  it('ends the subscription when the latest period is refunded, and not for an earlier one', async () => {
+    const w = world();
+    const first = await w.live();
+    w.clock.ms = w.month(w.start);
+    const second = w.charge('I-1');
+    await w.pass(DAY);
+    expect(await booked(w, first, (await w.fact(first)).version)).toMatchObject({ ok: true });
+    await w.pass(DAY);
+    expect((await w.sub()).stop).toBeNull();
+    expect(await booked(w, second, (await w.fact(second)).version)).toMatchObject({ ok: true });
+    await w.pass(DAY);
+    expect(w.cancels).toEqual(['I-1']);
+    expect(await w.sub()).toMatchObject({ status: 'ended', stop: { reason: 'reversed' } });
+    expect(w.reversals).toEqual([key(first), key(second)]);
+  });
+
+  it('never starts a refund by itself', async () => {
+    const w = world();
+    const sale = await w.live();
+    expect(await w.runtime.refunds.requestRefund({ paymentKey: key(sale), requestId: 'x', amountMinor: 500, currency: 'ILS', reason: 'r', by: 'owner' })).toMatchObject({ ok: false });
+  });
+});
+
+describe('ending', () => {
+  it('keeps the paid month after a cancel and lets the buyer subscribe again when it ends', async () => {
+    const w = world();
+    await w.live();
+    await w.runtime.requestCancel('buyer', 1, 'user', 'enough');
+    await w.pass(HOUR);
+    expect(w.cancels).toEqual(['I-1']);
+    expect(await w.sub()).toMatchObject({ status: 'live', entitledUntilMs: w.month(w.start), agreement: { status: 'cancelled', cancelAtMs: null } });
+    expect(await w.subscribe()).toEqual({ status: 'already_subscribed' });
+    await w.pass(32 * DAY, 12 * HOUR);
+    expect(await w.sub()).toMatchObject({ status: 'ended', endedReason: 'stopped' });
+    expect(await w.subscribe()).toMatchObject({ status: 'redirect' });
+  });
+
+  it('believes a cancel only when a read shows it', async () => {
+    const w = world();
+    await w.live();
+    w.state.loseCancel = true;
+    await w.runtime.requestCancel('buyer', 1, 'user', 'enough');
+    await w.pass(9 * HOUR);
+    expect(w.cancels).toHaveLength(3);
+    expect(w.alerts).toContain('order_unresolved');
+    expect((await w.sub()).agreement!.status).toBe('active');
+    w.state.loseCancel = false;
+    await w.pass(25 * HOUR);
+    expect((await w.sub()).agreement!.status).toBe('cancelled');
+  });
+
+  it('grants a sale paid a minute before the cancel and listed after it', async () => {
+    const w = world();
+    w.state.lag = HOUR;
+    await w.subscribe();
+    w.approve('I-1');
+    w.clock.ms += minute;
+    await w.runtime.requestCancel('buyer', 1, 'user', 'oops');
+    await w.pass(DAY);
+    expect(w.grants).toHaveLength(1);
+    expect(w.cancels).toEqual(['I-1']);
+    expect(await w.sub()).toMatchObject({ status: 'live', entitledUntilMs: w.month(w.start) });
+  });
+
+  it('holds a charge made after the stop', async () => {
+    const w = world();
+    await w.live();
+    w.clock.ms = w.month(w.start) - HOUR;
+    await w.runtime.requestCancel('buyer', 1, 'user', 'enough');
+    w.clock.ms += HOUR;
+    const sale = w.charge('I-1');
+    await w.pass(DAY);
+    expect(w.grants).toHaveLength(1);
+    expect((await w.fact(sale)).disposition).toMatchObject({ hold: { reason: 'late' } });
+    expect((await w.subscriber()).owed).toMatchObject([{ kind: 'refund' }]);
+    expect((await w.sub()).status).toBe('ended');
+  });
+
+  it('records a cancel the buyer made at PayPal', async () => {
+    const w = world();
+    await w.live();
+    w.clock.ms += 5 * DAY;
+    Object.assign(w.agreements.get('I-1')!, { status: 'cancelled', statusAtMs: w.clock.ms });
+    await w.webhook('I-1');
+    expect(await w.sub()).toMatchObject({ status: 'live', stop: { by: 'customer_at_provider' }, entitledUntilMs: w.month(w.start) });
+    expect(w.cancels).toEqual([]);
+  });
+
+  it('ends a suspended subscription after the grace and the unpaid deadline', async () => {
+    const w = world();
+    await w.live();
+    const end = w.month(w.start);
+    w.clock.ms = end;
+    Object.assign(w.agreements.get('I-1')!, { status: 'suspended', statusAtMs: end });
+    await w.pass(policy.endUnpaidAfterDays * DAY, 6 * HOUR);
+    expect(await w.sub()).toMatchObject({ entitledUntilMs: end + policy.graceDays * DAY, stop: null });
+    await w.pass(2 * DAY, 6 * HOUR);
+    expect(w.cancels).toEqual(['I-1']);
+    expect(await w.sub()).toMatchObject({ status: 'ended', endedReason: 'unpaid' });
+  });
+
+  it('reports an agreement nobody can read, and concludes nothing from it', async () => {
+    const w = world();
+    await w.live();
+    w.state.down = true;
+    w.clock.ms = w.month(w.start);
+    await w.pass(30 * DAY, 6 * HOUR);
+    expect(w.alerts.filter((a) => a === 'listing_incomplete')).toHaveLength(1);
+    expect(await w.sub()).toMatchObject({ status: 'live', stop: null });
+  });
+
+  it.each([true, false])('is quiet after an erasure only once nothing can be charged (approved=%s)', async (approved) => {
+    const w = world();
+    await w.subscribe();
+    if (approved) {
+      w.approve('I-1');
+      await w.webhook('I-1');
+    }
+    w.state.erased = true;
+    await w.runtime.requestErasure('buyer');
+    await w.pass(HOUR);
+    expect(w.quiet).toEqual([]);
+    await w.pass(3 * DAY);
+    expect(w.quiet).toEqual(approved ? ['buyer'] : []);
+    if (approved) return;
+    w.agreements.get('I-1')!.status = 'missing';
+    await w.pass(8 * DAY, 6 * HOUR);
+    expect(w.quiet).toEqual(['buyer']);
+  });
+});
+
+describe('beside a standing-order provider', () => {
+  it('sells on both accounts, one live subscription at a time', async () => {
+    const s = sumit();
+    const w = world();
+    const card = fixture();
+    const runtime = createPayments<object>({
+      app: 'app', storage: s.storage, now: () => s.clock.ms, handlers: s.handlers, refunds: { async reversed() {} },
+      subscriptions: { policy, providers: [s.subscriptions, w.source] },
+      providers: [{ ...card.provider, account: s.subscriptions.account, openPage: (c) => card.provider.openPage(c, 'monthly') }, w.checkouts],
+      subscriptionHandlers: { periodPaid: async () => 'granted', async entitlement() {}, async providerQuiet() {} },
+    });
+    const buy = (account: typeof paypal, orderId: string) => runtime.subscribe({ account, subjectId: 'buyer', orderId, plan, validForMs: HOUR, page: {} });
+    expect(await buy(s.subscriptions.account, 'card')).toMatchObject({ status: 'redirect' });
+    expect(await buy(paypal, 'pp')).toEqual({ status: 'order_changed' });
+    expect(await runtime.subscribe({ account: paypal, subjectId: 'second', orderId: 'pp2', plan, validForMs: HOUR, page: {} })).toMatchObject({ status: 'redirect' });
+    expect((await s.storage.get('subscriber', 'second'))!.subscriptions[0]).toMatchObject({ account: paypal, agreement: { id: 'I-1' } });
+  });
+
+  it('refuses a standing order on a manual account and two of them at once', () => {
+    const s = sumit();
+    const w = world();
+    const make = (providers: never[]) => () => createPayments({
+      app: 'app', storage: s.storage, handlers: s.handlers, refunds: { async reversed() {} }, subscriptions: { policy, providers }, provider: { openPage: null, observe: null } as never,
+      subscriptionHandlers: { periodPaid: async () => 'granted', async entitlement() {}, async providerQuiet() {} },
+    });
+    expect(make([{ ...s.subscriptions, account: paypal } as never])).toThrow('agreements only');
+    expect(make([s.subscriptions as never, { ...s.subscriptions, account: { provider: 'x', merchantAccount: 'y' } } as never])).toThrow('Only one');
+    expect(make([w.source as never, w.source as never])).toThrow('Duplicate');
+    expect(make([])).toThrow('need a provider');
+  });
+});

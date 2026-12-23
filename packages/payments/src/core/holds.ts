@@ -5,7 +5,7 @@ import { reversedMinor } from './reversals.js';
 export type HoldRefusal = 'wrong_amount' | 'wrong_currency' | 'unavailable';
 export type HoldResult = { ok: true } | { ok: false; reason: HoldRefusal };
 
-export function priceMismatch(payment: PaymentFact['payment'], expected: { amountMinor: number; currency: string }) {
+export function priceMismatch(payment: Pick<PaymentFact['payment'], 'amountMinor' | 'currency'>, expected: { amountMinor: number; currency: string }) {
   if (payment.currency !== expected.currency) return 'wrong_currency';
   if (payment.amountMinor !== expected.amountMinor) return 'wrong_amount';
   return null;

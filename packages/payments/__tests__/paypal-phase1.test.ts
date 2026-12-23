@@ -478,7 +478,7 @@ it('routes subscription reads and sweeps separately from PayPal', async () => {
       },
     ],
   });
-  await runtime.subscribe({ ...monthly, page: 'monthly' });
+  await runtime.subscribe({ ...monthly, account: sumitAccount, page: 'monthly' });
   await runtime.settle('first.1');
   f.clock.ms += 6 * minute;
   await runtime.runDue({ limit: 50, deadlineMs: f.clock.ms + minute });

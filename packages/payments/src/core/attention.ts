@@ -1,3 +1,4 @@
+import { grantableSale } from './agreements.js';
 import { available, checkoutRefusal } from './holds.js';
 import { type Override, overrides, renewalRefusal } from './renewal.js';
 import { normalizePayment, refundableBalance } from './reversals.js';
@@ -94,7 +95,7 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
         subscriptions && subscriber && period !== undefined && !fact.checkoutId
           ? overrides.filter((o) => !renewalRefusal(subscriber, fact, period, o))
           : [];
-      if (allowed.length || (fact.checkoutId && checkout && !(await checkoutRefusal(db, checkout, fact, hold)))) actions.push('fulfilled');
+      if (allowed.length || grantableSale(subscriber, fact) || (fact.checkoutId && checkout && !(await checkoutRefusal(db, checkout, fact, hold)))) actions.push('fulfilled');
       const renewal = allowed.length ? { period: period!, overrides: allowed } : null;
       rows.push({
         ...row,

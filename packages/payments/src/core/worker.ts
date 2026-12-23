@@ -1,3 +1,5 @@
+import { agreementRunner, type AgreementSource } from './agreement-runner.js';
+import { accountId } from './provider.js';
 import { pastItem, mustConfirmEnd } from './resume.js';
 import { activeBinding, hasUnexpectedOrders } from './order-review.js';
 import { providerError } from '../types/provider-result.js';
@@ -9,20 +11,96 @@ import { HOUR } from './periods.js';
 import { scanPayments, scanWindows, startScan } from './scan.js';
 import type { PendingPayment, RenewalRow, Subscriber, SubscriptionPolicy, SubscriptionProvider, SubscriptionStorage } from './subscriptions.js';
 
-export interface SubscriptionOptions {
-  provider: SubscriptionProvider;
-  policy: SubscriptionPolicy;
+/** We bill the saved card through the provider's standing order. */
+export interface StandingOrderSource {
+  kind?: 'standing_order';
   account: ProviderAccount;
+  provider: SubscriptionProvider;
+  /** Gates new sales only. Existing subscriptions are followed whatever it says. */
   salesEnabled: boolean;
+}
+export type SubscriptionSource = StandingOrderSource | AgreementSource;
+
+/** One standing-order account, or every account that sells subscriptions. The first is the default. */
+export type SubscriptionOptions = { policy: SubscriptionPolicy } & (
+  | (StandingOrderSource & { providers?: never })
+  | { providers: readonly SubscriptionSource[]; provider?: never; account?: never; salesEnabled?: never; kind?: never }
+);
+
+export const isAgreement = (source: SubscriptionSource): source is AgreementSource => source.kind === 'agreement';
+
+/** Checked once. The same objects are returned, so a changed `salesEnabled` is seen at once. */
+export function subscriptionSources(options: SubscriptionOptions, manual: (account: ProviderAccount) => boolean): readonly SubscriptionSource[] {
+  const sources: readonly SubscriptionSource[] = options.providers ?? [options];
+  if (!sources.length) throw new TypeError('Subscriptions need a provider');
+  if (new Set(sources.map((s) => accountId(s.account))).size !== sources.length) throw new TypeError('Duplicate subscription account');
+  if (sources.filter((s) => !isAgreement(s)).length > 1) throw new TypeError('Only one standing-order account is supported');
+  // A manual account's money is returned by a person. Only the provider itself may bill on it.
+  if (sources.some((s) => !isAgreement(s) && manual(s.account))) throw new TypeError('Manual accounts subscribe through agreements only');
+  return sources;
 }
 
 export function subscriptionWorker(
   storage: SubscriptionStorage,
-  { provider, policy, account }: SubscriptionOptions,
+  sources: readonly SubscriptionSource[],
+  policy: SubscriptionPolicy,
   now: () => number,
   reconcile: (c: Checkout) => Promise<{ checkout: Checkout }>,
   onRead?: (account: ProviderAccount) => void
 ) {
+  const agreements = agreementRunner(storage, sources.filter(isAgreement), policy, now, onRead);
+  const standing = sources.find((s): s is StandingOrderSource => !isAgreement(s));
+  const { check, checkOnReturn, scan, decide } = standingOrders(storage, standing, policy, now, reconcile, onRead);
+
+  async function run(deadline: number, limit: number, errors: Array<{ id: string; message: string }>) {
+    async function work(id: string, fn: () => Promise<void>) {
+      try {
+        await fn();
+      } catch (error) {
+        errors.push({ id, message: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    if (scan) await work(scan.id, scan.run);
+    for (const s of await storage.dueSubscribers(now(), limit)) {
+      if (now() >= deadline) return;
+      await work(s.id, async () => {
+        const followed = s.subscriptions.some((sub) => sub.agreement);
+        try {
+          if (followed) await agreements.runDue(s);
+        } finally {
+          // One agreement that fails must not keep the subscriber's other work waiting.
+          await check(followed ? (await storage.get('subscriber', s.id))! : s);
+        }
+      });
+    }
+    if (!decide) return;
+    for (const p of await storage.duePending(now(), limit)) {
+      if (now() >= deadline) return;
+      await work(p.id, () => decide(p));
+    }
+  }
+  return { run, checkOnReturn, refreshAgreement: agreements.refresh };
+}
+
+function standingOrders(
+  storage: SubscriptionStorage,
+  source: StandingOrderSource | undefined,
+  policy: SubscriptionPolicy,
+  now: () => number,
+  reconcile: (c: Checkout) => Promise<{ checkout: Checkout }>,
+  onRead?: (account: ProviderAccount) => void
+) {
+  // A runtime that only sells agreements has no standing orders to list, scan or send.
+  if (!source) {
+    const read = { checkouts: [], facts: [], attempts: [], orders: [], quietEmitted: false, payments: { completeThroughMs: 0, nextListAtMs: 0, undecidedSequences: [] } };
+    async function prepare(s: Subscriber) {
+      if (s.subscriptions.some((sub) => !sub.agreement)) throw new Error(`No standing-order provider for ${s.id}`);
+      const quietEmitted = !!(await storage.get('effect', `provider_quiet:${s.id}`));
+      return checkSubscriber(s, { ...read, quietEmitted }, now(), policy, false);
+    }
+    return { checkOnReturn: prepare, check: async (s: Subscriber) => void (await storage.commit((await prepare(s)).writes)) };
+  }
+  const { provider, account } = source;
   const scanId = startScan(account, now()).id;
 
   async function scanAccount() {
@@ -94,6 +172,7 @@ export function subscriptionWorker(
     if (customer) customers.add(customer);
     const reviewUnexpected = hasUnexpectedOrders(s);
     for (const sub of s.subscriptions) {
+      if (sub.agreement) continue;
       const ours = sameAccount(accountOf(s, sub), account);
       if (ours && reviewUnexpected && sub.customerId) customers.add(sub.customerId);
       let checkout = (await storage.get('checkout', sub.firstCheckoutId))!;
@@ -177,23 +256,5 @@ export function subscriptionWorker(
     await storage.commit(writes);
   }
 
-  async function run(deadline: number, limit: number, errors: Array<{ id: string; message: string }>) {
-    async function work(id: string, fn: () => Promise<void>) {
-      try {
-        await fn();
-      } catch (error) {
-        errors.push({ id, message: error instanceof Error ? error.message : String(error) });
-      }
-    }
-    await work(scanId, scanAccount);
-    for (const s of await storage.dueSubscribers(now(), limit)) {
-      if (now() >= deadline) return;
-      await work(s.id, () => check(s));
-    }
-    for (const p of await storage.duePending(now(), limit)) {
-      if (now() >= deadline) return;
-      await work(p.id, () => decide(p));
-    }
-  }
-  return { run, checkOnReturn: (s: Subscriber) => prepare(s, false) };
+  return { check, decide, scan: { id: scanId, run: scanAccount }, checkOnReturn: (s: Subscriber) => prepare(s, false) };
 }
