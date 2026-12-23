@@ -5,6 +5,7 @@ import { recurringMayBill } from '../types/provider-result.js';
 import { recordAnswer } from './checkout.js';
 import { newEffect } from './effects.js';
 import { alert, due, edit, firstPayment, publish, stop, type Change } from './lifecycle.js';
+import { accountOf } from './storage.js';
 import { DAY, HOUR, israelDate, israelTime, nextMorning } from './periods.js';
 import type { Checkout, PaymentFact, ProviderAttempt } from './records.js';
 import type { RecurringItem, StandingOrder, Subscriber, Subscription, SubscriptionPolicy, SubscriptionProvider } from './subscriptions.js';
@@ -61,7 +62,7 @@ function begin(change: Change, sub: Subscription, now: number, policy: Subscript
   const attempt: ProviderAttempt = {
     type: 'attempt',
     id,
-    account: change.subscriber.account,
+    account: accountOf(change.subscriber, sub),
     version: 1,
     operation: create ? 'create_order' : 'cancel_order',
     terms: create ? { ...terms, sendBy } : { recurringItemId: order.recurringItemId },

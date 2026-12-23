@@ -4,6 +4,7 @@ import { providerError } from '../types/provider-result.js';
 import { canSendCreate, checkSubscriber, orderAnswer, type OrderRead, type SubscriberRead } from './orders.js';
 import { decidePayment, renewalCandidates } from './renewal.js';
 import { paymentKey, type Checkout, type ProviderAccount, type ProviderAttempt } from './records.js';
+import { accountOf, sameAccount } from './storage.js';
 import { HOUR } from './periods.js';
 import { scanPayments, scanWindows, startScan } from './scan.js';
 import type { PendingPayment, RenewalRow, Subscriber, SubscriptionPolicy, SubscriptionProvider, SubscriptionStorage } from './subscriptions.js';
@@ -93,19 +94,20 @@ export function subscriptionWorker(
     if (customer) customers.add(customer);
     const reviewUnexpected = hasUnexpectedOrders(s);
     for (const sub of s.subscriptions) {
-      if (reviewUnexpected && sub.customerId) customers.add(sub.customerId);
+      const ours = sameAccount(accountOf(s, sub), account);
+      if (ours && reviewUnexpected && sub.customerId) customers.add(sub.customerId);
       let checkout = (await storage.get('checkout', sub.firstCheckoutId))!;
       let held = false;
       for (const seen of checkout.payments) {
         if (!seen.decision) continue;
-        const fact = await storage.get('payment', paymentKey(account, seen.payment.paymentId));
+        const fact = await storage.get('payment', paymentKey(checkout.account, seen.payment.paymentId));
         if (fact) facts.push(fact);
         if (fact?.disposition.status === 'held' && !fact.disposition.hold.resolution) held = true;
       }
       if (held && checkout.nextCheckAtMs === null && !customer) checkout = (await reconcile(checkout)).checkout;
       checkouts.push(checkout);
       const order = sub.order;
-      if (!order) continue;
+      if (!order || !ours) continue;
       for (const key of order.attemptKeys) attempts.push((await storage.get('attempt', key))!);
       if (sub.pastOrders?.some(o => o.observedIds?.length)) customers.add(sub.customerId!);
       const verifyCancel = order.state === 'unresolved' && order.retryAtMs !== null && order.retryAtMs <= now();
@@ -123,7 +125,7 @@ export function subscriptionWorker(
     // Subscribing creates the scan; a subject erased before ever subscribing has none.
     const scan = await storage.get('scan', scanId);
     const undecidedSequences = new Set<number>();
-    for (const customerId of new Set(s.subscriptions.flatMap((sub) => (sub.customerId ? [sub.customerId] : [])))) {
+    for (const customerId of new Set(s.subscriptions.flatMap((sub) => (sub.customerId && sameAccount(accountOf(s, sub), account) ? [sub.customerId] : [])))) {
       for (const p of await storage.undecidedPending(account, customerId)) {
         for (const { sub } of renewalCandidates([s], p)) undecidedSequences.add(sub.sequence);
       }

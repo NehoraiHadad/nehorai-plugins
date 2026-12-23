@@ -627,6 +627,27 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c3'), [updated]);
       assert.deepEqual(byId(await storage.subscribersByCustomer(ACCOUNT, 'c1')), [updated, shared]);
     });
+
+    it('finds a subscriber by the account of each subscription, not only by the one they first bought with', async () => {
+      const paypal = { provider: 'paypal', merchantAccount: 'm' };
+      // An older subscription names no account: it was made with the subscriber's own.
+      const both = subscriber('u7', {
+        account: ACCOUNT,
+        subscriptions: [subscription(1, { customerId: 'c7' }), subscription(2, { customerId: 'p7', account: paypal })],
+      });
+      const reversed = subscriber('u8', {
+        account: paypal,
+        subscriptions: [subscription(1, { customerId: 'p8' }), subscription(2, { customerId: 'c8', account: ACCOUNT })],
+      });
+      const storage = await stored(both, reversed);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c7'), [both]);
+      assert.deepEqual(await storage.subscribersByCustomer(paypal, 'p7'), [both]);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c8'), [reversed]);
+      assert.deepEqual(await storage.subscribersByCustomer(paypal, 'p8'), [reversed]);
+      // The customer and the account must belong to the same subscription.
+      assert.deepEqual(await storage.subscribersByCustomer(paypal, 'c7'), []);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'p7'), []);
+    });
   });
 
   describe(`${target.name}: payments in every interleaving`, () => {

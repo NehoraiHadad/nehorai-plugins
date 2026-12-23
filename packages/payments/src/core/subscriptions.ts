@@ -54,6 +54,8 @@ export interface Stop {
 
 export interface Subscription {
   sequence: number;
+  /** The account it is billed on. Absent on older records: the subscriber's own (see `accountOf`). */
+  account?: ProviderAccount;
   status: 'awaiting_first_payment' | 'live' | 'ended';
   endedReason: 'reversed' | 'not_paid' | 'stopped' | 'unpaid' | 'erased' | null;
   plan: Plan;

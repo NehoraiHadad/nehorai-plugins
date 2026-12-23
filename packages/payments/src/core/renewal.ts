@@ -3,6 +3,7 @@ import { available, priceMismatch, type HoldRefusal } from './holds.js';
 import { normalizePayment, initialBalance } from './reversals.js';
 import { alertEffect } from './effects.js';
 import { alert, edit, grant, owe, publish, type Change } from './lifecycle.js';
+import { accountOf, sameAccount } from './storage.js';
 import { DAY, HOUR, instant, periodAt } from './periods.js';
 import type { Hold, HoldReason, PaymentFact, PaymentsRecord } from './records.js';
 import type { PendingPayment, RenewalEvidence, RenewalLookup, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
@@ -60,9 +61,9 @@ function admit(change: Change, sub: Subscription, fact: PaymentFact, period: num
   publish(change, sub, now, policy);
 }
 
-export function renewalCandidates(customers: Subscriber[], { customerId, recurringItemIds }: PendingPayment) {
+export function renewalCandidates(customers: Subscriber[], { account, customerId, recurringItemIds }: PendingPayment) {
   const subscriptions = customers.flatMap(s =>
-    s.subscriptions.flatMap(sub => sub.customerId === customerId && sub.order?.terms ? [{ s, sub, order: sub.order }] : [])
+    s.subscriptions.flatMap(sub => sub.customerId === customerId && sub.order?.terms && sameAccount(accountOf(s, sub), account) ? [{ s, sub, order: sub.order }] : [])
   );
   const bound = subscriptions.filter(({ sub, order }) =>
     recurringItemIds.some(id => id === order.recurringItemId || pastItem(sub, id)));

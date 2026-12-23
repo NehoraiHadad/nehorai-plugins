@@ -2,6 +2,7 @@ import { activeBinding, blocksBillingClearance, observedIds } from './order-revi
 import { normalizePayment, fullyReversed } from './reversals.js';
 import { cancelCheckout, openCheckout, type OpenCheckoutInput } from './checkout.js';
 import { alertEffect, newEffect, subscriptionIds } from './effects.js';
+import { accountOf } from './storage.js';
 import { DAY, HOUR, instant, periodEnd, scheduleFor } from './periods.js';
 import { paymentKey, type Alert, type Checkout, type PaymentFact, type PaymentsRecord, type ProviderAccount } from './records.js';
 import type { OrderTerms, Owed, Plan, StandingOrder, Stop, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
@@ -84,6 +85,7 @@ export function openSubscription(
   const { subscriber } = edit(before);
   subscriber.subscriptions.push({
     sequence: subscriber.subscriptions.length + 1,
+    account,
     status: 'awaiting_first_payment',
     endedReason: null,
     plan,
@@ -250,7 +252,7 @@ export function firstPayment(change: Change, sub: Subscription, checkout: Checko
     sub.endedReason = 'not_paid';
     return;
   }
-  const key = paymentKey(s.account, checkout.winningPaymentId!);
+  const key = paymentKey(accountOf(s, sub), checkout.winningPaymentId!);
   const fact = facts.find((f) => f.id === key)!;
   writes.push({ ...normalizePayment(fact), version: fact.version + 1, subscription: { subjectId: s.id, sequence: sub.sequence, period: 0 } });
   if (fullyReversed(fact)) {

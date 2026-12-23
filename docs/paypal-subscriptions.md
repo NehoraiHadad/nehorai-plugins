@@ -78,12 +78,12 @@ All PayPal behaviour lives behind `kind: 'agreement'`. Every SUMIT code path kee
 - The sales flag gates **only `subscribe`** (per account: `salesEnabled(account)`). The adapter stays registered while
   any record names the account, so renewals, cancels, webhooks and erasure keep working when sales are off.
 - `Subscription.account` (new). Old SUMIT records have none; readers default it to `subscriber.account`.
-- **Customer index.** `subscribersByCustomer(account, customerId)` filters on the top-level account today
-  (`payments-firestore/src/index.ts:90,328`), so a SUMIT subscriber who later subscribes with PayPal would never be
-  found by PayPal reads. New field `customerKeys: string[]` (`provider:merchant:customer` of every subscription),
-  written on every subscriber write, queried with `array-contains`. Transition: the store queries **both** the old
-  fields and `customerKeys` and merges until a verified backfill job has written `customerKeys` on every subscriber;
-  only then a later release drops the old query. The in-memory store implements the same contract.
+- **Customer lookup (corrected 2026-12-23: no new field, no backfill).** `subscribersByCustomer(account, customerId)`
+  filtered on the subscriber's top-level account, so a subscriber whose later subscription is on another account was
+  never found by that account's reads. It now matches the account and the customer **of the same subscription**
+  (`hasCustomer`, `accountOf`). Firestore already stores `customerIds` for every subscription on every document, so it
+  queries that field alone and matches the account in memory. The planned `customerKeys` field, dual query and backfill
+  are not needed. Postgres: migration 0006 replaces the function; no new column.
 - One live-or-pending subscription per subject across providers (unchanged rule).
 - One `Scan` per `standing_order` account; agreement accounts have no account scan.
 
@@ -292,7 +292,7 @@ effects carry no `after` and are dispatched exactly as today.
 ## 8. Test plan (test-first)
 
 Ship order: (1) §4.8 worker fix with a failing-before SUMIT test; (2) core + fake PayPal scenario suite; (3) adapter;
-(4) Firestore index + backfill; (5) app.
+(4) app (the planned Firestore index and backfill turned out unnecessary, §4.1).
 
 Fake-PayPal scenarios (each must fail on a naive implementation): first sale at approval with list lag; webhook before
 the list; duplicate/reordered webhooks; retry on day 11 then on-time next cycle (Codex #2); two renewals discovered

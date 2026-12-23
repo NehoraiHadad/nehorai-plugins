@@ -10,6 +10,7 @@ export const migrations = [
   readFileSync(new URL('../sql/0003_payments_reversals.sql', import.meta.url), 'utf8'),
   readFileSync(new URL('../sql/0004_payments_evidence.sql', import.meta.url), 'utf8'),
   readFileSync(new URL('../sql/0005_payments_undecided_pending.sql', import.meta.url), 'utf8'),
+  readFileSync(new URL('../sql/0006_payments_subscription_accounts.sql', import.meta.url), 'utf8'),
 ];
 
 const SETOF_FUNCTIONS = new Set([

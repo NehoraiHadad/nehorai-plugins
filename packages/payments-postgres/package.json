@@ -16,7 +16,8 @@
     "./sql/0002_payments_subscriptions.sql": "./sql/0002_payments_subscriptions.sql",
     "./sql/0003_payments_reversals.sql": "./sql/0003_payments_reversals.sql",
     "./sql/0004_payments_evidence.sql": "./sql/0004_payments_evidence.sql",
-    "./sql/0005_payments_undecided_pending.sql": "./sql/0005_payments_undecided_pending.sql"
+    "./sql/0005_payments_undecided_pending.sql": "./sql/0005_payments_undecided_pending.sql",
+    "./sql/0006_payments_subscription_accounts.sql": "./sql/0006_payments_subscription_accounts.sql"
   },
   "files": ["dist", "sql"],
   "scripts": {
