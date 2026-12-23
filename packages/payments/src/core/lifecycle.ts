@@ -171,6 +171,18 @@ export function stop(sub: Subscription, reason: Stop) {
   if (!alreadyStopped && activeBinding(order) && order.retryAtMs === null) order.retryAtMs = reason.atMs;
 }
 
+/** The whole payment of a delivered period went back. True when that stops the subscription: it was the latest one. */
+export function periodReversed(sub: Subscription, paymentKey: string, atMs: number, now: number): boolean {
+  const period = sub.periods.find((p) => p.paymentKey === paymentKey);
+  if (!period || period.reversedAtMs !== undefined) return false;
+  const latest = period === sub.periods.at(-1);
+  if (latest && sub.resume) sub.resume = null;
+  period.reversedAtMs = atMs;
+  if (sub.status !== 'live' || !latest || atMs >= sub.paidEndMs!) return false;
+  stop(sub, { by: 'system', reason: STOP_REASONS.reversed, atMs: now });
+  return true;
+}
+
 /** Why the core itself stopped a subscription, where the reason means more than "it ended". */
 export const STOP_REASONS = { unpaid: 'unpaid', reversed: 'reversed', late_order: 'late order' } as const;
 export type StopCause = keyof typeof STOP_REASONS;

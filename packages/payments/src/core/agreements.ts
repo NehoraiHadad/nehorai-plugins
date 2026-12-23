@@ -16,10 +16,10 @@ import { cancelCheckout, recordPage, type OpenedPage } from './checkout.js';
 import type { MutationResult } from '../types/provider-result.js';
 import { agreementEnded, agreementMayBill, deliveryPending, requestOverMs } from './order-review.js';
 import { alertEffect, newEffect, periodPaidId } from './effects.js';
-import { alert, due, edit, owe, publish, stop, stoppedUnpaid, stopUnpaid, withdrawUnpaid, type Change } from './lifecycle.js';
+import { alert, due, edit, owe, periodReversed, publish, stop, stoppedUnpaid, stopUnpaid, withdrawUnpaid, type Change } from './lifecycle.js';
 import { DAY, HOUR } from './periods.js';
 import { priceMismatch } from './holds.js';
-import { fullyReversed, initialBalance, reversedMinor } from './reversals.js';
+import { initialBalance, reversedMinor } from './reversals.js';
 import { accountOf, type GrantReader } from './storage.js';
 import { paymentKey, type Checkout, type HoldReason, type PaymentFact, type ProviderAttempt, type ProviderEvent } from './records.js';
 import type { Agreement, AgreementRead, AgreementSale, GrantResult, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
@@ -475,15 +475,17 @@ export function beginAgreementCancel(before: Subscriber, sequence: number, now: 
   return { change, attempt };
 }
 
-/** The app answered a delivery. Access advances here and only here. */
-export function saleDelivered(before: Subscriber, fact: PaymentFact, result: GrantResult | null, detail: string, now: number, policy: SubscriptionPolicy): Change | null {
+/**
+ * The app answered a delivery. Access advances here and only here. `returnedAtMs` is when the whole
+ * sale went back, if it did: a grant made before that ends at once, and a new one was refused.
+ */
+export function saleDelivered(before: Subscriber, fact: PaymentFact, result: GrantResult | null, returnedAtMs: number | null, detail: string, now: number, policy: SubscriptionPolicy): Change | null {
   const { sequence, period } = fact.subscription!;
   const change = edit(before);
   const sub = change.subscriber.subscriptions[sequence - 1];
   const sale = sub.agreement!.sales.find((known) => known.id === fact.payment.paymentId)!;
   if (sale.decision !== 'granted' || sale.delivered) return null;
-  const returned = fullyReversed(fact);
-  if (returned) sale.decision = 'refunded';
+  if (returnedAtMs !== null && result !== 'granted') sale.decision = 'refunded';
   else if (result === 'blocked') {
     sale.decision = 'held';
     change.writes.push({ ...fact, version: fact.version + 1, disposition: { status: 'held', hold: { reason: 'blocked', attempt: sale.deliveries, detail, heldAtMs: now, resolution: null } } });
@@ -495,6 +497,7 @@ export function saleDelivered(before: Subscriber, fact: PaymentFact, result: Gra
     sub.endedReason = null;
     sub.periods.push({ index: period!, paymentKey: fact.id, admittedAtMs: sale.decidedAtMs! });
     sub.paidEndMs = Math.max(sub.paidEndMs ?? 0, sale.endMs!);
+    if (returnedAtMs !== null) periodReversed(sub, fact.id, returnedAtMs, now);
   }
   finishAgreement(change, sub, now, policy);
   // The next sale may be waiting for this answer.
@@ -509,11 +512,14 @@ export function wakeAgreement(change: Change, sub: Subscription, now: number) {
   due(change.subscriber, now);
 }
 
-/** A booked refund ends the sale it returns, unless the sale was delivered: the period rules then apply. */
+/**
+ * A booked refund ends the sale it returns, unless it was delivered: the period rules then apply.
+ * While a delivery has no answer, only the app knows whether it granted, and that answer decides.
+ */
 export function saleReversed(sub: Subscription, paymentId: string, now: number) {
   const sale = sub.agreement?.sales.find((known) => known.id === paymentId);
   if (!sale || sale.delivered) return;
-  sale.decision = 'refunded';
+  if (sale.decision !== 'granted') sale.decision = 'refunded';
   sub.agreement!.nextReadAtMs = now;
 }
 

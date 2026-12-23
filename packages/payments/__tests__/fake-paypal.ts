@@ -1,4 +1,4 @@
-import { createPayments, InMemoryPaymentsStorage, type CheckoutProvider, type AgreementProvider, type AgreementRead, type AgreementStatus, type GrantResult, type SaleStatus } from '../src/core/index.js';
+import { createPayments, InMemoryPaymentsStorage, type CheckoutProvider, type AgreementProvider, type AgreementRead, type AgreementStatus, type GrantResult, type SaleStatus, type SubscriptionHandlers } from '../src/core/index.js';
 import { DAY, HOUR } from '../src/core/periods.js';
 import { providerError, providerOk } from '../src/types/provider-result.js';
 import { policy } from './subscriptions-fixture.js';
@@ -67,23 +67,24 @@ export function world() {
       return providerOk({ url: 'https://paypal/' + id, providerOrderId: id, amountMinor, currency, expiresAtMs: checkout.page.expiresAtMs });
     },
   };
+  const handlers: SubscriptionHandlers = {
+    async periodPaid({ paymentKey, key, periodEndMs }): Promise<GrantResult> {
+      if (delivered.has(key)) return delivered.get(key)!;
+      const result: GrantResult = state.erased || state.block === paymentKey ? 'blocked' : (await runtime.canGrant(paymentKey, storage)) ? 'granted' : 'blocked';
+      if (result === 'granted' && !grants.includes(paymentKey)) { grants.push(paymentKey); ends.push(periodEndMs); }
+      delivered.set(key, result);
+      return result;
+    },
+    async entitlement({ entitledUntilMs }) { entitled.push(entitledUntilMs); },
+    async providerQuiet({ subjectId }) { quiet.push(subjectId); },
+  };
   const runtime = createPayments({
     app: 'app', storage, now: () => clock.ms,
     handlers: { async fulfil() { throw Error('A first payment is not a checkout sale'); }, async alert({ reason }) { alerts.push(reason); } },
     refunds: { async reversed({ paymentKey }) { reversals.push(paymentKey); } },
     subscriptions: { policy, providers: [source] },
     providers: [checkouts],
-    subscriptionHandlers: {
-      async periodPaid({ paymentKey, key, periodEndMs }): Promise<GrantResult> {
-        if (delivered.has(key)) return delivered.get(key)!;
-        const result: GrantResult = state.erased || state.block === paymentKey ? 'blocked' : (await runtime.canGrant(paymentKey, storage)) ? 'granted' : 'blocked';
-        if (result === 'granted' && !grants.includes(paymentKey)) { grants.push(paymentKey); ends.push(periodEndMs); }
-        delivered.set(key, result);
-        return result;
-      },
-      async entitlement({ entitledUntilMs }) { entitled.push(entitledUntilMs); },
-      async providerQuiet({ subjectId }) { quiet.push(subjectId); },
-    },
+    subscriptionHandlers: handlers,
   });
 
   function charge(id: string, { at = clock.ms, amountMinor = 500, status = 'completed' as SaleStatus } = {}) {
@@ -122,6 +123,6 @@ export function world() {
     await webhook('I-1');
     return sale;
   }
-  return { clock, storage, agreements, cancels, alerts, state, runtime, grants, ends, entitled, quiet, reversals, source, checkouts, charge, approve, subscribe, sweep, pass, subscriber, sub, fact, webhook, refundEvent, live, month, start };
+  return { handlers, clock, storage, agreements, cancels, alerts, state, runtime, grants, ends, entitled, quiet, reversals, source, checkouts, charge, approve, subscribe, sweep, pass, subscriber, sub, fact, webhook, refundEvent, live, month, start };
 }
 export { DAY, HOUR, policy };

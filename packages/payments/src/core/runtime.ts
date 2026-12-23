@@ -154,7 +154,8 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
             break;
           }
           case 'period_paid':
-            if (await reversed(task.paymentKey)) break;
+            // An order's period was admitted before its delivery, so its refund needs no answer.
+            if ((await reversed(task.paymentKey)) && !(await agreementSale(task.paymentKey))) break;
             // Only the app knows whether an earlier try already granted it. It refuses a new grant itself (`canGrant`).
             result = await subscriptionHandlers!.periodPaid({ ...task, key, periodEndMs: await periodEndOf(task), admittedAtMs: effect.createdAtMs });
             if (result === 'blocked' && (await refusedSale(task.paymentKey))) blockedReason = 'money was returned before delivery';
@@ -213,6 +214,12 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       return fact && found ? { ...found, fact } : null;
     }
 
+    /** When the last of the money went back. */
+    async function returnedAt(id: string) {
+      const booked = await storage.reversalsForPayment(id);
+      return Math.max(...booked.filter((r) => r.state === 'proven' || r.state === 'lost').map((r) => r.proof!.effectiveAtMs));
+    }
+
     /** Evidence stored since the sale was admitted. */
     async function refusedSale(id: string) {
       const found = await agreementSale(id);
@@ -224,7 +231,8 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       for (let i = 0; i < MAX_ATTEMPTS; i++) {
         const found = await agreementSale(task.paymentKey);
         if (!found) return false;
-        const change = saleDelivered((await storage.get('subscriber', task.subjectId))!, found.fact, result, detail, now(), subscriptions!.policy);
+        const returnedAtMs = fullyReversed(found.fact) ? await returnedAt(task.paymentKey) : null;
+        const change = saleDelivered((await storage.get('subscriber', task.subjectId))!, found.fact, result, returnedAtMs, detail, now(), subscriptions!.policy);
         if (await storage.commit([completed, ...(change?.writes ?? [])])) return true;
         // Another worker finished this delivery.
         if ((await storage.get('effect', completed.id))?.version !== completed.version - 1) return true;
