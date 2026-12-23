@@ -1,5 +1,14 @@
 # @nehorai/payments-il
 
+## 0.2.11
+
+### Patch Changes
+
+- Updated dependencies [ffc6680]
+- Updated dependencies [ffc6680]
+- Updated dependencies [ffc6680]
+  - @nehorai/payments@0.15.0
+
 ## 0.2.10
 
 ### Patch Changes

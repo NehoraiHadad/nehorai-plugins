@@ -1,6 +1,6 @@
 {
   "name": "@nehorai/payments",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Generic payment orchestration library with circuit breaker and multi-provider routing",
   "type": "module",
   "main": "./dist/index.js",
