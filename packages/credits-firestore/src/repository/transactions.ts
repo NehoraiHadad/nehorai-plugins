@@ -42,6 +42,7 @@ import {
   type AccountSeedOptions,
   type CallerDocUpdate,
   type FirestoreUserCredits,
+  type CheckedGrantOptions,
   type GrantGuardOptions,
 } from "./credits-doc.js";
 import { planHoldBacking } from "./hold-backing.js";
@@ -292,13 +293,7 @@ export async function addCreditsAtomic(
 /**
  * A paid credit that applies once per payment.
  */
-export interface AddCreditsIdempotentInput extends GrantGuardOptions {
-  /**
-   * Read additional grant conditions in this transaction. Runs on each new grant
-   * attempt after unlessExists and onlyIf, never on replay or conflict. Use only
-   * transaction reads, since Firestore can retry. Throw to abort without writing.
-   */
-  checkGrant?: (tx: Transaction) => Promise<void>;
+export interface AddCreditsIdempotentInput extends CheckedGrantOptions {
   userId: string;
   amount: number;
   description: string;

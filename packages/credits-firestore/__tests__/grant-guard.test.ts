@@ -346,3 +346,36 @@ describe("addCreditsIdempotent checkGrant", () => {
     expect(checkGrant).not.toHaveBeenCalled();
   });
 });
+
+describe("grantSubscriptionCycle checkGrant", () => {
+  const ordered = { order: { sequence: 1, period: 0 }, lot: { funding: "paid", valueMicros: 1000 } } as const;
+  const orderedCycle = (repo: FirestoreCreditRepository, guards: Partial<GrantGuardOptions>, checkGrant: (tx: Transaction) => Promise<void>) =>
+    cycle(repo, guards, { ...ordered, checkGrant });
+
+  it("awaits one check per attempt before writes and skips a replay", async () => {
+    const { db, fake, guard, store } = makeFakeDb({ [BALANCE]: account() });
+    const repo = new FirestoreCreditRepository(db);
+    const seen: boolean[] = [];
+    const checkGrant = vi.fn(async (tx: Transaction) => {
+      await Promise.resolve();
+      seen.push((await tx.get(guard)).exists);
+    });
+    fake.conflictOnce = () => store.set(GUARD, { reviewed: true });
+    expect(await orderedCycle(repo, {}, checkGrant)).toBe("granted");
+    expect(seen).toEqual([false, true]);
+    expect(await orderedCycle(repo, {}, checkGrant)).toBe("granted");
+    expect(checkGrant).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates the refusal with nothing written, after the other guards", async () => {
+    const { db, guard, store } = makeFakeDb({ [BALANCE]: account(), [GUARD]: {} });
+    const repo = new FirestoreCreditRepository(db, { lotLedger: "on" });
+    const before = new Map(store);
+    const refusal = new Error("payment refused");
+    const checkGrant = vi.fn(async () => { throw refusal; });
+    expect(await orderedCycle(repo, { unlessExists: guard }, checkGrant)).toBe("blocked");
+    expect(checkGrant).not.toHaveBeenCalled();
+    await expect(orderedCycle(repo, {}, checkGrant)).rejects.toBe(refusal);
+    expect(store).toEqual(before);
+  });
+});

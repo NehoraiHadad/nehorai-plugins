@@ -47,7 +47,7 @@ import {
   toPortableCredits,
   type CallerDocUpdate,
   type FirestoreUserCredits,
-  type GrantGuardOptions,
+  type CheckedGrantOptions,
 } from "./credits-doc.js";
 import { planHoldBacking } from "./hold-backing.js";
 import { createJournalEntryInTransaction, getUserJournalCollection } from "./journal.js";
@@ -464,7 +464,7 @@ export async function checkAndHandleSubscriptionExpiry(
 /**
  * One paid subscription allotment: a renewal or an upgrade.
  */
-export interface SubscriptionCycleGrantInput extends SubscriptionCycleInput, GrantGuardOptions {
+export interface SubscriptionCycleGrantInput extends SubscriptionCycleInput, CheckedGrantOptions {
   /** Written only when the grant applies, for example a `creditsGranted` flag. */
   alsoUpdate?: CallerDocUpdate;
   /**
@@ -552,6 +552,7 @@ export async function grantSubscriptionCycle(
       if (order !== undefined && refusal.guard === "unlessExists") return "blocked";
       throw refusal;
     }
+    if (input.checkGrant) await input.checkGrant(transaction);
     if (!balanceDoc.exists) {
       throw new CreditError(
         `User credits not found for user ${userId}`,

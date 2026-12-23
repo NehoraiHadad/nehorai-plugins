@@ -204,7 +204,7 @@ missing, so it would need a lock shared with whoever writes the guard row.
 
 #### Checking multiple documents with `checkGrant`
 
-Only `addCreditsIdempotent` accepts an async `checkGrant`. Each transaction attempt
+`addCreditsIdempotent` and `grantSubscriptionCycle` accept an async `checkGrant`. Each transaction attempt
 checks for replay or conflict first, then runs `unlessExists`, `onlyIf` and
 `checkGrant` in order before writing. A thrown error propagates unchanged and
 aborts the grant, including `alsoUpdate`. Use the supplied transaction for every
