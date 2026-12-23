@@ -1,4 +1,4 @@
-import { createPayments, InMemoryPaymentsStorage, type CheckoutProvider, type AgreementRead, type AgreementStatus, type GrantResult, type SaleStatus } from '../src/core/index.js';
+import { createPayments, InMemoryPaymentsStorage, type CheckoutProvider, type AgreementProvider, type AgreementRead, type AgreementStatus, type GrantResult, type SaleStatus } from '../src/core/index.js';
 import { DAY, HOUR } from '../src/core/periods.js';
 import { providerError, providerOk } from '../src/types/provider-result.js';
 import { policy } from './subscriptions-fixture.js';
@@ -37,7 +37,7 @@ export function world() {
         };
         return providerOk(read);
       },
-      async cancelAgreement(id: string) {
+      async cancelAgreement(id: string): ReturnType<AgreementProvider['cancelAgreement']> {
         cancels.push(id);
         const a = agreements.get(id)!;
         if (state.loseCancel) return providerError('unknown_outcome', 'lost');
