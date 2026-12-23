@@ -14,7 +14,7 @@
 import { closeEffect } from './decide.js';
 import { cancelCheckout, recordPage, type OpenedPage } from './checkout.js';
 import type { MutationResult } from '../types/provider-result.js';
-import { agreementEnded, agreementMayBill, deliveryPending } from './order-review.js';
+import { agreementEnded, agreementMayBill, deliveryPending, requestOverMs } from './order-review.js';
 import { alertEffect, newEffect, periodPaidId } from './effects.js';
 import { alert, due, edit, owe, publish, stop, stoppedUnpaid, stopUnpaid, withdrawUnpaid, type Change } from './lifecycle.js';
 import { DAY, HOUR } from './periods.js';
@@ -63,7 +63,7 @@ export function stillRenews(sub: Subscription): boolean {
 export function newAgreement(deadlineMs: number, now: number): Agreement {
   return {
     id: null, status: 'approval_pending', statusAtMs: null, deadlineMs, openedAtMs: now, sales: [], readAtMs: null,
-    nextReadAtMs: now + FIRST_READS[0], unreadableSinceMs: null, cancelTries: 0, cancelAtMs: null, closedAtMs: null,
+    nextReadAtMs: now + FIRST_READS[0], unreadableSinceMs: null, cancelTries: 0, cancelSentAtMs: null, cancelAtMs: null, closedAtMs: null,
   };
 }
 
@@ -403,12 +403,15 @@ export function finishAgreement(change: Change, sub: Subscription, now: number, 
   const agreement = sub.agreement!;
   if (agreementMayBill(agreement)) {
     agreement.closedAtMs = null;
-    if (agreement.cancelTries === 0) withdrawUnpaid(change.subscriber, sub);
+    // Our cancellation may still arrive, unless the agreement was read billable once the request was surely over.
+    const { cancelSentAtMs, readAtMs } = agreement;
+    const canceling = cancelSentAtMs !== null && (readAtMs === null || readAtMs <= cancelSentAtMs + requestOverMs(policy));
+    if (!canceling) withdrawUnpaid(change.subscriber, sub);
     if (sub.stop || sub.status === 'ended') agreement.cancelAtMs ??= now;
     // A charge made before the unpaid stop turned up. Its delivery decides whether the stop still holds.
     // A held sale waits for a person, and billing must not go on meanwhile.
     const deciding = !agreement.sales.every(settled) && !agreement.sales.some((sale) => sale.decision === 'held');
-    if (agreement.cancelTries === 0 && stoppedUnpaid(change.subscriber, sub) && deciding) agreement.cancelAtMs = now + HOUR;
+    if (!canceling && stoppedUnpaid(change.subscriber, sub) && deciding) agreement.cancelAtMs = now + HOUR;
   } else agreement.cancelAtMs = null;
   const ended = sub.status === 'ended';
   const quiet = agreement.id === null ? ended : agreementEnded(agreement) && agreement.readAtMs !== null && agreement.readAtMs >= agreement.statusAtMs! + SALES_LAG_MS;
@@ -460,6 +463,7 @@ export function beginAgreementCancel(before: Subscriber, sequence: number, now: 
   const agreement = sub.agreement!;
   if (!agreementMayBill(agreement) || agreement.cancelAtMs === null || agreement.cancelAtMs > now) return null;
   const tries = ++agreement.cancelTries;
+  agreement.cancelSentAtMs = now;
   agreement.cancelAtMs = now + (tries === 1 ? HOUR : tries === 2 ? 6 * HOUR : DAY);
   const attempt: ProviderAttempt = {
     type: 'attempt', id: `${agreement.id}#cancel${tries}`, version: 1, account: accountOf(before, sub), operation: 'cancel_agreement',

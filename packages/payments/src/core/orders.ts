@@ -1,6 +1,6 @@
 import { alertItem, observe } from './observe.js';
 import { planResume, refreshMethod, reviewItems, mustConfirmEnd } from './resume.js';
-import { activeBinding, blocksBillingClearance, cancelMayHaveArrived, hasUnexpectedOrders, observedIds, pastMayBill, requestOverMs } from './order-review.js';
+import { activeBinding, blocksBillingClearance, cancelMayHaveArrived, hasUnexpectedOrders, observedIds, pastMayBill, requestOverMs, SEND_WITHIN_MS } from './order-review.js';
 import { recurringMayBill } from '../types/provider-result.js';
 import { recordAnswer } from './checkout.js';
 import { newEffect } from './effects.js';
@@ -53,7 +53,7 @@ function begin(change: Change, sub: Subscription, now: number, policy: Subscript
   const prefix = terms.reference + (create ? '#create' : '#cancel');
   const id = prefix + (order.attemptKeys.filter((key) => key.startsWith(prefix)).length + 1);
   order.attemptKeys.push(id);
-  const sendBy = now + 60_000;
+  const sendBy = now + SEND_WITHIN_MS;
   if (create) {
     order.state = 'creating';
     order.quietAfterMs = now + requestOverMs(policy);

@@ -209,6 +209,34 @@ describe('ending for non-payment waits for payments already found', () => {
     expect((await f.subscriber()).subscriptions[0].order).toMatchObject({ state: 'ended' });
   });
 
+  it('never sends a cancel that waited too long to leave', async () => {
+    const f = setup();
+    await f.start();
+    const paidEnd = (await f.subscriber()).subscriptions[0].paidEndMs!;
+    f.clock.ms = paidEnd + (policy.endUnpaidAfterDays + 5) * DAY;
+    const { commit } = f.storage;
+    let paused = false;
+    f.storage.commit = async (writes) => {
+      const ok = await commit.call(f.storage, writes);
+      if (ok && !paused && writes.some((w) => w.type === 'attempt' && w.operation === 'cancel_order')) {
+        // The worker stands still here. Meanwhile a renewal is found and another worker reads the order active.
+        paused = true;
+        f.clock.ms += HOUR;
+        const s = await f.subscriber();
+        const [sub] = s.subscriptions;
+        const next = { ...sub, paidEndMs: periodEnd(sub.schedule!, 2), periods: [...sub.periods, { ...sub.periods[0], paymentId: '2' }] };
+        await commit.call(f.storage, [{ ...s, version: s.version + 1, subscriptions: [next] }]);
+        await dueNow(f);
+        await f.sweep();
+      }
+      return ok;
+    };
+    await f.sweep();
+    expect(paused).toBe(true);
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
+    expect((await f.subscriber()).subscriptions[0]).toMatchObject({ status: 'live', stop: null, order: { state: 'exists', retryAtMs: null } });
+  });
+
   it('withdraws the stop once a later read proves that the cancel never arrived', async () => {
     const f = await cancelInFlight(async () => {});
     const s = await f.subscriber();

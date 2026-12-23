@@ -43,8 +43,10 @@ export function activeBinding(order: StandingOrder) {
   return order.state === 'unresolved' && id !== null && order.observedIds?.includes(id) === true;
 }
 
-/** An order request is over, answered or not, this long after it was recorded. */
-export const requestOverMs = (policy: SubscriptionPolicy) => 60_000 + policy.requestTimeoutMs + policy.maxRunMs;
+/** A recorded request leaves within this time or not at all. */
+export const SEND_WITHIN_MS = 60_000;
+/** So it is over, answered or not, this long after it was recorded. */
+export const requestOverMs = (policy: SubscriptionPolicy) => SEND_WITHIN_MS + policy.requestTimeoutMs + policy.maxRunMs;
 
 /**
  * Whether a cancellation we sent may have reached the provider. Only two things rule it out: the

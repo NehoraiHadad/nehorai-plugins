@@ -1,7 +1,7 @@
 import { agreementRunner, type AgreementSource } from './agreement-runner.js';
 import { accountId } from './provider.js';
 import { pastItem, mustConfirmEnd } from './resume.js';
-import { activeBinding, cancelMayHaveArrived, hasUnexpectedOrders } from './order-review.js';
+import { activeBinding, cancelMayHaveArrived, hasUnexpectedOrders, SEND_WITHIN_MS } from './order-review.js';
 import { recordAnswer } from './checkout.js';
 import { paidAfterAll } from './lifecycle.js';
 import { providerError } from '../types/provider-result.js';
@@ -157,7 +157,9 @@ function standingOrders(
       ? canSendCreate(current, attempt, now())
         ? await provider.createOrder(sub.order!.terms!, sub.plan.item)
         : providerError('invalid_request', 'Create no longer permitted')
-      : await provider.cancelOrder(String(attempt.terms.recurringItemId), sub.order!.terms!.customerId);
+      : now() < attempt.sentAtMs + SEND_WITHIN_MS
+        ? await provider.cancelOrder(String(attempt.terms.recurringItemId), sub.order!.terms!.customerId)
+        : providerError('not_sent', 'Too late to send');
     for (let i = 0; i < 5; i++) {
       const latest = (await storage.get('subscriber', subjectId))!;
       const active = latest.subscriptions.find((s) => s.order?.attemptKeys.at(-1) === attempt.id);

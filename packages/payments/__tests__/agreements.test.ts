@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { agreementProblem, agreementUndecided, canCancel, createPayments, periodDelivery, stillRenews } from '../src/core/index.js';
 import { DAY, HOUR, minute, paypal, plan, policy, world } from './fake-paypal.js';
+import { providerError } from '../src/types/provider-result.js';
 import { fixture } from './runtime-fixture.js';
 import { setup as sumit } from './subscription-runtime-fixture.js';
 
@@ -472,6 +473,49 @@ describe('ending', () => {
     expect((await w.fact(late!)).disposition).toMatchObject({ hold: { reason: 'late', resolution: null } });
     expect(w.cancels).toEqual(['I-1']);
     expect(await w.sub()).toMatchObject({ status: 'ended' });
+  });
+
+  it('withdraws the unpaid stop although a cancel was tried, once a later look shows it never arrived', async () => {
+    const w = world();
+    await w.live();
+    const paid = w.clock.ms;
+    const { provider } = w.source;
+    const { cancelAgreement } = provider;
+    let tried = 0;
+    provider.cancelAgreement = async () => {
+      tried++;
+      // The charge was made in time and is listed only now.
+      w.charge('I-1', { at: w.clock.ms - HOUR });
+      return providerError('not_sent', 'no connection');
+    };
+    while (!tried && w.clock.ms < paid + 60 * DAY) await w.pass(6 * HOUR, 6 * HOUR);
+    provider.cancelAgreement = cancelAgreement;
+    expect(tried).toBe(1);
+    await w.pass(DAY);
+    expect(w.grants).toHaveLength(2);
+    expect(w.cancels).toEqual([]);
+    expect(await w.sub()).toMatchObject({ status: 'live', stop: null, agreement: { status: 'active', cancelAtMs: null } });
+  });
+
+  it('sends no agreement cancel that waited too long to leave', async () => {
+    const w = world();
+    await w.live();
+    const commit = w.storage.commit.bind(w.storage);
+    let paused = false;
+    w.storage.commit = async (records) => {
+      const written = await commit(records);
+      if (written && !paused && records.some((r) => r.type === 'attempt' && r.operation === 'cancel_agreement')) {
+        paused = true;
+        w.clock.ms += 10 * minute;
+      }
+      return written;
+    };
+    await w.runtime.requestCancel('buyer', 1, 'user', 'enough');
+    await w.sweep();
+    expect(paused).toBe(true);
+    expect(w.cancels).toEqual([]);
+    await w.pass(2 * HOUR);
+    expect(w.cancels).toEqual(['I-1']);
   });
 
   it('lets a buyer cancel whatever may still charge them', async () => {

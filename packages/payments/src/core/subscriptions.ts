@@ -116,6 +116,8 @@ export interface Agreement {
   unreadableSinceMs: number | null;
   unreadableAlerted?: boolean;
   cancelTries: number;
+  /** When the last cancellation was recorded; null before the first. */
+  cancelSentAtMs: number | null;
   /** When a cancellation is sent next; null when none is wanted. */
   cancelAtMs: number | null;
   /** It can bill no more and every sale has a final decision. */

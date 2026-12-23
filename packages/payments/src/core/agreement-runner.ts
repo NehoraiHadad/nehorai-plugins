@@ -1,6 +1,8 @@
 /** Reads agreements and sends their cancellations. Every decision is made in agreements.ts. */
 import { applyAgreementRead, agreementUnreadable, beginAgreementCancel, closeUnopened } from './agreements.js';
+import { providerError } from '../types/provider-result.js';
 import { recordAnswer } from './checkout.js';
+import { SEND_WITHIN_MS } from './order-review.js';
 import { accountId } from './provider.js';
 import { paymentKey, type Checkout, type PaymentFact, type ProviderAccount, type ProviderEvent } from './records.js';
 import { accountOf } from './storage.js';
@@ -89,7 +91,9 @@ export function agreementRunner(
     });
     if (!committed || !begun) return;
     const { attempt } = begun as NonNullable<ReturnType<typeof beginAgreementCancel>>;
-    const answer = await providerOf(attempt.account).cancelAgreement(String(attempt.terms.agreementId), String(attempt.terms.reason));
+    const answer = now() < attempt.sentAtMs + SEND_WITHIN_MS
+      ? await providerOf(attempt.account).cancelAgreement(String(attempt.terms.agreementId), String(attempt.terms.reason))
+      : providerError('not_sent', 'Too late to send');
     await storage.commit([recordAnswer(attempt, answer, now())]);
     await refresh(subjectId, sequence);
   }
