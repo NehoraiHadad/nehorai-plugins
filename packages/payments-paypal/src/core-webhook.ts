@@ -6,6 +6,7 @@ import { readPaypalMoney, type CoreWebhookParams, type PaypalMoney } from './pay
 export interface PaypalRuntime {
   ingestProviderEvent(input: ProviderEventInput): Promise<boolean>;
   observeReference(reference: unknown, account: ProviderAccount, orderId: string): Promise<unknown>;
+  observeAgreement(reference: unknown, account: ProviderAccount, agreementId: string): Promise<unknown>;
   approveReference(reference: unknown, account: ProviderAccount, orderId: string): Promise<unknown>;
 }
 const object = (value: unknown): Record<string, unknown> =>
@@ -101,10 +102,8 @@ export async function webhook(
       const resource = object(JSON.parse(raw).resource);
       const billing = event.eventType.startsWith('BILLING.');
       const agreementId = id(billing ? resource.id : resource.billing_agreement_id);
-      // Nobody approved it yet, and our own answer already named it.
-      if (event.eventType === 'BILLING.SUBSCRIPTION.CREATED') return 200;
       // The event only says that something changed. What happened is read from PayPal.
-      if (agreementId && (await runtime.observeReference(billing ? resource.custom_id : resource.custom, account, agreementId))) return 200;
+      if (agreementId && (await runtime.observeAgreement(billing ? resource.custom_id : resource.custom, account, agreementId))) return 200;
     }
     const sales = ['PAYMENT.CAPTURE.COMPLETED', 'PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED', 'PAYMENT.CAPTURE.PENDING'];
     if (sales.includes(event.eventType) && event.orderId) {

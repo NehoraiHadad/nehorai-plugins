@@ -51,6 +51,10 @@ function setup() {
     sub: null as any,
     rows: null as any[] | null,
     pages: 1,
+    /** Runs after PayPal made the agreement and before we hear about it. */
+    created: async () => {},
+    next: (url: URL) => url,
+    list: {} as object,
     fail: {} as Record<string, () => Response>,
   };
   vi.stubGlobal('fetch', async (address: string, init: { method: string; body?: string; headers: Record<string, string> }) => {
@@ -70,14 +74,17 @@ function setup() {
     if (path === '/v1/billing/plans/P-1') return Response.json(remote.plan);
     if (path === '/v1/billing/subscriptions') {
       remote.sub = { id: 'I-1', status: 'APPROVAL_PENDING', custom_id: body.custom_id, plan_id: body.plan_id, create_time: new Date(clock.ms).toISOString() };
+      await remote.created();
       return Response.json({ ...remote.sub, links: [{ rel: 'approve', href: 'https://paypal/approve' }] }, { status: 201 });
     }
     if (path.endsWith('/transactions')) {
       if (!remote.rows) return Response.json(none, { status: 404 });
       const at = Number(url.searchParams.get('page') ?? 1);
       const size = Math.ceil(remote.rows.length / remote.pages);
-      const links = at < remote.pages ? [{ rel: 'NEXT', href: `https://api-m.sandbox.paypal.com${path}?page=${at + 1}` }] : [];
-      return Response.json({ transactions: remote.rows.slice((at - 1) * size, at * size), links });
+      const next = new URL(url);
+      next.searchParams.set('page', String(at + 1));
+      const links = at < remote.pages ? [{ rel: 'NEXT', href: remote.next(next).href }] : [];
+      return Response.json({ transactions: remote.rows.slice((at - 1) * size, at * size), total_items: remote.rows.length, total_pages: remote.pages, links, ...remote.list });
     }
     if (path.endsWith('/cancel')) {
       Object.assign(remote.sub, { status: 'CANCELLED', status_update_time: new Date(clock.ms).toISOString() });
@@ -136,6 +143,10 @@ describe('the approval page', () => {
       (p: any) => (p.billing_cycles[0].frequency.interval_unit = 'DAY'),
       (p: any) => (p.billing_cycles[0].total_cycles = 12),
       (p: any) => (p.status = 'INACTIVE'),
+      (p: any) => (p.id = 'P-2'),
+      (p: any) => (p.product_id = 'PROD-2'),
+      (p: any) => (p.taxes = { percentage: '18', inclusive: false }),
+      (p: any) => (p.payment_preferences.payment_failure_threshold = 0),
     ]) {
       const f = setup();
       await f.subscribe();
@@ -144,6 +155,26 @@ describe('the approval page', () => {
       expect((await f.runtime.subscribe({ subjectId: 'other', orderId: 'x', plan, validForMs: HOUR, page })).status).not.toBe('redirect');
       expect(f.calls.map((c) => c.path)).toEqual(['/v1/billing/plans/P-1']);
     }
+  });
+
+  it.each([{ percentage: '18', inclusive: true }, { percentage: '0.0', inclusive: false }])('sells a plan whose tax adds nothing to the price: %j', async (taxes) => {
+    const f = setup();
+    await f.subscribe();
+    f.remote.plan.taxes = taxes;
+    expect((await f.runtime.subscribe({ subjectId: 'other', orderId: 'x', plan, validForMs: HOUR, page })).status).toBe('redirect');
+  });
+
+  it.each([
+    ['a refusal', () => Response.json({ name: 'UNPROCESSABLE_ENTITY', message: 'buyer@example.com is blocked', details: [{ issue: 'USER_BLOCKED', description: 'buyer@example.com' }] }, { status: 422 }), 'PayPal POST /v1/billing/subscriptions failed (HTTP 422, UNPROCESSABLE_ENTITY, USER_BLOCKED)'],
+    ['prose in place of codes', () => Response.json({ name: 'buyer@example.com', details: [{ issue: 'ask buyer@example.com' }] }, { status: 422 }), 'PayPal POST /v1/billing/subscriptions failed (HTTP 422)'],
+    ['a body that is not JSON', () => new Response('buyer@example.com', { status: 502 }), 'PayPal POST /v1/billing/subscriptions answer is not JSON (HTTP 502)'],
+  ])('stores no text of PayPal after %s', async (_, answer, message) => {
+    const f = setup();
+    f.remote.fail['POST /v1/billing/subscriptions'] = answer;
+    await f.subscribe();
+    const attempt = await f.storage.get('attempt', 'open_page:o.1');
+    expect(attempt!.error!.message).toBe(message);
+    expect(JSON.stringify(attempt)).not.toContain('buyer@example.com');
   });
 
   it.each([
@@ -184,6 +215,10 @@ describe('reading an agreement', () => {
     ['the list fails', (r: any) => (r.fail['/transactions'] = () => Response.json({}, { status: 500 }))],
     ['an active agreement has no list', (r: any) => (r.rows = null)],
     ['a row has an unknown status', (r: any) => (r.rows[0].status = 'NEW')],
+    ['the list is shorter than its count', (r: any) => (r.list = { transactions: [], total_items: 1, total_pages: 1 })],
+    ['a counted list is left out', (r: any) => (r.list = { transactions: undefined })],
+    ['one sale fills the place of two', (r: any) => (r.list = { transactions: [r.rows[0], r.rows[0]], total_items: 2 })],
+    ['the count is not a number', (r: any) => (r.list = { total_items: 'many' })],
     ['a row has no amount', (r: any) => delete r.rows[0].amount_with_breakdown],
     ['the body is not JSON', (r: any) => (r.fail['GET /v1/billing/subscriptions/I-1'] = () => new Response('<html>', { status: 404 }))],
   ])('says it could not read when %s', async (_, damage) => {
@@ -192,6 +227,43 @@ describe('reading an agreement', () => {
     f.charge('A', NEXT);
     damage(f.remote);
     expect(await f.paypal.agreements!.readAgreement('I-1')).toMatchObject({ ok: false, error: { kind: 'unavailable' } });
+  });
+
+  it.each([{ transactions: [], total_items: 0, total_pages: 0 }, { total_items: 0 }, {}])('reads an approved agreement with no sales yet: %j', async (body) => {
+    const f = setup();
+    await f.subscribe();
+    f.charge('A', NEXT);
+    f.remote.fail['/transactions'] = () => Response.json(body);
+    expect(await f.paypal.agreements!.readAgreement('I-1')).toMatchObject({ ok: true, value: { status: 'active', sales: [] } });
+  });
+
+  it.each([
+    ['another agreement', (u: URL) => { u.pathname = u.pathname.replace('I-1', 'I-2'); }],
+    ['another resource', (u: URL) => { u.pathname = '/v1/billing/plans/P-1'; }],
+    ['a later start', (u: URL) => u.searchParams.set('start_time', '2026-12-22T00:00:00Z')],
+    ['an earlier end', (u: URL) => u.searchParams.set('end_time', '2026-12-22T00:00:00Z')],
+    ['no range', (u: URL) => { u.search = '?page=2'; }],
+  ])('does not follow a page link to %s', async (_, change) => {
+    const f = setup();
+    await f.subscribe();
+    for (const id of ['A', 'B']) f.charge(id, NEXT);
+    f.remote.pages = 2;
+    f.remote.next = (url) => (change(url), url);
+    expect(await f.paypal.agreements!.readAgreement('I-1')).toMatchObject({ ok: false, error: { kind: 'unavailable' } });
+    expect(f.calls.filter((c) => c.path.endsWith('/transactions'))).toHaveLength(1);
+  });
+
+  it('follows a page link that writes the same range without fractions of a second', async () => {
+    const f = setup();
+    f.clock.ms += 123;
+    await f.subscribe();
+    for (const id of ['A', 'B']) f.charge(id, NEXT);
+    f.remote.pages = 2;
+    f.remote.next = (url) => {
+      for (const key of ['start_time', 'end_time']) url.searchParams.set(key, url.searchParams.get(key)!.replace(/\.\d+Z$/, 'Z'));
+      return url;
+    };
+    expect(await f.paypal.agreements!.readAgreement('I-1')).toMatchObject({ ok: true, value: { sales: [{ id: 'A' }, { id: 'B' }] } });
   });
 
   it('believes a missing agreement only before anyone approved it', async () => {
@@ -235,6 +307,41 @@ describe('webhooks', () => {
     await f.hook('PAYMENT.SALE.COMPLETED', f.sale('A'));
     expect(await f.hook(type, resource)).toBe(200);
     expect(await f.runtime.listUnhandled()).toMatchObject([{ kind, captureId: 'A', amountMinor: 2990, currency: 'ILS' }]);
+  });
+
+  const created = { id: 'I-1', custom_id: 'sc:o.1' };
+
+  it('stores the agreement named by a created event that comes before our own answer', async () => {
+    const f = setup();
+    const seen: unknown[] = [];
+    f.remote.created = async () => {
+      seen.push(await f.hook('BILLING.SUBSCRIPTION.CREATED', created), (await f.sub()).agreement!.id);
+    };
+    expect(await f.subscribe()).toMatchObject({ status: 'redirect' });
+    expect(seen).toEqual([200, 'I-1']);
+    expect(await f.sub()).toMatchObject({ status: 'awaiting_first_payment', agreement: { id: 'I-1' } });
+    expect(f.alerts).toEqual([]);
+    expect(await f.runtime.listUnhandled()).toEqual([]);
+  });
+
+  it('asks PayPal to send a created event again when it could not be stored', async () => {
+    const f = setup();
+    const seen: number[] = [];
+    const commit = f.storage.commit.bind(f.storage);
+    f.remote.created = async () => {
+      f.storage.commit = async () => { throw Error('down'); };
+      seen.push(await f.hook('BILLING.SUBSCRIPTION.CREATED', created), await f.hook('BILLING.SUBSCRIPTION.CREATED', { ...created, id: 'I-9' }));
+      f.storage.commit = commit;
+    };
+    await f.subscribe();
+    expect(seen).toEqual([503, 503]);
+  });
+
+  it('keeps a created event of an agreement we did not make, for the owner', async () => {
+    const f = setup();
+    await f.subscribe();
+    expect(await f.hook('BILLING.SUBSCRIPTION.CREATED', { ...created, id: 'I-9' })).toBe(200);
+    expect(await f.runtime.listUnhandled()).toMatchObject([{ kind: 'other', eventType: 'BILLING.SUBSCRIPTION.CREATED' }]);
   });
 
   it('keeps an event about an agreement we do not know, for the owner', async () => {

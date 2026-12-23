@@ -65,6 +65,7 @@ import {
   mapRefundStatus,
   mapSubscriptionStatus,
   mapPaypalError,
+  paypalErrorCode,
   type PaypalOrder,
   type PaypalCapture,
   type PaypalRefund,
@@ -106,6 +107,8 @@ interface RawResult {
   ok: boolean;
   status: number;
   data: unknown;
+  /** Method and path, for error messages. */
+  operation: string;
 }
 
 /** One answered call, or why there is no answer. `sent` tells whether PayPal may have acted. */
@@ -160,12 +163,12 @@ export class PaypalProvider
     });
 
     if (!response.ok) {
-      throw new Error(
-        `PayPal OAuth token request failed: ${response.status} ${response.statusText}`
-      );
+      throw new Error(`PayPal OAuth token request failed (HTTP ${response.status})`);
     }
 
-    const data = (await response.json()) as PaypalTokenResponse;
+    const data = (await response.json().catch(() => {
+      throw new Error('PayPal OAuth answer is not JSON');
+    })) as PaypalTokenResponse;
     if (!data.access_token) {
       throw new Error('PayPal OAuth response missing access_token');
     }
@@ -228,8 +231,8 @@ export class PaypalProvider
         const err = result.data as PaypalErrorResponse;
         return {
           success: false,
-          error: mapPaypalError(err, result.status),
-          errorCode: err?.name ?? String(result.status),
+          error: mapPaypalError(err, result.status, result.operation),
+          errorCode: paypalErrorCode(err) ?? String(result.status),
         };
       }
 
@@ -280,7 +283,7 @@ export class PaypalProvider
           verified: false,
           valid: false,
           externalRef: params.orderId,
-          error: mapPaypalError(getRes.data as PaypalErrorResponse, getRes.status),
+          error: mapPaypalError(getRes.data as PaypalErrorResponse, getRes.status, getRes.operation),
         };
       }
 
@@ -300,7 +303,8 @@ export class PaypalProvider
             externalRef: params.orderId,
             error: mapPaypalError(
               capRes.data as PaypalErrorResponse,
-              capRes.status
+              capRes.status,
+              capRes.operation
             ),
           };
         }
@@ -368,7 +372,7 @@ export class PaypalProvider
       if (!res.ok) {
         return {
           success: false,
-          error: mapPaypalError(res.data as PaypalErrorResponse, res.status),
+          error: mapPaypalError(res.data as PaypalErrorResponse, res.status, res.operation),
         };
       }
       return { success: true, order: res.data as PaypalOrder };
@@ -421,8 +425,8 @@ export class PaypalProvider
         return {
           success: false,
           httpStatus: res.status,
-          error: mapPaypalError(err, res.status),
-          errorCode: err?.name ?? String(res.status),
+          error: mapPaypalError(err, res.status, res.operation),
+          errorCode: paypalErrorCode(err) ?? String(res.status),
         };
       }
       const order = res.data as PaypalOrder;
@@ -500,7 +504,7 @@ export class PaypalProvider
         const err = res.data as PaypalErrorResponse;
         return {
           success: false,
-          error: mapPaypalError(err, res.status),
+          error: mapPaypalError(err, res.status, res.operation),
         };
       }
 
@@ -583,8 +587,8 @@ export class PaypalProvider
         const err = res.data as PaypalErrorResponse;
         return {
           success: false,
-          error: mapPaypalError(err, res.status),
-          errorCode: err?.name ?? String(res.status),
+          error: mapPaypalError(err, res.status, res.operation),
+          errorCode: paypalErrorCode(err) ?? String(res.status),
         };
       }
 
@@ -646,7 +650,7 @@ export class PaypalProvider
       if (!res.ok) {
         return {
           success: false,
-          error: mapPaypalError(res.data as PaypalErrorResponse, res.status),
+          error: mapPaypalError(res.data as PaypalErrorResponse, res.status, res.operation),
         };
       }
       return { success: true, status: 'canceled', canceledAt: new Date() };
@@ -676,9 +680,9 @@ export class PaypalProvider
         const err = res.data as PaypalErrorResponse;
         return {
           success: false,
-          error: mapPaypalError(err, res.status),
+          error: mapPaypalError(err, res.status, res.operation),
           // PayPal's documented error body names the error; anything else falls back to the status.
-          errorCode: typeof err?.name === 'string' && err.name !== '' ? err.name : String(res.status),
+          errorCode: paypalErrorCode(err) ?? String(res.status),
           httpStatus: res.status,
         };
       }
@@ -747,8 +751,8 @@ export class PaypalProvider
         const err = res.data as PaypalErrorResponse;
         return {
           success: false,
-          error: mapPaypalError(err, res.status),
-          errorCode: err?.name ?? String(res.status),
+          error: mapPaypalError(err, res.status, res.operation),
+          errorCode: paypalErrorCode(err) ?? String(res.status),
         };
       }
       const sub = res.data as PaypalSubscription;
@@ -790,8 +794,8 @@ export class PaypalProvider
         const err = res.data as PaypalErrorResponse;
         return {
           success: false,
-          error: mapPaypalError(err, res.status),
-          errorCode: err?.name ?? String(res.status),
+          error: mapPaypalError(err, res.status, res.operation),
+          errorCode: paypalErrorCode(err) ?? String(res.status),
         };
       }
       const product = res.data as PaypalProduct;
@@ -848,8 +852,8 @@ export class PaypalProvider
         const err = res.data as PaypalErrorResponse;
         return {
           success: false,
-          error: mapPaypalError(err, res.status),
-          errorCode: err?.name ?? String(res.status),
+          error: mapPaypalError(err, res.status, res.operation),
+          errorCode: paypalErrorCode(err) ?? String(res.status),
         };
       }
       const plan = res.data as PaypalPlan;
@@ -873,8 +877,8 @@ export class PaypalProvider
         const err = res.data as PaypalErrorResponse;
         return {
           success: false,
-          error: mapPaypalError(err, res.status),
-          errorCode: err?.name ?? String(res.status),
+          error: mapPaypalError(err, res.status, res.operation),
+          errorCode: paypalErrorCode(err) ?? String(res.status),
         };
       }
       return { success: true };
@@ -1067,15 +1071,17 @@ export class PaypalProvider
 
     // PayPal returns 200/201 with a body; 204 (no content) on some ops.
     const text = await response.text();
+    const operation = `${method} ${path.split('?')[0]}`;
     let data;
     try {
       data = text ? JSON.parse(text) : {};
-    } catch (error) {
-      if (!options.capture || response.ok) throw error;
+    } catch {
+      // The parser's own message quotes the body.
+      if (!options.capture || response.ok) throw new Error(`PayPal ${operation} answer is not JSON (HTTP ${response.status})`);
       // Keep an explicit HTTP refusal even if the error body is not JSON.
       data = {};
     }
-    return { ok: response.ok, status: response.status, data };
+    return { ok: response.ok, status: response.status, data, operation };
   }
 
   private handleError(error: unknown): { success: false; error: string } {

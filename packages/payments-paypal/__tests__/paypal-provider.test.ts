@@ -212,7 +212,7 @@ describe('PaypalProvider', () => {
         idempotencyKey: 'ord_err',
       });
       expect(result.success).toBe(false);
-      expect(result.error).toMatch(/could not be performed/);
+      expect(result.error).toBe('PayPal POST /v2/checkout/orders failed (HTTP 422, UNPROCESSABLE_ENTITY, CURRENCY_NOT_SUPPORTED)');
       expect(result.errorCode).toBe('UNPROCESSABLE_ENTITY');
     });
   });
@@ -325,7 +325,7 @@ describe('PaypalProvider', () => {
       });
       expect(result.verified).toBe(false);
       expect(result.valid).toBe(false);
-      expect(result.error).toMatch(/Not found/);
+      expect(result.error).toMatch(/HTTP 404, RESOURCE_NOT_FOUND/);
     });
   });
 
@@ -389,7 +389,7 @@ describe('PaypalProvider', () => {
         idempotencyKey: 'refund_ord_3',
       });
       expect(result.success).toBe(false);
-      expect(result.error).toMatch(/fully refunded/);
+      expect(result.error).toMatch(/HTTP 422, UNPROCESSABLE_ENTITY/);
     });
   });
 
@@ -644,7 +644,7 @@ describe('PaypalProvider', () => {
         idempotencyKey: 'c',
       });
       expect(result.success).toBe(false);
-      expect(result.error).toMatch(/Already canceled/);
+      expect(result.error).toMatch(/HTTP 422, UNPROCESSABLE_ENTITY/);
     });
   });
 
@@ -668,7 +668,7 @@ describe('PaypalProvider', () => {
       const result = await new PaypalProvider(config).getSubscription('I-1');
       expect(result).toEqual({
         success: false,
-        error: 'nope',
+        error: `PayPal GET /v1/billing/subscriptions/I-1 failed (HTTP ${status}, ${name})`,
         errorCode: name,
         httpStatus: status,
       });

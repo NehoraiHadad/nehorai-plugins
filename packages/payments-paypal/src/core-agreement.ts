@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { providerError, providerOk, type MutationErrorKind } from '@nehorai/payments/types';
 import type { AgreementProvider, AgreementRead, Checkout, CheckoutProvider, ProviderAccount } from '@nehorai/payments/core';
 import type { PaypalExchange, PaypalProvider } from './paypal-provider.js';
-import { mapPaypalError, minorToDecimalString, PAYPAL_ENDPOINTS, readPaypalMoney } from './paypal-types.js';
+import { mapPaypalError, minorToDecimalString, PAYPAL_ENDPOINTS, paypalErrorCode, readPaypalMoney } from './paypal-types.js';
 import type { PaypalErrorResponse, PaypalLink, PaypalMoney, PaypalPlan, PaypalSubscription } from './paypal-types.js';
 
 /** Where the app keeps the PayPal ids of what it sells. PayPal cannot find them by our key. */
@@ -42,8 +42,7 @@ const time = (value: unknown) => {
 function failure(answer: PaypalExchange): Failed {
   if (!('status' in answer)) return { kind: answer.sent ? 'lost' : 'not_sent', message: answer.message };
   const body = answer.data as PaypalErrorResponse | null;
-  const code = typeof body?.name === 'string' ? body.name : undefined;
-  return { kind: 'answered', status: answer.status, code, message: mapPaypalError(body ?? {}, answer.status) };
+  return { kind: 'answered', status: answer.status, code: paypalErrorCode(body), message: mapPaypalError(body, answer.status, answer.operation) };
 }
 
 /** Only an explicit refusal proves that nothing was made. */
@@ -94,16 +93,20 @@ export function paypalAgreements(
   });
 
   /** The buyer must never approve terms that differ from ours, whoever changed the plan at PayPal. */
-  function sells(plan: PaypalPlan, order: Checkout['order']) {
+  function sells(plan: PaypalPlan, ids: { plan: string; product: string }, order: Checkout['order']) {
     const [cycle, ...others] = plan.billing_cycles ?? [];
     const price = readPaypalMoney(cycle?.pricing_scheme?.fixed_price);
     const fee = plan.payment_preferences?.setup_fee?.value;
+    const taxes = plan.taxes as { percentage?: string; inclusive?: boolean } | undefined;
     return (
+      plan.id === ids.plan && plan.product_id === ids.product &&
       plan.status === 'ACTIVE' && !others.length &&
       cycle?.tenure_type === 'REGULAR' && cycle.total_cycles === 0 &&
       cycle.frequency?.interval_unit === 'MONTH' && cycle.frequency.interval_count === 1 &&
       price?.amountMinor === order.amountMinor && price.currency === order.currency &&
-      plan.payment_preferences?.auto_bill_outstanding === false && (fee === undefined || Number(fee) === 0)
+      plan.payment_preferences?.auto_bill_outstanding === false && plan.payment_preferences.payment_failure_threshold === 1 &&
+      // PayPal includes the tax in the price unless told otherwise.
+      (taxes?.inclusive !== false || Number(taxes.percentage) === 0) && (fee === undefined || Number(fee) === 0)
     );
   }
 
@@ -118,38 +121,52 @@ export function paypalAgreements(
     if (!('id' in found)) return found;
     const answer = await client.exchange('GET', PAYPAL_ENDPOINTS.getPlan(found.id));
     if (!('status' in answer) || !answer.ok) return failure(answer);
-    if (!sells(answer.data as PaypalPlan, order)) return { kind: 'answered', status: 400, message: `PayPal plan ${found.id} does not match what is sold` };
+    if (!sells(answer.data as PaypalPlan, { plan: found.id, product: product.id }, order)) return { kind: 'answered', status: 400, message: `PayPal plan ${found.id} does not match what is sold` };
     return found;
   }
 
   /** Every sale of the agreement, or null when any part of the list could not be read. */
   async function salesOf(id: string, createdMs: number): Promise<AgreementRead['sales'] | Failed> {
-    const iso = (ms: number) => new Date(ms).toISOString();
-    const query = new URLSearchParams({ start_time: iso(createdMs - 86_400_000), end_time: iso(now() + 60_000) });
-    let path: string | undefined = `${PAYPAL_ENDPOINTS.getSubscription(id)}/transactions?${query}`;
-    const sales: AgreementRead['sales'] = [];
+    // Whole seconds, so that a page link names the same range whatever precision PayPal writes it in.
+    const iso = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOString();
+    const range = { start_time: iso(createdMs - 86_400_000), end_time: iso(now() + 60_000) };
+    const list = `${PAYPAL_ENDPOINTS.getSubscription(id)}/transactions`;
+    /** The next page, or null when the link leads out of this history. Only its path and query are ever used. */
+    const follow = (href: unknown) => {
+      if (typeof href !== 'string' || !URL.canParse(href, 'https://paypal.invalid')) return null;
+      const { pathname, search, searchParams } = new URL(href, 'https://paypal.invalid');
+      const same = Object.entries(range).every(([key, value]) => time(searchParams.get(key)) === time(value));
+      return pathname === list && same ? pathname + search : null;
+    };
+    let path: string | undefined = `${list}?${new URLSearchParams(range)}`;
+    const sales = new Map<string, AgreementRead['sales'][number]>();
+    const declared = new Set<unknown>();
     for (let page = 0; path; page++) {
       const answer = await client.exchange('GET', path);
       if (!('status' in answer) || !answer.ok) return failure(answer);
-      const body = answer.data as { transactions?: unknown; links?: PaypalLink[]; total_pages?: number };
+      const body = answer.data as { transactions?: unknown; links?: PaypalLink[]; total_items?: unknown; total_pages?: number };
       const unusable = (message: string): Failed => ({ kind: 'answered', status: answer.status, message });
+      if (body.total_items !== undefined) declared.add(body.total_items);
+      // PayPal may leave the list out when it is empty. A count that says otherwise is caught below.
       if (body.transactions !== undefined && !Array.isArray(body.transactions)) return unusable('The sale list has no rows');
       for (const row of (body.transactions ?? []) as Array<Record<string, unknown>>) {
         const money = readPaypalMoney((row.amount_with_breakdown as { gross_amount?: PaypalMoney } | undefined)?.gross_amount);
         const status = saleStatuses[String(row.status)];
         const atMs = time(row.time);
         if (typeof row.id !== 'string' || !row.id || !money || !status || atMs === null) return unusable('Unknown sale row');
-        sales.push({ id: row.id, atMs, ...money, status });
+        sales.set(row.id, { id: row.id, atMs, ...money, status });
       }
-      const next = body.links?.find((link) => link.rel?.toLowerCase() === 'next')?.href;
+      const next = body.links?.find((link) => link.rel?.toLowerCase() === 'next');
       if (!next && (body.total_pages ?? 1) > page + 1) return unusable('The sale list is cut');
       if (page === 50) return unusable('The sale list does not end');
       if (next) {
-        const url = new URL(next, 'https://paypal.invalid');
-        path = url.pathname + url.search;
+        const target = follow(next.href);
+        if (!target) return unusable('The next page is not of this sale list');
+        path = target;
       } else path = undefined;
+      if (!path && [...declared].some((count) => count !== sales.size)) return unusable('The sale list does not hold the declared number of sales');
     }
-    return sales;
+    return [...sales.values()];
   }
 
   const unreadable = (f: Failed) => providerError(f.status === 401 || f.status === 403 ? 'unauthorized' : 'unavailable', f.message, { providerCode: f.code, httpStatus: f.status });

@@ -102,7 +102,11 @@ This replaces the first draft's separate cycle, page and queue machinery (its hi
 - **One read, one decision.** `readAgreement` returns the status and the whole sale history. `applyAgreementRead`
   (`core/agreements.ts`, pure) decides everything from it: the first page, the periods, the end and the next look.
   The checkout sweep and the renewal queue never decide an agreement's money. A partial history is a failed read.
-- **Identity is separate from capture.** An `I-…` named by any answer or webhook is stored, also on a closed page.
+- **Identity is separate from capture.** An `I-…` named by any answer or webhook is stored, also on a closed page
+  (`observeAgreement`). A second agreement under the same reference is not ours: its event goes to the owner.
+- **One purchase per buyer, whichever is found first.** Two closed pages may both turn out to be paid in time. The one
+  admitted first wins, from its admission and not only from its delivery. The other is held `late` with a refund task,
+  and the owner cannot release a held sale beside it.
 - **Lateness uses PayPal's timestamps**, never the time we noticed. A sale charged before the page deadline completes
   the purchase whenever it is seen. One charged after it, or after a stop, is held `late` with a refund task.
 - **First charge** (D-PS4): due + 24 h, decided only on a read taken at least 6 h after the due time.
@@ -203,19 +207,24 @@ No ordering exists between effects: §4.4 creates a sale's `period_paid` effect 
 - One adapter per merchant (§4.1): packs unchanged; `subscription_first` creates the agreement.
 - **Catalog**: one product per app; one plan per `(environment, merchant, app, planId, amount, currency)`,
   created on demand with `PayPal-Request-Id = sha256` of that full identity, stored by the app under the same key.
-  Before an approval link is returned the adapter reads the plan and checks price, currency, interval,
-  `total_cycles 0`, `auto_bill_outstanding false`; a mismatch refuses the checkout. A price change makes a new plan;
+  Before an approval link is returned the adapter reads the plan and checks its id, product, price, currency, interval,
+  `total_cycles 0`, `auto_bill_outstanding false`, `payment_failure_threshold 1`, no setup fee and no tax added to the
+  price; a mismatch refuses the checkout. A price change makes a new plan;
   existing agreements keep their terms (no `update-pricing-schemes`, so V11 never applies to us).
   Plan settings: `MONTH×1`, `total_cycles 0`, `auto_bill_outstanding false` (D10), `payment_failure_threshold 1`,
   no setup fee.
 - **Create**: `POST /v1/billing/subscriptions`, `custom_id` = checkout reference (N9), request id = sha256(account,
   'create', reference), `SUBSCRIBE_NOW`, `NO_SHIPPING`, locale, return/cancel URLs. **Never sent twice:** in the
   sandbox (2026-12-23) a repeated request id returned the same product and plan, but a second agreement. After a lost
-  answer the page closes unpaid. Nobody received that agreement's approval link, so it cannot be charged.
+  answer the page closes unpaid. Nobody received that agreement's approval link, so it cannot be charged. When its
+  `CREATED` event arrives the agreement is followed like any other unapproved one, and an erasure waits for it too.
 - **Reads**: `readAgreement(id)` = `GET /subscriptions/{id}?fields=plan` (the plan gives the interval), then the full
-  history `/transactions?start_time=<agreement create − 1 d>&end_time=<now>`, over every page.
-- **Webhook**: verify as today; `BILLING.SUBSCRIPTION.*` and `PAYMENT.SALE.COMPLETED/PENDING/DENIED` → locate the
-  subscription by agreement id or `custom` and schedule an immediate read; `PAYMENT.SALE.REFUNDED/REVERSED` and
+  history `/transactions?start_time=<agreement create − 1 d>&end_time=<now>`, over every page. The unique sales must
+  equal every `total_items` PayPal declares, and a next-page link must name the same agreement and range; anything else
+  is a failed read. PayPal's schema requires neither field, so an answer with no list and no count is an empty history.
+- **Errors**: stored and logged messages hold the operation, the HTTP status and PayPal's codes, never its free text.
+- **Webhook**: verify as today; `BILLING.SUBSCRIPTION.*` (`CREATED` too) and `PAYMENT.SALE.COMPLETED/PENDING/DENIED` → locate the
+  subscription by our reference and agreement id (stored first if not known yet) and read at once; `PAYMENT.SALE.REFUNDED/REVERSED` and
   disputes on a sale → `ingestProviderEvent` with `captureId = saleId` (desk + grant guard); an unknown agreement →
   stored `other` and alerted. The webhook subscription must include these event types (V8).
 
@@ -238,7 +247,7 @@ No ordering exists between effects: §4.4 creates a sale's `period_paid` effect 
   or `/activate`; `cancelOrder` is the only provider mutation after checkout. **I3** SUMIT unchanged except §4.1 index
   and the §4.8 fix. **S1** One grant per sale id. **S2** No grant without a `COMPLETED` sale listed under the bound
   agreement, matching terms, passing §4.5. **S3** One live-or-pending subscription per subject across providers
-  (an old unapproved link excluded, and a sale on its way to the app included). **S4** A cancel is done only when a read confirms it. **S5** Cycle boundaries come only
+  (an old unapproved link excluded, and a sale on its way to the app included), also when both were paid. **S4** A cancel is done only when a read confirms it. **S5** Cycle boundaries come only
   from PayPal reads and never move once learned. **S6** Agreement sales are decided per agreement in time order.
 
 ## 8. Test plan (test-first)
@@ -316,7 +325,7 @@ Codex round 3: approvable for a test-first build; each item below is a rule of t
 | R3-6 | The check-then-cancel residual: a charge made **after** the stop is held `late` (`tooLate`, `renewal.ts:28`) with a refund task for the owner and an alert; the user keeps paid time up to the stop's period end. (Corrects §4.8's "admitted".) | Renewal committed between the fence check and the cancel POST → held late, owner task, no grant |
 | R3-N1 | §4.11's predecessor condition is the predecessor **cycle decision** being terminal (`granted`/`refunded`/`dismissed`), not its effect being done. A `blocked` delivery sets the cycle to `held`, which stops successors. | Cycle k blocked at delivery, k+1 admitted → k+1 waits |
 | R3-N2 | `resolveAgreementCycle(grant)` re-arms delivery under a new effect id `period_paid:<paymentKey>:r<n>` (the original id may be completed `blocked`); the app grant stays idempotent by `(paymentKey)` so a retried refusal cannot double-grant. | Held → owner grant → exactly one credit grant, also after a crashed and retried resolution |
-| R3-N3 | One rule for a cycle-0 sale found late: charged before the page deadline **and** no newer subscription of the subject has been admitted → completes the purchase; otherwise → agreement cancelled, sale held `late`, refund task. Decided in the subscriber transaction that would admit it (atomic with any competing activation). | Sale before deadline seen late, with and without a newer purchase B, both discovery orders, concurrent activation |
+| R3-N3 | One rule for a cycle-0 sale found late: charged before the page deadline **and** no other subscription of the subject is live or was admitted since → completes the purchase; otherwise → agreement cancelled, sale held `late`, refund task. Decided in the subscriber transaction that would admit it (atomic with any competing activation). | Sale before deadline seen late, with and without a newer purchase B, both discovery orders, concurrent activation |
 | R3-B1 | For agreement subscriptions, entitlement (`paidEndMs`, `entitledUntilMs`, the `entitlement` effect) advances only from cycles whose credits were **delivered**; the entitlement effect re-checks the cycle decision and is superseded when a cycle turns `held`. | Refund evidence between admission and delivery, both effect orders → no access extension |
 | R3-B2 | `abandoned_pending` closes when: the provider status is terminal, a full-history read ≥ 6 h after it exists, and **every recorded sale** has a terminal decision. "No sale" applies only to agreements that never charged. | Abandoned link approved, charged, cancelled, refunded and resolved → closes; `provider_quiet` fires |
 
