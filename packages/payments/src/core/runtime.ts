@@ -9,6 +9,7 @@ import { retryOrder } from './orders.js';
 import { admitHeld, type Override } from './renewal.js';
 import { startScan } from './scan.js';
 import { isAgreement, subscriptionSources, subscriptionWorker, type SubscriptionOptions } from './worker.js';
+import { periodEnd } from './periods.js';
 import type { GrantResult, Owed, Plan, Subscriber, SubscriptionHandlers, SubscriptionStorage } from './subscriptions.js';
 import { canonical, cancelCheckout, openCheckout, recordPage, type OpenCheckoutDecision, type OpenCheckoutInput } from './checkout.js';
 import { sweepCheckouts } from './checkout-sweep.js';
@@ -161,10 +162,9 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
           }
           case 'period_paid':
             if (await reversed(task.paymentKey)) break;
-            if (await refusedSale(task.paymentKey)) {
-              result = 'blocked';
-              blockedReason = 'money was returned before delivery';
-            } else result = await subscriptionHandlers!.periodPaid({ ...task, key });
+            // Only the app knows whether an earlier try already granted it. It refuses a new grant itself (`canGrant`).
+            result = await subscriptionHandlers!.periodPaid({ ...task, key, periodEndMs: await periodEndOf(task) });
+            if (result === 'blocked' && (await refusedSale(task.paymentKey))) blockedReason = 'money was returned before delivery';
             break;
           case 'entitlement':
             await subscriptionHandlers!.entitlement({ ...task, key });
@@ -206,13 +206,21 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       return 'skipped';
     }
 
+    async function periodEndOf({ subjectId, sequence, period, paymentKey: id }: { subjectId: string; sequence: number; period: number; paymentKey: string }) {
+      const end = (await agreementSale(id))?.sale.endMs;
+      if (end) return end;
+      const sub = (await storage.get('subscriber', subjectId))?.subscriptions[sequence - 1];
+      if (!sub?.schedule) throw new Error(`Subscription ${subjectId}#${sequence} has no calendar`);
+      return periodEnd(sub.schedule, period);
+    }
+
     async function agreementSale(id: string) {
       const fact = await readPayment(storage, id);
       const found = fact?.subscription && saleOf(await storage.get('subscriber', fact.subscription.subjectId), fact);
       return fact && found ? { ...found, fact } : null;
     }
 
-    /** Evidence stored since the sale was admitted. An earlier delivery is only confirmed again. */
+    /** Evidence stored since the sale was admitted. */
     async function refusedSale(id: string) {
       const found = await agreementSale(id);
       return !!found && !found.sale.delivered && !(await saleMayBeGranted(found.fact, storage));

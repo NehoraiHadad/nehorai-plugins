@@ -107,7 +107,7 @@ This replaces the first draft's separate cycle, page and queue machinery (its hi
   the purchase whenever it is seen. One charged after it, or after a stop, is held `late` with a refund task.
 - **First charge** (D-PS4): due + 24 h, decided only on a read taken at least 6 h after the due time.
 - **Cancel does not decide money.** It ends future billing and counts only when a later read shows it.
-- **An unapproved agreement cannot be cancelled** (P5: 404). It is followed at growing intervals, and cancelled if the
+- **An unapproved agreement cannot be cancelled** (P5: 404). It is read at least every 7 days, so it is cancelled before a second charge if the
   buyer approves the old link. It does not block a new purchase. An erasure waits until it is closed.
 - **A 404 is believed only before approval.** An approved agreement does not vanish, and another account's
   credentials look exactly the same. It is reported as unreadable, and nothing is concluded.
@@ -116,8 +116,10 @@ This replaces the first draft's separate cycle, page and queue machinery (its hi
 
 - Sales are taken in PayPal's time order, and the next one is admitted only after the previous one is settled
   (delivered, refunded or dismissed). Access advances only from delivered sales.
-- A period ends when the next sale was charged. The newest one ends at `next_billing_time`, when the same read counts
-  exactly the known sales in `cycles_completed` and the date is within one interval. Otherwise it is one plan interval.
+- The newest sale's period ends at `next_billing_time`, when the same read counts exactly the known sales in
+  `cycles_completed` and the date is within one interval. Every other period is one plan interval from the start of its
+  cycle, which is the end of the period before it. When a sale was charged is no boundary: it may have been a retry.
+- A held sale gets its end from the same reads, so the owner's release gives the period PayPal names.
 - Amount and currency must equal the frozen terms, and the grant guard (§4.5) must pass.
 
 ### 4.5 Grant guard (blocker 1)
@@ -132,6 +134,8 @@ owner (manual, phase 1). For agreement periods the grant transaction re-reads, i
 
 The same check runs again in the **delivery** transaction (the `period_paid` handler's grant, through the core's
 `canGrant` hook for agreement periods), so evidence recorded between admission and delivery still stops the credits.
+The handler first replays an answer it already saved. The core never refuses in its place: a grant whose answer was
+lost would then look undelivered, and a later refund would not take the credits back.
 
 Any of them → the cycle decision is `held` for the owner (not granted, not ended); resolution is §4.10. A refund that arrives after the grant follows the existing reversal
 rules (credits taken back from the period's lot).
@@ -178,7 +182,7 @@ read on any webhook for the agreement. A single empty read proves nothing (V6); 
 
 ### 4.10 Cycle decisions and the owner's resolution
 
-Every cycle ends in exactly one decision in `agreement.cycleDecisions`: `granted`, `held`, `refunded` or
+Every sale ends in exactly one decision in `agreement.sales[].decision`: `granted`, `held`, `refunded` or
 `dismissed`. Later cycles progress past any **terminal** decision (`granted`, `refunded`, `dismissed`), never past
 `held`.
 
@@ -225,7 +229,7 @@ No ordering exists between effects: §4.4 creates a sale's `period_paid` effect 
   cancel for both; a cancelled PayPal subscription can be bought again after its paid time ends (D-PS2).
 - **6.5** Desk: subscription sales found by sale id; refunds booked as today.
 - **6.6** Notices: "cancelled in PayPal" wording for `customer_at_provider`.
-- **6.7** Erasure: cancels agreements, including `abandoned_pending` ones; `provider_quiet` waits for all.
+- **6.7** Erasure: cancels agreements, including unapproved ones once they can bill; `provider_quiet` waits for all.
 - **6.8** The PayPal webhook in the developer dashboard adds the §5 event types (owner, with the release).
 
 ## 7. Invariants
@@ -234,7 +238,7 @@ No ordering exists between effects: §4.4 creates a sale's `period_paid` effect 
   or `/activate`; `cancelOrder` is the only provider mutation after checkout. **I3** SUMIT unchanged except §4.1 index
   and the §4.8 fix. **S1** One grant per sale id. **S2** No grant without a `COMPLETED` sale listed under the bound
   agreement, matching terms, passing §4.5. **S3** One live-or-pending subscription per subject across providers
-  (abandoned_pending excluded). **S4** A cancel is done only when a read confirms it. **S5** Cycle boundaries come only
+  (an old unapproved link excluded, and a sale on its way to the app included). **S4** A cancel is done only when a read confirms it. **S5** Cycle boundaries come only
   from PayPal reads and never move once learned. **S6** Agreement sales are decided per agreement in time order.
 
 ## 8. Test plan (test-first)

@@ -257,8 +257,13 @@ export type SubscriptionTask =
 type Delivery<K> = Extract<SubscriptionTask, { kind: K }> & { key: string };
 
 export interface SubscriptionHandlers {
-  /** Replay a prior grant first. Atomically check erasure, reversal by paymentKey and grant order. */
-  periodPaid(task: Delivery<'period_paid'>): Promise<GrantResult>;
+  /**
+   * Replay a prior grant first, whatever happened since. Then atomically check erasure, reversal by
+   * paymentKey and grant order, and for an agreement's sale `canGrant` inside the same transaction.
+   * `periodEndMs` is when the paid period ends, whoever keeps the calendar. The entitlement follows
+   * separately: under an agreement it advances only after this delivery.
+   */
+  periodPaid(task: Delivery<'period_paid'> & { periodEndMs: number }): Promise<GrantResult>;
   /** Apply only newer (sequence, version) pairs to non-erased subjects. */
   entitlement(task: Delivery<'entitlement'>): Promise<void>;
   providerQuiet(task: Delivery<'provider_quiet'>): Promise<void>;

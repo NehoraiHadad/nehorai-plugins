@@ -130,7 +130,7 @@ export function agreementStories(target: StorageSuiteTarget, { describe, it }: S
       await w.runtime.requestErasure('buyer');
       await w.pass(DAY);
       assert.equal(w.quiet, 1);
-    });
+    }, target.timeoutMs ?? 120000);
 
     it('stops a grant for evidence stored after the sale was admitted', async () => {
       const w = await agreementWorld(target);
@@ -150,6 +150,6 @@ export function agreementStories(target: StorageSuiteTarget, { describe, it }: S
       assert.equal(rows.length, 1);
       assert.equal(rows[0].paymentKey, key('S1'));
       assert.equal((await w.first()).paidEndMs, null);
-    });
+    }, target.timeoutMs ?? 120000);
   });
 }

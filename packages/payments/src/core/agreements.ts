@@ -55,14 +55,33 @@ function addInterval(atMs: number, { unit, count }: AgreementRead['interval']): 
 }
 
 /**
+ * When the cycle a sale pays for began. A charge that succeeded on a retry is later than that, so a
+ * renewal counts from the end of the period before it. Null when the calendar cannot be known.
+ */
+function cycleStart(sales: AgreementSale[], index: number, interval: AgreementRead['interval']): number | null {
+  const { atMs } = sales[index];
+  let start = sales[index - 1]?.endMs ?? atMs;
+  if (start >= atMs) return atMs;
+  for (;;) {
+    const next = addInterval(start, interval);
+    if (next === null) return null;
+    if (next > atMs) return start;
+    start = next;
+  }
+}
+
+/**
  * Until when a sale pays. `wait` while the provider's own answers do not agree yet, null when only
  * a person can tell. The next billing time belongs to the newest sale only when it can be the end
  * of that sale's cycle: a counter that agrees, and not further away than one interval.
  */
 function saleEnd(sales: AgreementSale[], index: number, read: AgreementRead, readAtMs: number): number | 'wait' | null {
   const sale = sales[index];
+  const start = cycleStart(sales, index, read.interval);
+  const calendar = start === null ? null : addInterval(start, read.interval);
+  // A newer sale only proves that this cycle is over. When it was charged says nothing: it may be a retry.
   const newer = sales[index + 1];
-  if (newer) return newer.atMs;
+  if (newer) return calendar ?? Math.min(newer.atMs, sale.atMs + read.interval.count * 31 * DAY);
   const next = read.nextBillingAtMs;
   const longest = sale.atMs + read.interval.count * (read.interval.unit === 'day' ? 1 : 31) * DAY + DAY;
   const fits = next !== null && next > sale.atMs && next <= longest;
@@ -70,7 +89,7 @@ function saleEnd(sales: AgreementSale[], index: number, read: AgreementRead, rea
   if (fits && agrees) return next;
   const ended = read.status === 'cancelled' || read.status === 'expired';
   if (!ended && readAtMs - sale.atMs < COUNTER_LAG_MS) return 'wait';
-  return fits ? next : addInterval(sale.atMs, read.interval);
+  return fits ? next : calendar;
 }
 
 const otherPurchases = (s: Subscriber, sub: Subscription) => s.subscriptions.filter((other) => other.sequence > sub.sequence && other.endedReason !== 'not_paid');
@@ -78,8 +97,10 @@ const otherPurchases = (s: Subscriber, sub: Subscription) => s.subscriptions.fil
 /** Charged after the subscription was stopped, after its page expired unpaid, or replaced since. */
 function tooLate(s: Subscriber, sub: Subscription, atMs: number) {
   if (s.erasedAtMs !== null || (sub.stop && atMs >= sub.stop.atMs)) return true;
-  if (sub.status !== 'ended') return false;
-  return otherPurchases(s, sub).length > 0 || (sub.endedReason === 'not_paid' ? atMs >= sub.agreement!.deadlineMs : !sub.stop);
+  // The provider's time decides, not whether the page was closed by the time we looked.
+  const unpaid = sub.status === 'awaiting_first_payment' || sub.endedReason === 'not_paid';
+  if (unpaid && atMs >= sub.agreement!.deadlineMs) return true;
+  return sub.status === 'ended' && (otherPurchases(s, sub).length > 0 || (!unpaid && !sub.stop));
 }
 
 export interface AgreementContext {
@@ -163,6 +184,12 @@ function decideSales(change: Change, sub: Subscription, ctx: AgreementContext): 
   const { subscriber: s } = change;
   const { read, readAtMs, now } = ctx;
   const { sales } = sub.agreement!;
+  // A held sale needs its end too: the owner may release it, and the next cycle counts from it.
+  for (const [index, sale] of sales.entries()) {
+    if (sale.decision === null || sale.endMs !== null) continue;
+    const end = saleEnd(sales, index, read, readAtMs);
+    if (end !== 'wait') sale.endMs = end;
+  }
   for (const [index, sale] of sales.entries()) {
     if (settled(sale)) continue;
     if (sale.decision !== null) break;
@@ -172,6 +199,7 @@ function decideSales(change: Change, sub: Subscription, ctx: AgreementContext): 
     if (tooLate(s, sub, sale.atMs)) {
       holdSale(change, sub, sale, index, 'late', 'charged after the subscription ended', now);
       owe(change, sub, paymentKey(accountOf(s, sub), sale.id), 'refund', 'late agreement sale', now, sale.id);
+      if (sub.status === 'awaiting_first_payment') stop(sub, { by: 'system', reason: 'approved after the page expired', atMs: now });
       continue;
     }
     if (priceMismatch(sale, sub.plan)) {
@@ -361,8 +389,8 @@ function nextRead(sub: Subscription, now: number): number | null {
     if (agreement.status !== 'approval_pending') return now + (now < agreement.statusAtMs! + HOUR ? 10 * MINUTE : HOUR);
     return Math.min(after(agreement.openedAtMs, FIRST_READS) ?? Infinity, Math.max(agreement.deadlineMs, now + 5 * MINUTE));
   }
-  // An old approval link may still be used. Webhooks report that at once, so looks can thin out.
-  if (sub.status === 'ended') return now + Math.min(30 * DAY, Math.max(DAY, (now - agreement.deadlineMs) / 2));
+  // An old approval link may still be used. The looks thin out, but one always comes before a second charge.
+  if (sub.status === 'ended') return now + Math.min(7 * DAY, Math.max(DAY, (now - agreement.deadlineMs) / 2));
   if (agreement.sales.some((sale) => sale.decision === null)) return now + HOUR;
   return (sub.paidEndMs === null ? undefined : after(sub.paidEndMs, RENEWAL_READS)) ?? now + DAY;
 }
@@ -456,6 +484,8 @@ export function grantableSale(subscriber: Subscriber | null | undefined, fact: P
   const hold = fact.disposition.status === 'held' ? fact.disposition.hold : null;
   if (!found || !hold || hold.resolution || found.sale.decision !== 'held' || hold.reason === 'late' || subscriber!.erasedAtMs !== null) return null;
   const { sub, sale } = found;
+  // It would run beside the newer one.
+  if (otherPurchases(subscriber!, sub).length) return null;
   return sale.status === 'completed' && sale.refundSeenAtMs === null && !priceMismatch(fact.payment, sub.plan) && !fact.disputedMinor && !reversedMinor(fact) ? found : null;
 }
 
@@ -474,7 +504,8 @@ export function resolveSale(
     sale.ownerGrantAtMs = now;
     // Each blocking event must have been looked at first.
     if (returnedMoney(sale, events)) return null;
-    // Only the end of the period could be missing. The owner accepts the longest one.
+    // The provider's answers may still agree on the end. After that the owner accepts the longest period.
+    if (sale.endMs === null && now - sale.atMs < COUNTER_LAG_MS) return null;
     sale.endMs ??= sale.atMs + 31 * DAY;
     if (link.period === 0 && page.winningPaymentId === null)
       change.writes.push({ ...page, version: page.version + 1, state: 'paid', closedReason: null, winningPaymentId: sale.id, nextCheckAtMs: null, updatedAtMs: now });

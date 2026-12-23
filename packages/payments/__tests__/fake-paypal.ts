@@ -49,6 +49,7 @@ export function world() {
   };
   const delivered = new Map<string, GrantResult>();
   const grants: string[] = [];
+  const ends: number[] = [];
   const entitled: number[] = [];
   const quiet: string[] = [];
   const reversals: string[] = [];
@@ -73,10 +74,10 @@ export function world() {
     subscriptions: { policy, providers: [source] },
     providers: [checkouts],
     subscriptionHandlers: {
-      async periodPaid({ paymentKey, key }): Promise<GrantResult> {
+      async periodPaid({ paymentKey, key, periodEndMs }): Promise<GrantResult> {
         if (delivered.has(key)) return delivered.get(key)!;
         const result: GrantResult = state.erased || state.block === paymentKey ? 'blocked' : (await runtime.canGrant(paymentKey, storage)) ? 'granted' : 'blocked';
-        if (result === 'granted' && !grants.includes(paymentKey)) grants.push(paymentKey);
+        if (result === 'granted' && !grants.includes(paymentKey)) { grants.push(paymentKey); ends.push(periodEndMs); }
         delivered.set(key, result);
         return result;
       },
@@ -121,6 +122,6 @@ export function world() {
     await webhook('I-1');
     return sale;
   }
-  return { clock, storage, agreements, cancels, alerts, state, runtime, grants, entitled, quiet, reversals, source, checkouts, charge, approve, subscribe, sweep, pass, subscriber, sub, fact, webhook, refundEvent, live, month, start };
+  return { clock, storage, agreements, cancels, alerts, state, runtime, grants, ends, entitled, quiet, reversals, source, checkouts, charge, approve, subscribe, sweep, pass, subscriber, sub, fact, webhook, refundEvent, live, month, start };
 }
 export { DAY, HOUR, policy };
