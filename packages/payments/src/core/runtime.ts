@@ -19,7 +19,7 @@ import { captureApproved, capturePending, recoverCapture } from './capture.js';
 import { refusalAlert } from './provider-activity.js';
 import type { CheckoutPolicy } from './checkout-schedule.js';
 import { type CheckoutObservation, decideCheckout, factsOf, hasUndecidedPayment } from './decide.js';
-import { identifyAlert, alertEffect, claimEffect, completeEffect, failEffect, newEffect, type EffectHandlers } from './effects.js';
+import { identifyAlert, alertEffect, claimEffect, completeEffect, failEffect, newEffect, periodPaidId, type EffectHandlers } from './effects.js';
 import { accountId, type CheckoutProvider } from './provider.js';
 import { parseCheckoutReference, paymentKey, type Checkout, type ProviderAccount, type Effect, type Hold, type PaymentsRecord } from './records.js';
 import { outbox, type Outbox } from './outbox.js';
@@ -445,7 +445,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
           await updateSubscriber(checkout.order.subjectId, async (s) => s && checkOnReturn(s));
         }
         if (id === null) return { checkout, fulfilled: false, capturing };
-        const key = `period_paid:${paymentKey(checkout.account, id)}`;
+        const key = periodPaidId(paymentKey(checkout.account, id));
         let effect = await storage.get('effect', key);
         if (effect && effect.doneAtMs === null) {
           await runEffect(effect);

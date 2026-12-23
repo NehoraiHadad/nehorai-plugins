@@ -60,7 +60,7 @@ const statuses: Record<string, AgreementRead['status']> = {
   APPROVAL_PENDING: 'approval_pending', APPROVED: 'approved', ACTIVE: 'active', SUSPENDED: 'suspended', CANCELLED: 'cancelled', EXPIRED: 'expired',
 };
 const saleStatuses: Record<string, AgreementRead['sales'][number]['status']> = {
-  COMPLETED: 'completed', PARTIALLY_REFUNDED: 'partially_refunded', REFUNDED: 'refunded', PENDING: 'pending', DECLINED: 'declined',
+  COMPLETED: 'completed', PARTIALLY_REFUNDED: 'partially_refunded', REFUNDED: 'refunded', PENDING: 'pending', DECLINED: 'declined', FAILED: 'declined',
 };
 
 export function paypalAgreements(

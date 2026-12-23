@@ -15,7 +15,7 @@ import { closeEffect } from './decide.js';
 import { cancelCheckout, recordPage, type OpenedPage } from './checkout.js';
 import type { MutationResult } from '../types/provider-result.js';
 import { agreementEnded, agreementMayBill, deliveryPending } from './order-review.js';
-import { alertEffect, newEffect } from './effects.js';
+import { alertEffect, newEffect, periodPaidId } from './effects.js';
 import { alert, due, edit, owe, publish, stop, type Change } from './lifecycle.js';
 import { DAY, HOUR } from './periods.js';
 import { priceMismatch } from './holds.js';
@@ -31,12 +31,34 @@ const FIRST_CHARGE_MS = DAY;
 /** How long the cycle counter may disagree with the sale list before the sale is judged without it. */
 const COUNTER_LAG_MS = DAY;
 const UNREADABLE_ALERT_MS = 6 * HOUR;
+/** The cancellation that tells the owner the ones before it did not help. */
+const CANCEL_ALERT_TRY = 3;
 const FIRST_READS = [10 * MINUTE, HOUR, 6 * HOUR];
 /** From the end of the paid time: the renewal, then the provider's own retries. */
 const RENEWAL_READS = [-HOUR, 6 * HOUR, DAY, 3 * DAY, 6 * DAY, 11 * DAY];
 
 const settled = (sale: AgreementSale) => sale.decision === 'refunded' || sale.decision === 'dismissed' || (sale.decision === 'granted' && sale.delivered);
 const charged = (status: AgreementSale['status']) => status === 'completed' || status === 'refunded' || status === 'partially_refunded';
+
+/**
+ * What the owner should look at with the provider: the alerts of an agreement that still hold.
+ * The core keeps trying both.
+ */
+export function agreementProblem(agreement: Agreement): 'still_billable' | 'unreadable' | null {
+  if (agreement.cancelAtMs !== null && agreement.cancelTries >= CANCEL_ALERT_TRY && agreementMayBill(agreement)) return 'still_billable';
+  return agreement.unreadableSinceMs !== null && agreement.unreadableAlerted ? 'unreadable' : null;
+}
+
+/** Whether money may be on its way: not read since `sinceMs`, or a sale without a final decision. */
+export function agreementUndecided(agreement: Agreement, sinceMs: number): boolean {
+  return agreement.unreadableSinceMs !== null || agreement.readAtMs === null || agreement.readAtMs < sinceMs || !agreement.sales.every(settled);
+}
+
+/** Whether the next period is still expected to be charged, by our order or by the provider itself. */
+export function stillRenews(sub: Subscription): boolean {
+  if (sub.status !== 'live' || sub.stop) return false;
+  return sub.agreement ? agreementMayBill(sub.agreement) : sub.order?.state === 'exists';
+}
 
 export function newAgreement(deadlineMs: number, now: number): Agreement {
   return {
@@ -139,6 +161,7 @@ export function applyAgreementRead(before: Subscriber, ctx: AgreementContext): C
   if (read.id !== agreement.id || (read.status !== 'missing' && read.reference !== checkout.reference)) throw new Error(`Agreement ${read.id} is not of checkout ${checkout.id}`);
   agreement.readAtMs = readAtMs;
   agreement.unreadableSinceMs = null;
+  agreement.unreadableAlerted = false;
   if (read.status !== 'unknown') {
     if (agreement.status !== read.status) agreement.statusAtMs = read.statusAtMs ?? readAtMs;
     agreement.status = read.status;
@@ -282,8 +305,7 @@ function deliver(change: Change, sub: Subscription, sale: AgreementSale, period:
   sale.decision = 'granted';
   sale.decidedAtMs = now;
   sale.deliveries++;
-  const id = sale.deliveries === 1 ? `period_paid:${key}` : `period_paid:${key}:r${sale.deliveries}`;
-  change.writes.push(newEffect(id, { kind: 'period_paid', subjectId: change.subscriber.id, sequence: sub.sequence, period, paymentKey: key, plan: sub.plan }, now));
+  change.writes.push(newEffect(periodPaidId(key, sale.deliveries), { kind: 'period_paid', subjectId: change.subscriber.id, sequence: sub.sequence, period, paymentKey: key, plan: sub.plan }, now));
 }
 
 function endPage(change: Change, sub: Subscription, page: Checkout, now: number) {
@@ -439,7 +461,7 @@ export function beginAgreementCancel(before: Subscriber, sequence: number, now: 
     type: 'attempt', id: `${agreement.id}#cancel${tries}`, version: 1, account: accountOf(before, sub), operation: 'cancel_agreement',
     terms: { agreementId: agreement.id!, reason: sub.stop?.reason ?? 'ended' }, state: 'sent', providerIds: {}, error: null, sentAtMs: now, answeredAtMs: null,
   };
-  if (tries === 3) alert(change, 'order_unresolved', `Agreement ${agreement.id} is still billable after ${tries - 1} cancellations`, now, sub);
+  if (tries === CANCEL_ALERT_TRY) alert(change, 'order_unresolved', `Agreement ${agreement.id} is still billable after ${tries - 1} cancellations`, now, sub);
   change.writes.push(attempt);
   due(change.subscriber, agreement.cancelAtMs);
   return { change, attempt };
@@ -492,6 +514,11 @@ export function saleOf(subscriber: Subscriber | null | undefined, fact: PaymentF
   const sub = link && subscriber?.subscriptions[link.sequence - 1];
   const sale = sub?.agreement?.sales.find((known) => known.id === fact.payment.paymentId);
   return sub && sale ? { sub, sale } : null;
+}
+
+/** The id of a subscription payment's last delivery. */
+export function lastDeliveryId(subscriber: Subscriber | null | undefined, fact: PaymentFact): string {
+  return periodPaidId(fact.id, Math.max(1, saleOf(subscriber, fact)?.sale.deliveries ?? 1));
 }
 
 /** The sale of a held fact when the owner may still grant it. A late sale is only ever returned. */

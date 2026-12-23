@@ -35,6 +35,7 @@ export type { HoldResult, HoldRefusal } from './holds.js';
 export { InMemoryPaymentsStorage } from './memory.js';
 export type * from './subscriptions.js';
 export { israelDate, israelTime, periodAt, periodEnd, scheduleFor } from './periods.js';
+export { agreementProblem, agreementUndecided, lastDeliveryId, stillRenews } from './agreements.js';
 export { canResume, openSubscription, requestCancel, requestResume, requestErasure, resolveOwed } from './lifecycle.js';
 export * from './orders.js';
 export * from './scan.js';

@@ -1,6 +1,6 @@
 import { saleOf, saleReversed } from './agreements.js';
 import { closeUndelivered } from './delivery.js';
-import { newEffect } from './effects.js';
+import { newEffect, periodPaidId } from './effects.js';
 import { due, edit, publish, stop } from './lifecycle.js';
 import type { PaymentFact, PaymentsRecord } from './records.js';
 import type { PaymentsStorage } from './storage.js';
@@ -15,7 +15,7 @@ export async function mayHaveDelivered(db: PaymentsStorage, fact: PaymentFact) {
   // A held sale can be delivered again under another effect, so the sale itself tells.
   const agreementSale = saleOf(subscriber, fact);
   if (agreementSale) return agreementSale.sale.delivered || agreementSale.sale.decision === 'granted';
-  const effect = await db.get('effect', 'period_paid:' + fact.id);
+  const effect = await db.get('effect', periodPaidId(fact.id));
   if (effect) return effect.result !== 'blocked' && effect.result !== 'superseded';
   return !subscriber?.owed.some((entry) => entry.paymentKey === fact.id && entry.kind === 'refund');
 }

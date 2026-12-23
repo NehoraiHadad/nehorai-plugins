@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createPayments } from '../src/core/index.js';
+import { agreementProblem, agreementUndecided, createPayments, lastDeliveryId, stillRenews } from '../src/core/index.js';
 import { DAY, HOUR, minute, paypal, plan, policy, world } from './fake-paypal.js';
 import { fixture } from './runtime-fixture.js';
 import { setup as sumit } from './subscription-runtime-fixture.js';
@@ -221,6 +221,7 @@ describe('renewals', () => {
     await w.pass(3 * HOUR);
     expect(w.grants).toHaveLength(1);
     expect((await w.sub()).paidEndMs).toBe(second);
+    expect(agreementUndecided((await w.sub()).agreement!, second)).toBe(true);
     w.state.block = '';
     const page = await w.runtime.openHolds(10);
     expect(page.rows).toMatchObject([{ paymentKey: key(b), actions: expect.arrayContaining(['fulfilled', 'dismissed']) }]);
@@ -228,6 +229,12 @@ describe('renewals', () => {
     expect(await w.runtime.resolveHold({ paymentKey: key(b), action: 'fulfilled', ...owner })).toMatchObject({ ok: false });
     await w.pass(HOUR, 5 * minute);
     expect(w.grants.slice(1)).toEqual([key(b), key(c)]);
+    expect(agreementUndecided((await w.sub()).agreement!, third)).toBe(false);
+    expect(agreementUndecided((await w.sub()).agreement!, w.clock.ms + 1)).toBe(true);
+    // The released delivery is another effect than the blocked one.
+    const last = async (sale: { id: string }) => w.storage.get('effect', lastDeliveryId(await w.storage.get('subscriber', 'buyer'), await w.fact(sale)));
+    expect(await last(b)).toMatchObject({ id: `period_paid:${key(b)}:r2`, result: 'granted' });
+    expect(await last(c)).toMatchObject({ id: `period_paid:${key(c)}`, result: 'granted' });
   });
 
   it('continues past a dismissed renewal, which gives no paid time', async () => {
@@ -344,7 +351,9 @@ describe('ending', () => {
   it('keeps the paid month after a cancel and lets the buyer subscribe again when it ends', async () => {
     const w = world();
     await w.live();
+    expect(stillRenews(await w.sub())).toBe(true);
     await w.runtime.requestCancel('buyer', 1, 'user', 'enough');
+    expect(stillRenews(await w.sub())).toBe(false);
     await w.pass(HOUR);
     expect(w.cancels).toEqual(['I-1']);
     expect(await w.sub()).toMatchObject({ status: 'live', entitledUntilMs: w.month(w.start), agreement: { status: 'cancelled', cancelAtMs: null } });
@@ -363,9 +372,11 @@ describe('ending', () => {
     expect(w.cancels).toHaveLength(3);
     expect(w.alerts).toContain('order_unresolved');
     expect((await w.sub()).agreement!.status).toBe('active');
+    expect(agreementProblem((await w.sub()).agreement!)).toBe('still_billable');
     w.state.loseCancel = false;
     await w.pass(25 * HOUR);
     expect((await w.sub()).agreement!.status).toBe('cancelled');
+    expect(agreementProblem((await w.sub()).agreement!)).toBeNull();
   });
 
   it('grants a sale paid a minute before the cancel and listed after it', async () => {
@@ -426,6 +437,22 @@ describe('ending', () => {
     await w.pass(30 * DAY, 6 * HOUR);
     expect(w.alerts.filter((a) => a === 'listing_incomplete')).toHaveLength(1);
     expect(await w.sub()).toMatchObject({ status: 'live', stop: null });
+    expect(agreementProblem((await w.sub()).agreement!)).toBe('unreadable');
+  });
+
+  it('reports a second outage too', async () => {
+    const w = world();
+    await w.live();
+    const reports = () => w.alerts.filter((a) => a === 'listing_incomplete').length;
+    for (const outage of [1, 2]) {
+      w.clock.ms = Math.max(w.clock.ms, w.month(w.start));
+      w.state.down = true;
+      await w.pass(3 * DAY, 6 * HOUR);
+      expect(reports()).toBe(outage);
+      w.state.down = false;
+      await w.pass(2 * DAY, 6 * HOUR);
+      expect(agreementProblem((await w.sub()).agreement!)).toBeNull();
+    }
   });
 
   it('does not believe that an approved agreement vanished', async () => {

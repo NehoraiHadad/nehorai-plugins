@@ -1,7 +1,7 @@
 import { activeBinding, agreementEnded, agreementMayBill, blocksBillingClearance, observedIds } from './order-review.js';
 import { normalizePayment, fullyReversed } from './reversals.js';
 import { cancelCheckout, openCheckout, type OpenCheckoutInput } from './checkout.js';
-import { alertEffect, newEffect, subscriptionIds } from './effects.js';
+import { alertEffect, newEffect, periodPaidId, subscriptionIds } from './effects.js';
 import { accountOf } from './storage.js';
 import { DAY, HOUR, instant, periodEnd, scheduleFor } from './periods.js';
 import { paymentKey, type Alert, type Checkout, type PaymentFact, type PaymentsRecord, type ProviderAccount } from './records.js';
@@ -147,7 +147,7 @@ export function grant(change: Change, sub: Subscription, key: string, index: num
   sub.paidEndMs = periodEnd(sub.schedule!, index);
   writes.push(
     newEffect(
-      `period_paid:${key}`,
+      periodPaidId(key),
       { kind: 'period_paid', subjectId: s.id, sequence: sub.sequence, period: index, paymentKey: key, plan: sub.plan },
       now
     )

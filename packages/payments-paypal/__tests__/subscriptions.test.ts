@@ -212,6 +212,17 @@ describe('reading an agreement', () => {
   });
 
   it.each([
+    ['COMPLETED', 'completed'], ['PARTIALLY_REFUNDED', 'partially_refunded'], ['REFUNDED', 'refunded'],
+    ['PENDING', 'pending'], ['DECLINED', 'declined'], ['FAILED', 'declined'],
+  ])('reads a %s sale as %s', async (theirs, status) => {
+    const f = setup();
+    await f.subscribe();
+    f.charge('A', NEXT);
+    f.remote.rows![0].status = theirs;
+    expect(await f.paypal.agreements!.readAgreement('I-1')).toMatchObject({ ok: true, value: { sales: [{ id: 'A', status }] } });
+  });
+
+  it.each([
     ['the list fails', (r: any) => (r.fail['/transactions'] = () => Response.json({}, { status: 500 }))],
     ['an active agreement has no list', (r: any) => (r.rows = null)],
     ['a row has an unknown status', (r: any) => (r.rows[0].status = 'NEW')],
