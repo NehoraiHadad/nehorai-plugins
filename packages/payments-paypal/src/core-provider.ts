@@ -31,7 +31,7 @@ export function createPaypalCheckoutProvider(
     async openPage(checkout, page) {
       if (checkout.order.kind === 'subscription_first')
         return agreements ? agreements.openPage(checkout, page) : providerError('invalid_request', 'PayPal subscriptions are not configured');
-      if (!owns(account, checkout)) return providerError('invalid_request', 'Expected a credit pack for this account');
+      if (!owns(account, checkout)) return providerError('invalid_request', 'Expected a one-time order of this account');
       const { amountMinor, currency, subjectId } = checkout.order;
       const result = await client.createPaymentIntent({
         amount: { amountMinor, currency },

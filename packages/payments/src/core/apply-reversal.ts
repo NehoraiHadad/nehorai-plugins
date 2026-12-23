@@ -1,7 +1,7 @@
 import { saleOf, saleReversed } from './agreements.js';
 import { closeUndelivered } from './delivery.js';
 import { newEffect, periodPaidId } from './effects.js';
-import { due, edit, publish, stop } from './lifecycle.js';
+import { due, edit, publish, stop, STOP_REASONS } from './lifecycle.js';
 import type { PaymentFact, PaymentsRecord } from './records.js';
 import type { PaymentsStorage } from './storage.js';
 import type { SubscriptionPolicy } from './subscriptions.js';
@@ -75,7 +75,7 @@ export async function applyReversal(
     if (period === sub.periods.at(-1) && sub.resume) sub.resume = null;
     period.reversedAtMs = r.proof!.effectiveAtMs;
     if (sub.status === 'live' && period === sub.periods.at(-1) && period.reversedAtMs < sub.paidEndMs!) {
-      stop(sub, { by: 'system', reason: 'reversed', atMs: now });
+      stop(sub, { by: 'system', reason: STOP_REASONS.reversed, atMs: now });
       publish(change, sub, now, policy);
     }
   }

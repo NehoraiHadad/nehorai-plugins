@@ -133,7 +133,7 @@ export function publish(change: Change, sub: Subscription, now: number, policy: 
     if (now < until) due(s, until);
     else {
       sub.status = 'ended';
-      sub.endedReason = s.erasedAtMs !== null ? 'erased' : sub.stop?.reason === 'unpaid' ? 'unpaid' : 'stopped';
+      sub.endedReason = s.erasedAtMs !== null ? 'erased' : stopCause(sub.stop) === 'unpaid' ? 'unpaid' : 'stopped';
     }
   }
 }
@@ -169,6 +169,37 @@ export function stop(sub: Subscription, reason: Stop) {
     order.retryAtMs = null;
   }
   if (!alreadyStopped && activeBinding(order) && order.retryAtMs === null) order.retryAtMs = reason.atMs;
+}
+
+/** Why the core itself stopped a subscription, where the reason means more than "it ended". */
+export const STOP_REASONS = { unpaid: 'unpaid', reversed: 'reversed', late_order: 'late order' } as const;
+export type StopCause = keyof typeof STOP_REASONS;
+
+export function stopCause(stop: Stop | null): StopCause | null {
+  if (stop?.by !== 'system') return null;
+  return (Object.keys(STOP_REASONS) as StopCause[]).find((cause) => STOP_REASONS[cause] === stop.reason) ?? null;
+}
+
+/** When the stop in force was made: a cancel after a withdrawn resume keeps the first stop's `atMs`. */
+export const stoppedAtMs = (stop: Stop) => stop.withdrawnAtMs ?? stop.atMs;
+
+export function stopUnpaid(change: Change, sub: Subscription, what: string, now: number) {
+  stop(sub, { by: 'system', reason: STOP_REASONS.unpaid, atMs: now, paidEndMs: sub.paidEndMs! });
+  alert(change, 'order_failed', `Unpaid ${what}`, now, sub);
+}
+
+/** Stopped only for non-payment. A renewal charged before it may still turn up. */
+export const stoppedUnpaid = (s: Subscriber, sub: Subscription) => s.erasedAtMs === null && sub.status === 'live' && stopCause(sub.stop) === 'unpaid';
+
+/** A renewal was found since: the paid time that the unpaid stop judged has moved. */
+export const paidAfterAll = (s: Subscriber, sub: Subscription) => stoppedUnpaid(s, sub) && sub.stop!.paidEndMs !== undefined && sub.paidEndMs! > sub.stop!.paidEndMs;
+
+/** Take such a stop back. Only while no cancellation can have reached the provider. */
+export function withdrawUnpaid(s: Subscriber, sub: Subscription) {
+  if (!paidAfterAll(s, sub)) return;
+  sub.stop = null;
+  if (sub.agreement) sub.agreement.cancelAtMs = null;
+  if (sub.order) sub.order.retryAtMs = null;
 }
 
 function stopAndPublish(change: Change, sub: Subscription, reason: Stop, policy: SubscriptionPolicy) {

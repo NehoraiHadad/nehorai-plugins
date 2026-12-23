@@ -1,7 +1,9 @@
 import { agreementRunner, type AgreementSource } from './agreement-runner.js';
 import { accountId } from './provider.js';
 import { pastItem, mustConfirmEnd } from './resume.js';
-import { activeBinding, hasUnexpectedOrders } from './order-review.js';
+import { activeBinding, cancelMayHaveArrived, hasUnexpectedOrders } from './order-review.js';
+import { recordAnswer } from './checkout.js';
+import { paidAfterAll } from './lifecycle.js';
 import { providerError } from '../types/provider-result.js';
 import { canSendCreate, checkSubscriber, orderAnswer, type OrderRead, type SubscriberRead } from './orders.js';
 import { decidePayment, renewalCandidates } from './renewal.js';
@@ -143,6 +145,14 @@ function standingOrders(
     if (!sub) return;
     const create = attempt.operation === 'create_order';
     if (!create && (!sub.order || !activeBinding(sub.order) || sub.order.recurringItemId !== attempt.terms.recurringItemId)) return;
+    if (!create && paidAfterAll(current, sub)) {
+      // A renewal was found after the unpaid stop was recorded. Nothing was sent, so the stop is taken back.
+      const earlier = await Promise.all(sub.order!.attemptKeys.filter((id) => id !== attempt.id).map(async (id) => (await storage.get('attempt', id))!));
+      if (!cancelMayHaveArrived(sub.order!, earlier)) {
+        await storage.commit([recordAnswer(attempt, providerError('not_sent', 'A renewal was found'), now())]);
+        return check((await storage.get('subscriber', subjectId))!);
+      }
+    }
     const answer = create
       ? canSendCreate(current, attempt, now())
         ? await provider.createOrder(sub.order!.terms!, sub.plan.item)

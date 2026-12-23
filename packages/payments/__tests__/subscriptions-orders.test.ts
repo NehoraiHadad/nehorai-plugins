@@ -124,12 +124,12 @@ it.each([{ amountMinor: 1 }, { quantity: 2 }, { currency: 'USD' }, { dateStart: 
     expect(recheck(subscriber, read, [{ ...item, currency: null }]).subscriber.subscriptions[0].order?.termsMismatch).toBe(false);
   }
 );
-it.each([1, 9, 13])('only a terminal read ends billing (%i)', (providerStatus) => {
+it.each([undefined, 'customer' as const])('only a terminal read ends billing (canceled by %s)', (canceledBy) => {
   const { subscriber, read } = live();
   expect(subscriber.subscriptions[0].entitledUntilMs).toBe(feb + 3 * DAY);
-  const ended = recheck(subscriber, read, [{ ...item, providerStatus, status: 'ended' }]);
+  const ended = recheck(subscriber, read, [{ ...item, canceledBy, status: 'ended' }]);
   expect(ended.subscriber.subscriptions[0]).toMatchObject({
-    stop: { by: providerStatus === 13 ? 'customer_at_sumit' : 'system' },
+    stop: { by: canceledBy ? 'customer_at_provider' : 'system' },
     entitledUntilMs: feb,
     status: 'live',
   });

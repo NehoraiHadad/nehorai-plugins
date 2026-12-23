@@ -76,11 +76,12 @@ export function createSumitSubscriptionProvider(billing: SumitBilling): Subscrip
         if (!result.ok) return result;
         if (result.value.unreadable) return providerError('unavailable', 'Incomplete SUMIT standing order list');
         return providerOk(
-          result.value.items.map(({ recurringItemId, unitAmountMinor, providerStatus, description, status, quantity, currency, dateStart }) => ({
+          result.value.items.map(({ recurringItemId, unitAmountMinor, providerStatus, canceledBy, description, status, quantity, currency, dateStart }) => ({
             id: recurringItemId,
             description,
             status,
             providerStatus: providerStatus === null ? null : Number(providerStatus),
+            ...(canceledBy ? { canceledBy } : {}),
             amountMinor: unitAmountMinor,
             quantity,
             currency,

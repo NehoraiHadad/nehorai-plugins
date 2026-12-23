@@ -193,7 +193,7 @@ describe('a charge before the stop, judged after the subscription ended', () => 
     w.visibleAfter = DAY;
     w.apply(w.delayed[0]);
     w.advance(february);
-    Object.assign(w.items[0], { status: 'canceled', providerStatus: 13 });
+    Object.assign(w.items[0], { status: 'canceled', providerStatus: 13, canceledBy: 'customer' });
     await w.drain();
     w.advance(february + 2 * DAY);
     await w.drain();

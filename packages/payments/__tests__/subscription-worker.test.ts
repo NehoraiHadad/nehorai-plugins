@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { PaymentsRecord, RenewalRow } from '../src/core/index.js';
-import { DAY, HOUR } from '../src/core/periods.js';
+import { DAY, HOUR, periodEnd } from '../src/core/periods.js';
 import { providerOk, providerError } from '../src/types/provider-result.js';
 import { now, feb, item, row, policy } from './subscriptions-fixture.js';
 import { setup } from './subscription-runtime-fixture.js';
@@ -121,6 +121,40 @@ describe('ending for non-payment waits for payments already found', () => {
     await f.sweep();
     expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
     expect((await f.subscriber()).subscriptions[0].stop).toBeNull();
+  });
+
+  /** A list that said "complete" had missed a renewal. It turns up between recording the stop and sending the cancel. */
+  async function foundBeforeTheCancel(f: ReturnType<typeof setup>) {
+    const paidEnd = (await f.subscriber()).subscriptions[0].paidEndMs!;
+    f.clock.ms = paidEnd + (policy.endUnpaidAfterDays + 5) * DAY;
+    const { commit } = f.storage;
+    let found = false;
+    f.storage.commit = async (writes) => {
+      const ok = await commit.call(f.storage, writes);
+      const stopped = writes.some((w) => w.type === 'subscriber' && w.subscriptions[0].stop?.reason === 'unpaid');
+      if (ok && stopped && !found) {
+        found = true;
+        const s = await f.subscriber();
+        const sub = s.subscriptions[0];
+        const end = periodEnd(sub.schedule!, 2);
+        const next = { ...sub, paidEndMs: end, periods: [...sub.periods, { ...sub.periods[0], paymentId: '2' }] };
+        await commit.call(f.storage, [{ ...s, version: s.version + 1, subscriptions: [next] }]);
+        f.clock.ms = paidEnd + DAY;
+      }
+      return ok;
+    };
+    await f.sweep();
+    expect(found).toBe(true);
+  }
+
+  it('sends no cancel when a renewal is found after the unpaid stop was recorded', async () => {
+    const f = setup();
+    await f.start();
+    await foundBeforeTheCancel(f);
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
+    expect((await f.subscriber()).subscriptions[0]).toMatchObject({ status: 'live', stop: null, order: { state: 'exists', retryAtMs: null } });
+    await f.sweep();
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
   });
 
   it('is not blocked by an unrelated payment of the same customer', async () => {

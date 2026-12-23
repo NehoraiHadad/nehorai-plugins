@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agreementProblem, agreementUndecided, createPayments, lastDeliveryId, stillRenews } from '../src/core/index.js';
+import { agreementProblem, agreementUndecided, createPayments, periodDelivery, stillRenews } from '../src/core/index.js';
 import { DAY, HOUR, minute, paypal, plan, policy, world } from './fake-paypal.js';
 import { fixture } from './runtime-fixture.js';
 import { setup as sumit } from './subscription-runtime-fixture.js';
@@ -222,6 +222,7 @@ describe('renewals', () => {
     expect(w.grants).toHaveLength(1);
     expect((await w.sub()).paidEndMs).toBe(second);
     expect(agreementUndecided((await w.sub()).agreement!, second)).toBe(true);
+    expect(await periodDelivery(w.storage, key(b))).toBe('not_delivered');
     w.state.block = '';
     const page = await w.runtime.openHolds(10);
     expect(page.rows).toMatchObject([{ paymentKey: key(b), actions: expect.arrayContaining(['fulfilled', 'dismissed']) }]);
@@ -232,9 +233,10 @@ describe('renewals', () => {
     expect(agreementUndecided((await w.sub()).agreement!, third)).toBe(false);
     expect(agreementUndecided((await w.sub()).agreement!, w.clock.ms + 1)).toBe(true);
     // The released delivery is another effect than the blocked one.
-    const last = async (sale: { id: string }) => w.storage.get('effect', lastDeliveryId(await w.storage.get('subscriber', 'buyer'), await w.fact(sale)));
-    expect(await last(b)).toMatchObject({ id: `period_paid:${key(b)}:r2`, result: 'granted' });
-    expect(await last(c)).toMatchObject({ id: `period_paid:${key(c)}`, result: 'granted' });
+    const last = async (sale: { id: string }) => periodDelivery(w.storage, key(sale));
+    expect(await last(b)).toBe('delivered');
+    expect(await w.storage.get('effect', `period_paid:${key(b)}:r2`)).toMatchObject({ result: 'granted' });
+    expect(await last(c)).toBe('delivered');
   });
 
   it('continues past a dismissed renewal, which gives no paid time', async () => {
@@ -427,6 +429,56 @@ describe('ending', () => {
     await w.pass(2 * DAY, 6 * HOUR);
     expect(w.cancels).toEqual(['I-1']);
     expect(await w.sub()).toMatchObject({ status: 'ended', endedReason: 'unpaid' });
+  });
+
+  it('withdraws the unpaid stop when a renewal charged before it is found before the cancel is sent', async () => {
+    const w = world();
+    await w.live();
+    let late: { id: string } | undefined;
+    // The cron decides that nobody paid. The webhook finds the charge before the cancel leaves.
+    const commit = w.storage.commit.bind(w.storage);
+    w.storage.commit = async (records) => {
+      const written = await commit(records);
+      const stopped = records.some((r) => r.type === 'subscriber' && r.subscriptions[0].stop?.reason === 'unpaid');
+      if (written && stopped && !late) {
+        late = w.charge('I-1', { at: w.clock.ms - HOUR });
+        await w.webhook('I-1');
+      }
+      return written;
+    };
+    await w.pass(50 * DAY, 6 * HOUR);
+    expect(late).toBeDefined();
+    expect(w.grants).toEqual(['paypal:M:S1', 'paypal:M:S2']);
+    expect(w.cancels).toEqual([]);
+    expect(await w.sub()).toMatchObject({ status: 'live', stop: null, agreement: { status: 'active', cancelAtMs: null } });
+  });
+
+  it('says a first payment was granted also when it took the owner to release it', async () => {
+    const w = world();
+    await w.subscribe();
+    w.state.block = 'paypal:M:S1';
+    w.approve('I-1');
+    await w.webhook('I-1');
+    expect(await w.runtime.settle('o1.1')).toMatchObject({ fulfilled: false, state: 'held' });
+    w.state.block = '';
+    await w.runtime.resolveHold({ paymentKey: 'paypal:M:S1', action: 'fulfilled', by: 'owner', note: 'seen' });
+    await w.pass(HOUR);
+    expect(w.grants).toEqual(['paypal:M:S1']);
+    expect(await w.runtime.settle('o1.1')).toMatchObject({ fulfilled: true, state: 'paid' });
+  });
+
+  it('tells the return page what the agreement shows', async () => {
+    const w = world();
+    await w.subscribe();
+    expect(await w.runtime.settle('o1.1')).toMatchObject({ state: 'open' });
+    w.state.down = true;
+    expect(await w.runtime.settle('o1.1')).toMatchObject({ state: 'unreachable' });
+    w.state.down = false;
+    w.state.lag = 10 * minute;
+    w.approve('I-1');
+    expect(await w.runtime.settle('o1.1')).toMatchObject({ state: 'confirming', fulfilled: false });
+    await w.pass(HOUR, 10 * minute);
+    expect(await w.runtime.settle('o1.1')).toMatchObject({ state: 'paid', fulfilled: true });
   });
 
   it('reports an agreement nobody can read, and concludes nothing from it', async () => {

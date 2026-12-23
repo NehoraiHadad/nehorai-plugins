@@ -3,11 +3,12 @@ import type { Checkout, CheckoutObservation, ProviderAccount, ReturnEvidence, Sh
 import type { PaypalProvider } from './paypal-provider.js';
 import { readPaypalMoney, type PaypalOrder } from './paypal-types.js';
 
+/** A one-time order page of this account. A subscription's first page is an agreement and never comes here. */
 export function owns(account: ProviderAccount, checkout: Checkout) {
   return (
     checkout.account.provider === account.provider &&
     checkout.account.merchantAccount === account.merchantAccount &&
-    checkout.order.kind === 'credit_pack'
+    checkout.order.kind !== 'subscription_first'
   );
 }
 

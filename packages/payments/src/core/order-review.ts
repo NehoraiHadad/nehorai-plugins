@@ -1,3 +1,4 @@
+import type { ProviderAttempt } from './records.js';
 import type { Agreement, StandingOrder, Subscriber, Subscription } from './subscriptions.js';
 
 export function hasUnexpectedOrders(s: Subscriber) {
@@ -41,3 +42,6 @@ export function activeBinding(order: StandingOrder) {
   const id = order.recurringItemId;
   return order.state === 'unresolved' && id !== null && order.observedIds?.includes(id) === true;
 }
+
+export const cancelMayHaveArrived = (order: StandingOrder, attempts: ProviderAttempt[]) =>
+  attempts.some((a) => a.operation === 'cancel_order' && a.state !== 'failed' && order.attemptKeys.includes(a.id));

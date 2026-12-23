@@ -16,7 +16,7 @@ import { cancelCheckout, recordPage, type OpenedPage } from './checkout.js';
 import type { MutationResult } from '../types/provider-result.js';
 import { agreementEnded, agreementMayBill, deliveryPending } from './order-review.js';
 import { alertEffect, newEffect, periodPaidId } from './effects.js';
-import { alert, due, edit, owe, publish, stop, type Change } from './lifecycle.js';
+import { alert, due, edit, owe, publish, stop, stoppedUnpaid, stopUnpaid, withdrawUnpaid, type Change } from './lifecycle.js';
 import { DAY, HOUR } from './periods.js';
 import { priceMismatch } from './holds.js';
 import { fullyReversed, initialBalance, reversedMinor } from './reversals.js';
@@ -175,8 +175,7 @@ export function applyAgreementRead(before: Subscriber, ctx: AgreementContext): C
   const page = decideSales(change, sub, ctx);
   if (sub.status === 'awaiting_first_payment') endUnpaidPage(change, sub, page, ctx);
   if (sub.status === 'live' && !sub.stop && sub.paidEndMs !== null && readAtMs > sub.paidEndMs + policy.endUnpaidAfterDays * DAY && agreement.sales.every(settled)) {
-    stop(sub, { by: 'system', reason: 'unpaid', atMs: now });
-    alert(change, 'order_failed', `Unpaid agreement ${agreement.id}`, now, sub);
+    stopUnpaid(change, sub, `agreement ${agreement.id}`, now);
   }
   finishAgreement(change, sub, now, policy);
   return { subscriber: s, writes };
@@ -404,7 +403,10 @@ export function finishAgreement(change: Change, sub: Subscription, now: number, 
   const agreement = sub.agreement!;
   if (agreementMayBill(agreement)) {
     agreement.closedAtMs = null;
+    if (agreement.cancelTries === 0) withdrawUnpaid(change.subscriber, sub);
     if (sub.stop || sub.status === 'ended') agreement.cancelAtMs ??= now;
+    // A charge made before the unpaid stop turned up. Its delivery decides whether the stop still holds.
+    if (agreement.cancelTries === 0 && stoppedUnpaid(change.subscriber, sub) && !agreement.sales.every(settled)) agreement.cancelAtMs = now + HOUR;
   } else agreement.cancelAtMs = null;
   const ended = sub.status === 'ended';
   const quiet = agreement.id === null ? ended : agreementEnded(agreement) && agreement.readAtMs !== null && agreement.readAtMs >= agreement.statusAtMs! + SALES_LAG_MS;

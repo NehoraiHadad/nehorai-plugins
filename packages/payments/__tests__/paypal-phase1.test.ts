@@ -51,7 +51,8 @@ async function setup() {
       return { status: 'blocked', reason: 'provider_money_returned' };
     f.grants.set(task.key, task.order);
   };
-  await runtime.startCheckout({ ...input, account, order: { ...input.order, kind: 'credit_pack', latePayment: 'grant' } });
+  // The kind is the app's own word. The core never reads it.
+  await runtime.startCheckout({ ...input, account, order: { ...input.order, latePayment: 'grant' } });
   const settle = () => runtime.approveReference('app:a.1', account, 'O');
   const check = () => runtime.runDue({ limit: 100, deadlineMs: now() + minute });
   const confirm = () => runtime.confirmCapture(paymentKey);
@@ -146,8 +147,10 @@ it('requires positive proof, retries pending and checks events again at grant', 
   }
   f.state.rows = [paid];
   expect(await f.confirm()).toBe(true);
+  expect(await f.runtime.returnReported(paymentKey)).toBe(false);
   const before = await f.fact();
   await f.hook();
+  expect(await f.runtime.returnReported(paymentKey)).toBe(true);
   expect(await f.runtime.canGrant(paymentKey)).toBe(false);
   expect(await f.fact()).toEqual(before);
   expect(f.reversed).not.toHaveBeenCalled();
@@ -714,7 +717,7 @@ it('never routes a retired PayPal proof through the legacy single-provider fallb
   await expect(runtime.confirmCapture(paymentKey)).rejects.toThrow('Unknown provider account');
 });
 
-it('says capturing while a sent capture is unanswered and the read shows no payment', async () => {
+it('says confirming while a sent capture is unanswered and the read shows no payment', async () => {
   const f = await setup();
   f.state.rows = [];
   let answer!: () => void;
@@ -727,7 +730,7 @@ it('says capturing while a sent capture is unanswered and the read shows no paym
   const returning = f.settle();
   await vi.waitFor(() => expect(answer).toBeDefined());
   const concurrent = (await f.runtime.settle(id))!;
-  expect(concurrent.capturing).toBe(true);
+  expect(concurrent.state).toBe('confirming');
   expect(concurrent.checkout.lastReadComplete).toBe(false);
   expect(concurrent.fulfilled).toBe(false);
   // The provider answers and the read shows the payment.
@@ -735,20 +738,19 @@ it('says capturing while a sent capture is unanswered and the read shows no paym
   answer();
   await returning;
   const settled = (await f.runtime.settle(id))!;
-  expect(settled.capturing).toBe(false);
-  expect(settled.checkout.state).toBe('paid');
+  expect(settled.state).toBe('paid');
 });
 
 it.each([
-  ['a complete read with no payment', { status: 'read', complete: true, payments: [] }, true],
-  ['an incomplete read', { status: 'read', complete: false, payments: [] }, false],
-  ['an unreadable provider', { status: 'unreadable' }, false],
-])('never says capturing for a provider without a capture step: %s', async (_name, read, complete) => {
+  ['a complete read with no payment', { status: 'read', complete: true, payments: [] }, true, 'open'],
+  ['an incomplete read', { status: 'read', complete: false, payments: [] }, false, 'unreachable'],
+  ['an unreadable provider', { status: 'unreadable' }, false, 'unreachable'],
+])('says what the read showed for a provider without a capture step: %s', async (_name, read, complete, state) => {
   const f = fixture();
   f.provider.observe = async () => async () => ({ readAtMs: f.clock.ms, ...read }) as CheckoutObservation;
   await f.runtime.startCheckout(input);
   const settled = (await f.runtime.settle('a.1'))!;
-  expect(settled.capturing).toBe(false);
+  expect(settled.state).toBe(state);
   expect(settled.checkout.state).toBe('open');
   expect(settled.checkout.lastReadComplete).toBe(complete);
 });

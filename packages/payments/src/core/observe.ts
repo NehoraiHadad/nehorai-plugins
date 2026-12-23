@@ -1,5 +1,5 @@
 import { recurringMayBill } from '../types/provider-result.js';
-import { alert, stop, type Change } from './lifecycle.js';
+import { alert, stop, STOP_REASONS, type Change } from './lifecycle.js';
 import type { OrderRead } from './orders.js';
 import { DAY, instant, israelDate } from './periods.js';
 import type { ProviderAttempt } from './records.js';
@@ -106,10 +106,10 @@ export function observe(change: Change, sub: Subscription, read: OrderRead, atte
   if (order.state === 'ended') {
     order.retryAtMs = null;
     order.nextReadAtMs = null;
-    if (!sub.stop) stop(sub, { by: item.providerStatus === 13 ? 'customer_at_sumit' : 'system', reason: 'order ended', atMs: stoppedAtMs });
+    if (!sub.stop) stop(sub, { by: item.canceledBy === 'customer' ? 'customer_at_provider' : 'system', reason: 'order ended', atMs: stoppedAtMs });
   } else if (foundLate || (binding && (sub.stop || sub.status === 'ended'))) {
     if (sub.stop) order.retryAtMs ??= stoppedAtMs;
-    else stop(sub, { by: 'system', reason: 'late order', atMs: stoppedAtMs });
+    else stop(sub, { by: 'system', reason: STOP_REASONS.late_order, atMs: stoppedAtMs });
   }
   if (outstanding.size) order.state = 'unresolved';
 }

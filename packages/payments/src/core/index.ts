@@ -31,12 +31,15 @@ export {
 export { EFFECT_ALERT_TRIES, claimEffect, completeEffect, failEffect, type EffectHandlers } from './effects.js';
 export type { CheckoutProvider } from './provider.js';
 export * from './runtime.js';
+export type { Settlement, SettlementState } from './settlement.js';
+export { isSubscriberProblem, subscriberProblems, type SubscriberProblems } from './subscriber-problems.js';
+export { periodDelivery } from './delivery.js';
 export type { HoldResult, HoldRefusal } from './holds.js';
 export { InMemoryPaymentsStorage } from './memory.js';
 export type * from './subscriptions.js';
 export { israelDate, israelTime, periodAt, periodEnd, scheduleFor } from './periods.js';
-export { agreementProblem, agreementUndecided, lastDeliveryId, stillRenews } from './agreements.js';
-export { canResume, openSubscription, requestCancel, requestResume, requestErasure, resolveOwed } from './lifecycle.js';
+export { agreementProblem, agreementUndecided, stillRenews } from './agreements.js';
+export { canResume, openSubscription, requestCancel, requestResume, requestErasure, resolveOwed, stopCause, stoppedAtMs, type StopCause } from './lifecycle.js';
 export * from './orders.js';
 export * from './scan.js';
 export * from './renewal.js';
