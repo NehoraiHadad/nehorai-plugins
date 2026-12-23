@@ -6,11 +6,21 @@ import { readPaypalMoney, type CoreWebhookParams, type PaypalMoney } from './pay
 export interface PaypalRuntime {
   ingestProviderEvent(input: ProviderEventInput): Promise<boolean>;
   observeReference(reference: unknown, account: ProviderAccount, orderId: string): Promise<unknown>;
+  observeAgreement(reference: unknown, account: ProviderAccount, agreementId: string): Promise<unknown>;
   approveReference(reference: unknown, account: ProviderAccount, orderId: string): Promise<unknown>;
 }
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 const list = (value: unknown) => (Array.isArray(value) ? value.map(object) : []);
+const linkedId = (links: unknown, kind: string) =>
+  list(links)
+    .map(({ href }) => (typeof href === 'string' ? href.match(new RegExp(`/${kind}/([a-zA-Z0-9_-]+)(?:[?#/]|$)`))?.[1] : undefined))
+    .find(Boolean);
+/** Subscription sales are the old v1 objects, which name their money differently. A reversal is negative. */
+const saleMoney = (value: unknown): PaypalMoney => {
+  const { total, currency } = object(value);
+  return { currency_code: String(currency), value: String(total).replace(/^-/, '') };
+};
 const id = (value: unknown) => (typeof value === 'string' && /^[a-zA-Z0-9._-]{1,255}$/.test(value) ? value : undefined);
 
 function map(raw: string, account: ProviderAccount): ProviderEventInput | null {
@@ -32,9 +42,10 @@ function map(raw: string, account: ProviderAccount): ProviderEventInput | null {
   ];
   if (merchants.some((m) => id(m) && m !== account.merchantAccount)) return null;
   const eventType = id(event.event_type) ?? 'other';
-  const kind = ['PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.REFUND.PENDING', 'PAYMENT.REFUND.FAILED'].includes(eventType)
+  const sale = eventType.startsWith('PAYMENT.SALE.');
+  const kind = ['PAYMENT.SALE.REFUNDED', 'PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.REFUND.PENDING', 'PAYMENT.REFUND.FAILED'].includes(eventType)
     ? 'refund'
-    : eventType === 'PAYMENT.CAPTURE.REVERSED'
+    : eventType === 'PAYMENT.CAPTURE.REVERSED' || eventType === 'PAYMENT.SALE.REVERSED'
       ? 'reversal'
       : ['CUSTOMER.DISPUTE.CREATED', 'CUSTOMER.DISPUTE.UPDATED', 'CUSTOMER.DISPUTE.RESOLVED'].includes(eventType)
         ? 'dispute'
@@ -43,7 +54,8 @@ function map(raw: string, account: ProviderAccount): ProviderEventInput | null {
   const up = list(r.links).find((l) => l.rel === 'up')?.href;
   const linked = typeof up === 'string' ? up.match(/\/captures\/([a-zA-Z0-9_-]+)(?:[?#/]|$)/)?.[1] : undefined;
   const captureIds = transactions.map((t) => id(t.seller_transaction_id)).filter((v): v is string => !!v);
-  const captureId = id(related.capture_id) ?? id(r.capture_id) ?? linked ?? captureIds[0];
+  const saleId = sale ? (id(r.sale_id) ?? linkedId(r.links, 'sale') ?? id(r.id)) : undefined;
+  const captureId = saleId ?? id(related.capture_id) ?? id(r.capture_id) ?? linked ?? captureIds[0];
   const orderId = id(related.order_id) ?? id(r.order_id) ?? (eventType.startsWith('CHECKOUT.ORDER.') ? id(r.id) : undefined);
   const refundId = id(r.refund_id) ?? (kind === 'refund' ? id(r.id) : undefined);
   const disputeId = id(r.dispute_id);
@@ -61,7 +73,7 @@ function map(raw: string, account: ProviderAccount): ProviderEventInput | null {
     ...(refundId && { refundId }),
     ...(disputeId && { disputeId }),
     ...(Number.isFinite(time) && { providerTimeMs: time }),
-    ...readPaypalMoney((r.amount ?? r.dispute_amount) as PaypalMoney),
+    ...readPaypalMoney(sale ? saleMoney(r.amount) : ((r.amount ?? r.dispute_amount) as PaypalMoney)),
   };
 }
 
@@ -85,6 +97,13 @@ export async function webhook(
         (await runtime.approveReference(unit.custom_id, account, event.orderId))
       )
         return 200;
+    }
+    if (event.kind === 'other' && /^(BILLING\.SUBSCRIPTION|PAYMENT\.SALE)\./.test(event.eventType)) {
+      const resource = object(JSON.parse(raw).resource);
+      const billing = event.eventType.startsWith('BILLING.');
+      const agreementId = id(billing ? resource.id : resource.billing_agreement_id);
+      // The event only says that something changed. What happened is read from PayPal.
+      if (agreementId && (await runtime.observeAgreement(billing ? resource.custom_id : resource.custom, account, agreementId))) return 200;
     }
     const sales = ['PAYMENT.CAPTURE.COMPLETED', 'PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED', 'PAYMENT.CAPTURE.PENDING'];
     if (sales.includes(event.eventType) && event.orderId) {

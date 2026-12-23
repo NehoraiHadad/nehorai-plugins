@@ -8,6 +8,7 @@ Run the exported SQL files in order, each once, in one transaction, as the migra
 - `@nehorai/payments-postgres/sql/0003_payments_reversals.sql`
 - `@nehorai/payments-postgres/sql/0004_payments_evidence.sql` for provider events and read marks
 - `@nehorai/payments-postgres/sql/0005_payments_undecided_pending.sql` after 0002, for apps that use subscriptions
+- `@nehorai/payments-postgres/sql/0006_payments_subscription_accounts.sql` after 0002, for apps that use subscriptions
 
 Migration 0003 is required even without a reversal handler. Checkout-only apps run 0003 directly after 0001.
 

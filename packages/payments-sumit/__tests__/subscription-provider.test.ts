@@ -163,6 +163,10 @@ describe('standing order listings', () => {
     });
     expect(JSON.parse(await body())).toMatchObject({ IncludeInactive: true, Customer: { ID: row.CustomerID } });
   });
+  it('says when the customer canceled at SUMIT', async () => {
+    const { provider } = setup(reply(envelope({ RecurringItems: [{ ...liveTodayOrder, Status: 13 }] })));
+    expect(await provider.listOrders(customerId)).toMatchObject({ value: [{ status: 'canceled', providerStatus: 13, canceledBy: 'customer' }] });
+  });
   function expectOrder(i: typeof liveTodayOrder) {
     return { id: String(i.ID), dateStart: i.Date_Start, amountMinor: 100, quantity: 1, currency: null, description: i.Description };
   }

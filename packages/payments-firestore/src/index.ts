@@ -5,7 +5,7 @@
  * document stores the full record as a JSON string (the only source of truth) plus the few
  * top-level fields the indexed queries need, omitting fields whose value is null/none.
  */
-import { oldestOpenOwed } from '@nehorai/payments/core';
+import { hasCustomer, oldestOpenOwed } from '@nehorai/payments/core';
 import {
   FieldPath,
   type CollectionReference,
@@ -326,12 +326,10 @@ export function createFirestorePaymentsStorage(
     },
 
     async subscribersByCustomer(account: ProviderAccount, customerId: string): Promise<Subscriber[]> {
-      const snap = await collections.subscriber
-        .where('provider', '==', account.provider)
-        .where('merchantAccount', '==', account.merchantAccount)
-        .where('customerIds', 'array-contains', customerId)
-        .get();
-      return snap.docs.map((doc) => fromSnapshot<Subscriber>(doc));
+      // `customerIds` names the customers of every subscription, whatever account each is on, on every
+      // document ever written. The account is matched here: one customer id has a handful of subscribers.
+      const snap = await collections.subscriber.where('customerIds', 'array-contains', customerId).get();
+      return snap.docs.map((doc) => fromSnapshot<Subscriber>(doc)).filter((s) => hasCustomer(s, account, customerId));
     },
 
     async undecidedPending(account: ProviderAccount, customerId: string): Promise<PendingPayment[]> {

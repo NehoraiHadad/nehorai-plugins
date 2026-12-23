@@ -44,6 +44,9 @@ export const EFFECT_ALERT_TRIES = 5;
 const MINUTE_MS = 60_000;
 const MAX_BACKOFF_MS = 60 * MINUTE_MS;
 
+/** The id of a period's delivery. The owner's release of a blocked one is another delivery. */
+export const periodPaidId = (paymentKey: string, delivery = 1) => (delivery === 1 ? `period_paid:${paymentKey}` : `period_paid:${paymentKey}:r${delivery}`);
+
 export function newEffect(id: string, task: EffectTask, nowMs: number): Effect {
   return { type: 'effect', id, version: 1, task, dueAtMs: nowMs, tries: 0, lastError: null, createdAtMs: nowMs, doneAtMs: null };
 }

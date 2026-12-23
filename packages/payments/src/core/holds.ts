@@ -5,11 +5,14 @@ import { reversedMinor } from './reversals.js';
 export type HoldRefusal = 'wrong_amount' | 'wrong_currency' | 'unavailable';
 export type HoldResult = { ok: true } | { ok: false; reason: HoldRefusal };
 
-export function priceMismatch(payment: PaymentFact['payment'], expected: { amountMinor: number; currency: string }) {
+export function priceMismatch(payment: Pick<PaymentFact['payment'], 'amountMinor' | 'currency'>, expected: { amountMinor: number; currency: string }) {
   if (payment.currency !== expected.currency) return 'wrong_currency';
   if (payment.amountMinor !== expected.amountMinor) return 'wrong_amount';
   return null;
 }
+
+/** Decided to be granted: by the core, or by a person who released it. */
+export const accepted = ({ disposition: d }: PaymentFact) => d.status === 'fulfilled' || (d.status === 'held' && d.hold.resolution?.action === 'fulfilled');
 
 export function available(fact: PaymentFact) {
   return !fact.reservedMinor && !fact.disputedMinor && !reversedMinor(fact);

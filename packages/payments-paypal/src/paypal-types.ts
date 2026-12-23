@@ -906,19 +906,23 @@ export function mapEventToTransactionStatus(
 // Error helper
 // ============================================================================
 
-/** Human-readable error from a PayPal error envelope + HTTP status. */
+const errorCode = (value: unknown) => (typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,99}$/.test(value) ? value : undefined);
+
+/** The error's own name, when it is a code. */
+export const paypalErrorCode = (body: PaypalErrorResponse | null | undefined) => errorCode(body?.name);
+
+/**
+ * What failed, the HTTP status and PayPal's codes. These messages are stored and logged, so PayPal's
+ * free text is never part of them: it may repeat what the buyer typed.
+ */
 export function mapPaypalError(
-  body: PaypalErrorResponse | undefined,
-  httpStatus: number
+  body: PaypalErrorResponse | null | undefined,
+  httpStatus: number,
+  operation = 'request'
 ): string {
-  // The body is parsed JSON from the wire, not a checked PaypalErrorResponse: use only
-  // non-empty string fields, so the message is always a usable string.
-  const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
-  const detail = Array.isArray(body?.details) ? body.details[0] : undefined;
-  const issue = str(detail?.issue);
-  const description = str(detail?.description);
-  const detailMsg = issue && description ? `${issue}: ${description}` : (issue ?? description);
-  return str(body?.message) ?? detailMsg ?? str(body?.name) ?? `PayPal request failed (HTTP ${httpStatus})`;
+  const issues = Array.isArray(body?.details) ? body.details.map((detail) => errorCode(detail?.issue)) : [];
+  const codes = [paypalErrorCode(body), ...issues].filter(Boolean);
+  return `PayPal ${operation} failed (${[`HTTP ${httpStatus}`, ...codes].join(', ')})`;
 }
 export function readPaypalMoney(amount?: PaypalMoney) {
   if (!amount || typeof amount.currency_code !== 'string' || !/^[A-Z]{3}$/.test(amount.currency_code) || typeof amount.value !== 'string' ||

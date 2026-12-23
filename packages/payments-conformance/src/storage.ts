@@ -9,6 +9,7 @@
  * It takes the test runner's `describe` and `it`, so it has no runner dependency.
  */
 import assert from 'node:assert/strict';
+import { agreementStories } from './agreement-stories.js';
 import { attentionStories } from './attention-stories.js';
 import { deliveryStories } from './delivery-stories.js';
 import { refundBoundaries } from './refund-boundaries.js';
@@ -193,6 +194,7 @@ const next = <R extends PaymentsRecord>(record: R, change: Partial<R> = {}): R =
 const ids = (records: Array<{ id: string }>) => records.map((record) => record.id);
 
 export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, it: define }: StorageTestApi): void {
+  agreementStories(target, { describe, it: define });
   attentionStories(target, { describe, it: define });
   deliveryStories(target, { describe, it: define });
   refundBoundaries(target, { describe, it: define });
@@ -626,6 +628,27 @@ export function runPaymentsStorageSuite(target: StorageSuiteTarget, { describe, 
       assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c2'), []);
       assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c3'), [updated]);
       assert.deepEqual(byId(await storage.subscribersByCustomer(ACCOUNT, 'c1')), [updated, shared]);
+    });
+
+    it('finds a subscriber by the account of each subscription, not only by the one they first bought with', async () => {
+      const paypal = { provider: 'paypal', merchantAccount: 'm' };
+      // An older subscription names no account: it was made with the subscriber's own.
+      const both = subscriber('u7', {
+        account: ACCOUNT,
+        subscriptions: [subscription(1, { customerId: 'c7' }), subscription(2, { customerId: 'p7', account: paypal })],
+      });
+      const reversed = subscriber('u8', {
+        account: paypal,
+        subscriptions: [subscription(1, { customerId: 'p8' }), subscription(2, { customerId: 'c8', account: ACCOUNT })],
+      });
+      const storage = await stored(both, reversed);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c7'), [both]);
+      assert.deepEqual(await storage.subscribersByCustomer(paypal, 'p7'), [both]);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'c8'), [reversed]);
+      assert.deepEqual(await storage.subscribersByCustomer(paypal, 'p8'), [reversed]);
+      // The customer and the account must belong to the same subscription.
+      assert.deepEqual(await storage.subscribersByCustomer(paypal, 'c7'), []);
+      assert.deepEqual(await storage.subscribersByCustomer(ACCOUNT, 'p7'), []);
     });
   });
 

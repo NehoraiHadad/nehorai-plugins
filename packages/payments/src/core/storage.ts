@@ -1,4 +1,4 @@
-import type { Subscriber } from './subscriptions.js';
+import type { Subscriber, Subscription } from './subscriptions.js';
 import type { Reversal } from './reversals.js';
 import type {
   ProviderAccount,
@@ -21,6 +21,20 @@ export function oldestOpenOwed(subscriber: Subscriber): number | null {
     if (!entry.resolution && (oldest === null || entry.openedAtMs < oldest)) oldest = entry.openedAtMs;
   }
   return oldest;
+}
+
+/** The account a subscription is billed on. A subscriber may hold subscriptions on several. */
+export function accountOf(subscriber: Subscriber, sub: Subscription): ProviderAccount {
+  return sub.account ?? subscriber.account;
+}
+
+export function sameAccount(a: ProviderAccount, b: ProviderAccount): boolean {
+  return a.provider === b.provider && a.merchantAccount === b.merchantAccount;
+}
+
+/** Whether one of the subscriptions is this customer's, on this account. */
+export function hasCustomer(subscriber: Subscriber, account: ProviderAccount, customerId: string): boolean {
+  return subscriber.subscriptions.some((sub) => sub.customerId === customerId && sameAccount(accountOf(subscriber, sub), account));
 }
 
 /**

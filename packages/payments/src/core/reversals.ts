@@ -56,6 +56,20 @@ export function refundableBalance(payment: PaymentFact) {
   return !f.succeeded || f.disputedMinor ? 0 : Math.max(0, f.payment.amountMinor - reversedMinor(f) - f.reservedMinor);
 }
 
+/** Whether a refund the owner made at the provider can still be recorded. A contradictory renewal is settled that way too. */
+export function refundRecordable(payment: PaymentFact) {
+  const f = normalizePayment(payment);
+  const contradictory = f.disposition.status === 'held' && f.evidence?.lookup.shown === 'contradictory';
+  return !f.reservedMinor && f.refundedMinor < f.payment.amountMinor && (f.succeeded || contradictory);
+}
+
+/** Whether a dispute can be opened, or an open one decided. */
+export function chargebackRecordable(payment: PaymentFact, reversals: readonly Reversal[]) {
+  const f = normalizePayment(payment);
+  if (!f.succeeded) return false;
+  return reversals.some((r) => r.kind === 'chargeback' && r.state === 'open') || f.chargedBackMinor + f.disputedMinor < f.payment.amountMinor;
+}
+
 export type RefundResult =
   | { ok: true; reversal: Reversal }
   | { ok: false; reason: 'refused' | 'reversed_handler_required' };

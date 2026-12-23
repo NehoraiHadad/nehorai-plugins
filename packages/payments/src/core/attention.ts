@@ -1,6 +1,7 @@
+import { grantableSale } from './agreements.js';
 import { available, checkoutRefusal } from './holds.js';
 import { type Override, overrides, renewalRefusal } from './renewal.js';
-import { normalizePayment, refundableBalance } from './reversals.js';
+import { normalizePayment, refundableBalance, refundRecordable } from './reversals.js';
 import type { HoldReason, Order, PaymentFact, ProviderAccount } from './records.js';
 import type { PaymentsStorage } from './storage.js';
 import type { Owed, Subscriber, SubscriptionStorage } from './subscriptions.js';
@@ -71,12 +72,7 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
     const actions: Action[] = [];
     if (fact.subscription && !subscriptions) return actions;
     if (!manual(fact.account) && refundableBalance(fact) > 0) actions.push('requestRefund');
-    if (
-      !fact.reservedMinor &&
-      fact.refundedMinor < fact.payment.amountMinor &&
-      (fact.succeeded || fact.evidence?.lookup.shown === 'contradictory')
-    )
-      actions.push('recordExternalRefund');
+    if (refundRecordable(fact)) actions.push('recordExternalRefund');
     return actions;
   }
 
@@ -94,7 +90,7 @@ export function attention(db: PaymentsStorage, subscriptions?: SubscriptionStora
         subscriptions && subscriber && period !== undefined && !fact.checkoutId
           ? overrides.filter((o) => !renewalRefusal(subscriber, fact, period, o))
           : [];
-      if (allowed.length || (fact.checkoutId && checkout && !(await checkoutRefusal(db, checkout, fact, hold)))) actions.push('fulfilled');
+      if (allowed.length || grantableSale(subscriber, fact) || (fact.checkoutId && checkout && !(await checkoutRefusal(db, checkout, fact, hold)))) actions.push('fulfilled');
       const renewal = allowed.length ? { period: period!, overrides: allowed } : null;
       rows.push({
         ...row,

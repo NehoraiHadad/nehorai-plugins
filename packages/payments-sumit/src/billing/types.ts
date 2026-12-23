@@ -276,6 +276,8 @@ export interface SumitStandingOrder {
   status: RecurringStatus;
   /** SUMIT's status number, for logs. */
   providerStatus: string | null;
+  /** SUMIT says the customer canceled it on SUMIT's own pages. */
+  canceledBy?: 'customer';
   /** Our reference, when we created it. */
   description: string | null;
   /** In minor units, when SUMIT's price is a whole number of them. */

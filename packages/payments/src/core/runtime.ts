@@ -1,13 +1,16 @@
+import { lastDeliveryId, nameAgreement, newAgreement, recordAgreementPage, resolveSale, saleDelivered, saleMayBeGranted, saleOf, stopFirstPage } from './agreements.js';
 import { attention } from './attention.js';
-import { available, checkoutRefusal, type HoldResult } from './holds.js';
+import { accepted, available, checkoutRefusal, type HoldResult } from './holds.js';
 import { closeUndelivered, finishBlocked, reportLateDelivery } from './delivery.js';
 import { manualRefunds, remindOperators } from './refunds.js';
-import { fullyReversed, readPayment, type RefundHandlers } from './reversals.js';
-import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestResume, requestErasure, resolveOrder, resolveOwed, type Change } from './lifecycle.js';
+import { fullyReversed, normalizePayment, readPayment, type RefundHandlers } from './reversals.js';
+import { cancelFirst, due, edit, owe, openSubscription, requestCancel, requestResume, requestErasure, resolveOrder, resolveOwed, stoppedAtMs, type Change } from './lifecycle.js';
+import { settlementState, type Settlement } from './settlement.js';
 import { retryOrder } from './orders.js';
 import { admitHeld, type Override } from './renewal.js';
 import { startScan } from './scan.js';
-import { subscriptionWorker, type SubscriptionOptions } from './worker.js';
+import { isAgreement, subscriptionSources, subscriptionWorker, type SubscriptionOptions } from './worker.js';
+import { periodEnd } from './periods.js';
 import type { GrantResult, Owed, Plan, Subscriber, SubscriptionHandlers, SubscriptionStorage } from './subscriptions.js';
 import { canonical, cancelCheckout, openCheckout, recordPage, type OpenCheckoutDecision, type OpenCheckoutInput } from './checkout.js';
 import { sweepCheckouts } from './checkout-sweep.js';
@@ -19,7 +22,7 @@ import type { CheckoutPolicy } from './checkout-schedule.js';
 import { type CheckoutObservation, decideCheckout, factsOf, hasUndecidedPayment } from './decide.js';
 import { identifyAlert, alertEffect, claimEffect, completeEffect, failEffect, newEffect, type EffectHandlers } from './effects.js';
 import { accountId, type CheckoutProvider } from './provider.js';
-import { parseCheckoutReference, paymentKey, type Checkout, type ProviderAccount, type Effect, type Hold, type PaymentsRecord } from './records.js';
+import { parseCheckoutReference, paymentKey, type Checkout, type ProviderAccount, type Effect, type Hold, type PaymentFact, type PaymentsRecord } from './records.js';
 import { outbox, type Outbox } from './outbox.js';
 import { paymentsRecordedElsewhere, type PaymentsStorage, type GrantReader } from './storage.js';
 
@@ -45,14 +48,6 @@ export type StartCheckoutResult =
   { status: 'redirect'; url: string } | { status: 'already_paid' | 'checking' | 'closed' | 'order_changed' | 'could_not_open' };
 
 export type SubscribeResult = StartCheckoutResult | { status: 'already_subscribed' | 'unavailable' };
-
-export interface Settlement {
-  checkout: Checkout;
-  /** The winning grant finished, including when another worker delivered it. */
-  fulfilled: boolean;
-  /** A capture this checkout sent is not yet proven by a read: the payment may be completing. Say "confirming", never "unreachable". */
-  capturing: boolean;
-}
 
 /** What one run of the sweep did. The caller logs `errors`: each item stays due and is tried again. */
 export interface DueRun {
@@ -83,7 +78,13 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
 
   const { activities, providerFor, lookup, manual } = checkoutRegistry(options, now);
   const hasManual = (options.providers ?? [options.provider]).some((p) => p.capabilities?.manualOnly);
-  if (subscriptions && manual(subscriptions.account)) throw TypeError('Manual accounts cannot subscribe');
+  const sources = subscriptions ? subscriptionSources(subscriptions, manual) : [];
+  const sourceOf = (account: ProviderAccount) => sources.find((s) => accountId(s.account) === accountId(account));
+  /** Its first page is decided by the agreement's own reads, never as a checkout. */
+  const byAgreement = ({ order, account }: Checkout) => {
+    const source = order.kind === 'subscription_first' ? sourceOf(account) : undefined;
+    return !!source && isAgreement(source);
+  };
 
   /**
    * The runtime over one view of the storage. `runDue` uses the storage itself. Every other call
@@ -103,7 +104,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
 
     function worker(onRead?: (account: ProviderAccount) => void) {
       if (!subscriptions || !subscriptionStorage) throw new Error('Subscriptions disabled');
-      return subscriptionWorker(subscriptionStorage, subscriptions, now, checkout => reconcile(checkout, onRead), onRead);
+      return subscriptionWorker(subscriptionStorage, sources, subscriptions.policy, now, checkout => reconcile(checkout, onRead), onRead);
     }
 
     async function runEffect(effect: Effect) {
@@ -153,7 +154,10 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
             break;
           }
           case 'period_paid':
-            if (!(await reversed(task.paymentKey))) result = await subscriptionHandlers!.periodPaid({ ...task, key });
+            if (await reversed(task.paymentKey)) break;
+            // Only the app knows whether an earlier try already granted it. It refuses a new grant itself (`canGrant`).
+            result = await subscriptionHandlers!.periodPaid({ ...task, key, periodEndMs: await periodEndOf(task), admittedAtMs: effect.createdAtMs });
+            if (result === 'blocked' && (await refusedSale(task.paymentKey))) blockedReason = 'money was returned before delivery';
             break;
           case 'entitlement':
             await subscriptionHandlers!.entitlement({ ...task, key });
@@ -170,6 +174,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       }
       // A lost commit answer must never turn a successful handler into a failed one.
       const completed = completeEffect(claim.effect, now(), result);
+      if (task.kind === 'period_paid' && (await finishSale(completed, task, result, blockedReason))) return 'done';
       const writes: PaymentsRecord[] = [completed];
       if (task.kind === 'fulfil' && result === 'blocked') await finishBlocked(storage, completed, blockedReason, writes, now());
       if (task.kind === 'reversed' && incomplete) {
@@ -194,6 +199,45 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       return 'skipped';
     }
 
+    async function periodEndOf({ subjectId, sequence, period, paymentKey: id }: { subjectId: string; sequence: number; period: number; paymentKey: string }) {
+      const end = (await agreementSale(id))?.sale.endMs;
+      if (end) return end;
+      const sub = (await storage.get('subscriber', subjectId))?.subscriptions[sequence - 1];
+      if (!sub?.schedule) throw new Error(`Subscription ${subjectId}#${sequence} has no calendar`);
+      return periodEnd(sub.schedule, period);
+    }
+
+    async function agreementSale(id: string) {
+      const fact = await readPayment(storage, id);
+      const found = fact?.subscription && saleOf(await storage.get('subscriber', fact.subscription.subjectId), fact);
+      return fact && found ? { ...found, fact } : null;
+    }
+
+    /** Evidence stored since the sale was admitted. */
+    async function refusedSale(id: string) {
+      const found = await agreementSale(id);
+      return !!found && !found.sale.delivered && !(await saleMayBeGranted(found.fact, storage));
+    }
+
+    /** The delivery and what follows from it are one commit. False when it is not an agreement's sale. */
+    async function finishSale(completed: Effect, task: { subjectId: string; paymentKey: string }, result: GrantResult | null, detail: string) {
+      for (let i = 0; i < MAX_ATTEMPTS; i++) {
+        const found = await agreementSale(task.paymentKey);
+        if (!found) return false;
+        const change = saleDelivered((await storage.get('subscriber', task.subjectId))!, found.fact, result, detail, now(), subscriptions!.policy);
+        if (await storage.commit([completed, ...(change?.writes ?? [])])) return true;
+        // Another worker finished this delivery.
+        if ((await storage.get('effect', completed.id))?.version !== completed.version - 1) return true;
+      }
+      throw new Error(`Could not record delivery ${completed.id}`);
+    }
+
+    async function agreementOf(checkout: Checkout) {
+      const subscriber = await storage.get('subscriber', checkout.order.subjectId);
+      const sub = subscriber?.subscriptions.find((s) => s.firstCheckoutId === checkout.id);
+      return subscriber && sub?.agreement ? { subscriber, sub, agreement: sub.agreement } : null;
+    }
+
     async function read(c: Checkout): Promise<CheckoutObservation> {
       const provider = providerFor(c.account);
       if (manual(c.account) && !c.page.providerOrderId) return { status: 'unreadable', readAtMs: now() } as const;
@@ -203,6 +247,10 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     async function boundCheckout(reference: unknown, account: ProviderAccount, orderId: string) {
       const id = parseCheckoutReference(app, reference);
       const c = id && (await storage.get('checkout', id));
+      if (c && orderId && byAgreement(c)) {
+        const found = await agreementOf(c);
+        return found?.agreement.id === orderId && accountId(c.account) === accountId(account) ? c : null;
+      }
       if (!c || !orderId || c.page.providerOrderId !== orderId || accountId(c.account) !== accountId(account)) return null;
       return c;
     }
@@ -212,9 +260,26 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       return c ? settle(c.id) : null;
     }
 
+    /**
+     * The provider says an agreement under our reference changed. Its id is stored first when our own create
+     * answer has not named it. Null when the reference is not ours or already has another agreement.
+     */
+    async function observeAgreement(reference: unknown, account: ProviderAccount, agreementId: string) {
+      const id = parseCheckoutReference(app, reference);
+      const c = id && (await storage.get('checkout', id));
+      if (!c || !agreementId || !byAgreement(c) || accountId(c.account) !== accountId(account)) return null;
+      for (let i = 0; i < MAX_ATTEMPTS; i++) {
+        const found = await agreementOf(c);
+        if (found?.agreement.id === agreementId) return settle(c.id);
+        if (!found || found.agreement.id !== null) return null;
+        await storage.commit(nameAgreement(found.subscriber, found.sub.sequence, agreementId, now(), subscriptions!.policy).writes);
+      }
+      throw new Error(`Could not name the agreement of ${c.id}`);
+    }
+
     async function approveReference(reference: unknown, account: ProviderAccount, orderId: string) {
       const c = await boundCheckout(reference, account, orderId);
-      if (!c) return null;
+      if (!c || byAgreement(c)) return c && settle(c.id);
       await captureApproved(storage, providerFor(c.account), c, now, desk.marked);
       return settle(c.id);
     }
@@ -252,17 +317,35 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       return events.some((event) => event.source === 'read' || event.kind !== 'other');
     }
 
+    /**
+     * Whether the provider told that this checkout payment's money went back, whoever booked it. The app saves it
+     * as the reason of a refusal.
+     */
+    async function returnReported(key: string, reader: GrantReader = storage) {
+      const ctx = await proofContext(key, reader);
+      return !!ctx && hasReturnEvidence(reader, ctx.fact.account, ctx.orderId, ctx.fact.payment.paymentId);
+    }
+
+    /** The provider's answers already decide these payments, and it tells of a return on no other channel. */
+    async function decidedByReads(key: string, reader: GrantReader) {
+      const fact = await reader.get('payment', key);
+      return fact && !manual(fact.account) ? normalizePayment(fact) : null;
+    }
+
     /** Run again inside the grant transaction. An open mark throws so the caller saves no refusal. */
     async function canGrant(key: string, reader: GrantReader = storage) {
+      const plain = await decidedByReads(key, reader);
+      if (plain) return plain.succeeded && accepted(plain) && !fullyReversed(plain);
+      const renewal = await reader.get('payment', key);
+      if (renewal?.subscription && renewal.checkoutId === null) return saleMayBeGranted(normalizePayment(renewal), reader);
       const ctx = await proofContext(key, reader);
       if (!ctx) return false;
       const { fact, orderId, checkout } = ctx;
       if ((await reader.openReadMarks(fact.account, orderId)).length) throw Error('Order read in flight');
-      const d = fact.disposition;
       return (
         fact.succeeded &&
         available(fact) &&
-        (d.status === 'fulfilled' || (d.status === 'held' && d.hold.resolution?.action === 'fulfilled')) &&
+        accepted(fact) &&
         checkout.winningPaymentId === fact.payment.paymentId &&
         !checkout.readMarkClosed &&
         !(await hasReturnEvidence(reader, fact.account, orderId, fact.payment.paymentId))
@@ -271,6 +354,12 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
 
     /** Before a new grant only. False is a refusal. An exception means retry later. */
     async function confirmCapture(key: string) {
+      if (await decidedByReads(key, storage)) return canGrant(key);
+      const found = await agreementSale(key);
+      if (found) {
+        if (!(await worker().refreshAgreement(found.fact.subscription!.subjectId, found.sub.sequence))) throw Error('Cannot confirm sale');
+        return canGrant(key);
+      }
       const ctx = await proofContext(key);
       if (!ctx) return false;
       const obs = await read(ctx.checkout);
@@ -344,6 +433,11 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     }
 
     async function settleCheckout(before: Checkout) {
+      if (byAgreement(before)) {
+        const found = await agreementOf(before);
+        if (found) await worker().refreshAgreement(found.subscriber.id, found.sub.sequence);
+        return readCheckout(before.id);
+      }
       const { checkout, writes } = await reconcile(before);
       for (const record of writes) if (record.type === 'effect') await runEffect(record);
       return checkout;
@@ -353,34 +447,38 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       const before = await storage.get('checkout', checkoutId);
       if (!before) return null;
       const checkout = await settleCheckout(before);
-      const capturing = await capturePending(storage, checkout);
       const id = checkout.winningPaymentId;
+      let winner = id === null ? null : await readPayment(storage, paymentKey(checkout.account, id));
       if (checkout.order.kind === 'subscription_first') {
-        if (subscriptions) {
+        if (subscriptions && !byAgreement(checkout)) {
           const { checkOnReturn } = worker();
           await updateSubscriber(checkout.order.subjectId, async (s) => s && checkOnReturn(s));
         }
-        if (id === null) return { checkout, fulfilled: false, capturing };
-        const key = `period_paid:${paymentKey(checkout.account, id)}`;
+      }
+      let fulfilled = false;
+      if (winner) {
+        const granted = await delivered(checkout, winner);
+        // The money may have gone back while the grant ran.
+        winner = (await readPayment(storage, winner.id))!;
+        fulfilled = granted && !fullyReversed(winner);
+      }
+      const capturing = await capturePending(storage, checkout);
+      const agreement = byAgreement(checkout) ? ((await agreementOf(checkout))?.agreement ?? null) : null;
+      return { checkout, fulfilled, state: settlementState({ checkout, winner, fulfilled, capturing, agreement }) };
+    }
+
+    async function delivered(checkout: Checkout, winner: PaymentFact) {
+      if (checkout.order.kind === 'subscription_first') {
+        const key = lastDeliveryId(await storage.get('subscriber', checkout.order.subjectId), winner);
         let effect = await storage.get('effect', key);
         if (effect && effect.doneAtMs === null) {
           await runEffect(effect);
           effect = await storage.get('effect', key);
         }
-        return {
-          checkout,
-          fulfilled: effect?.result === 'granted' && !(await reversed(paymentKey(checkout.account, id))),
-          capturing,
-        };
+        return effect?.result === 'granted';
       }
-      if (id === null) return { checkout, fulfilled: false, capturing };
-      const key = paymentKey(checkout.account, id);
-      const effect = await storage.get('effect', checkout.fulfilKey ?? `fulfil:${key}`);
-      return {
-        checkout,
-        fulfilled: !!effect && effect.result !== 'blocked' && effect.doneAtMs !== null && !(await reversed(key)),
-        capturing,
-      };
+      const effect = await storage.get('effect', checkout.fulfilKey ?? `fulfil:${winner.id}`);
+      return !!effect && effect.result !== 'blocked' && effect.doneAtMs !== null;
     }
 
     async function settleReference(reference: unknown) {
@@ -389,7 +487,6 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
     }
 
     async function startCheckout({ order, account, validForMs, page }: StartCheckoutInput<Page>): Promise<StartCheckoutResult> {
-      if (manual(account) && order.kind !== 'credit_pack') return { status: 'could_not_open' };
       for (let i = 0; i < MAX_ATTEMPTS; i++) {
         let latest = await storage.latestCheckout(order.id);
         if (latest && accountId(latest.account) !== accountId(account) && (manual(account) || manual(latest.account))) {
@@ -414,14 +511,21 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       let { checkout } = opened;
       const provider = providerFor(checkout.account);
       let answer = await provider.openPage(checkout, page);
-      if (answer.ok && !provider.prepareCapture && answer.value.providerOrderId) {
+      if (answer.ok && !provider.prepareCapture && !byAgreement(checkout) && answer.value.providerOrderId) {
         const { providerOrderId, ...plain } = answer.value;
         answer = { ok: true, value: plain };
       }
       const at = now();
       // Another lookup may have won while the answer was in flight. Never ask for this page twice.
       for (let i = 0; i < MAX_ATTEMPTS; i++) {
-        const { url, writes } = recordPage(checkout, opened.attempt, answer, at, policy);
+        const found = byAgreement(checkout) ? await agreementOf(checkout) : null;
+        let url: string | null;
+        let writes: PaymentsRecord[];
+        if (found) {
+          const recorded = recordAgreementPage(found.subscriber, checkout, opened.attempt, answer, at, subscriptions!.policy);
+          ({ url } = recorded);
+          ({ writes } = recorded.change);
+        } else ({ url, writes } = recordPage(checkout, opened.attempt, answer, at, policy));
         if (await storage.commit(writes)) {
           if (!answer.ok) {
             try {
@@ -446,6 +550,13 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         const latest = await storage.latestCheckout(orderId);
         if (!latest) return 'already_closed';
         const checkout = await settleCheckout(latest);
+        if (byAgreement(checkout)) {
+          const found = await agreementOf(checkout);
+          if (found?.sub.status === 'awaiting_first_payment')
+            await stop(found.subscriber.id, { sequence: found.sub.sequence, by: 'user', reason: 'canceled' });
+          const { state } = await readCheckout(checkout.id);
+          return state === 'paid' ? 'already_paid' : state !== 'closed' ? 'not_settled' : checkout.state === 'closed' ? 'already_closed' : 'canceled';
+        }
         if (checkout.closedReason === 'superseded') continue;
         if (lookup(checkout.account)?.prepareCapture) {
           const a = await storage.get('attempt', 'capture:' + checkout.id);
@@ -515,6 +626,21 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         const fact = await readPayment(storage, id);
         if (fact?.disposition.status !== 'held' || fact.disposition.hold.resolution !== null) return unavailable;
         if (action !== 'fulfilled' && action !== 'dismissed') return unavailable;
+        const held = await agreementSale(id);
+        if (held) {
+          const { subjectId } = held.fact.subscription!;
+          // Money may have moved since the hold. Only a look taken now may release it.
+          if (action === 'fulfilled' && !(await worker().refreshAgreement(subjectId, held.sub.sequence))) return unavailable;
+          const latest = (await readPayment(storage, id))!;
+          const subscriber = (await storage.get('subscriber', subjectId))!;
+          const sub = subscriber.subscriptions[held.sub.sequence - 1];
+          const events = await storage.eventsForOrder(fact.account, sub.agreement!.id!, fact.payment.paymentId);
+          const page = await readCheckout(sub.firstCheckoutId);
+          const change = resolveSale(subscriber, latest, page, action, { by, note }, events, now(), subscriptions!.policy);
+          if (!change) return unavailable;
+          if (await storage.commit(change.writes)) return { ok: true };
+          continue;
+        }
         if (!available(fact)) return unavailable;
         if (action === 'fulfilled' && manual(fact.account)) {
           if (!fact.checkoutId) return unavailable;
@@ -587,9 +713,11 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       throw new Error(`Could not resolve hold ${id}`);
     }
 
-    async function subscribe(input: { subjectId: string; orderId: string; plan: Plan; validForMs: number; page: Page }): Promise<SubscribeResult> {
+    async function subscribe(input: { account?: ProviderAccount; subjectId: string; orderId: string; plan: Plan; validForMs: number; page: Page }): Promise<SubscribeResult> {
       if (!subscriptions) throw new Error('Subscriptions disabled');
-      const { account, salesEnabled } = subscriptions;
+      const source = input.account ? sourceOf(input.account) : sources[0];
+      if (!source) return { status: 'unavailable' };
+      const { account } = source;
       for (let i = 0; i < MAX_ATTEMPTS; i++) {
         let subscriber = await storage.get('subscriber', input.subjectId);
         const previous = subscriber?.subscriptions.at(-1);
@@ -597,20 +725,25 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         const settled = awaiting ? await settle(previous.firstCheckoutId) : null;
         if (awaiting) subscriber = await storage.get('subscriber', input.subjectId);
         const last = subscriber?.subscriptions.at(-1);
-        if (!salesEnabled || subscriber?.erasedAtMs != null) return { status: 'unavailable' };
+        if (!source.salesEnabled || subscriber?.erasedAtMs != null) return { status: 'unavailable' };
         if (subscriber?.subscriptions.some((sub) => sub.status === 'live')) return { status: 'already_subscribed' };
         if (awaiting) {
           if (!settled || last?.firstCheckoutId !== previous.firstCheckoutId || last.stop || last.status !== 'awaiting_first_payment')
             return { status: 'checking' };
           if (canonical(last.plan) !== canonical(input.plan)) return { status: 'order_changed' };
           const latest = settled.checkout;
+          if (accountId(latest.account) !== accountId(account)) return { status: 'order_changed' };
+          // Approved already, or not seen just now: a second visit to the page could buy twice.
+          if (last.agreement && (last.agreement.status !== 'approval_pending' || last.agreement.unreadableSinceMs !== null)) return { status: 'checking' };
           const page = openCheckout({ app, account, latest, order: latest.order, validForMs: input.validForMs, policy, nowMs: now() });
           return page.status === 'reuse' ? { status: 'redirect', url: page.url } : { status: 'checking' };
         }
-        const decision = openSubscription({ ...input, subscriber, app, policy, nowMs: now(), account, salesEnabled });
+        const nowMs = now();
+        const agreement = isAgreement(source) ? newAgreement(nowMs + input.validForMs, nowMs) : undefined;
+        const decision = openSubscription({ ...input, subscriber, app, policy, nowMs, account, salesEnabled: true, agreement });
         if (!decision) return { status: 'checking' };
-        const scan = startScan(account, now());
-        if (!(await storage.get('scan', scan.id))) decision.writes.push(scan);
+        const scan = startScan(account, nowMs);
+        if (!agreement && !(await storage.get('scan', scan.id))) decision.writes.push(scan);
         if (await storage.commit(decision.writes)) return openPage(decision, { ...input.page, saveCard: true });
         if (await storage.get('checkout', decision.checkout.id)) {
           const current = await storage.get('subscriber', input.subjectId);
@@ -635,12 +768,13 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       return updateSubscriber(subjectId, async (subscriber) => {
         const change = cancel
           ? subscriber && requestCancel(subscriber, cancel.sequence, cancel.by, cancel.reason, now(), subscriptions.policy)
-          : requestErasure({ subjectId, app, account: subscriptions.account, subscriber, nowMs: now() }, subscriptions.policy);
+          : requestErasure({ subjectId, app, account: sources[0].account, subscriber, nowMs: now() }, subscriptions.policy);
         if (!change) return null;
         const first = change.subscriber.subscriptions.at(-1);
         if (first?.status === 'awaiting_first_payment' && first.stop) {
           const checkout = await readCheckout(first.firstCheckoutId);
-          cancelFirst(change, cancel ? await settleCheckout(checkout) : checkout, first.stop.atMs);
+          if (first.agreement) stopFirstPage(change, first, checkout, first.stop.atMs, subscriptions.policy);
+          else cancelFirst(change, cancel ? await settleCheckout(checkout) : checkout, first.stop.atMs);
         }
         return change;
       });
@@ -650,9 +784,11 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
       refunds,
       approveReference,
       observeReference,
+      observeAgreement,
       notCaptured,
       canGrant,
       confirmCapture,
+      returnReported,
       ...desk.api,
       ...attention(storage, subscriptionStorage, manual),
       startCheckout,
@@ -687,7 +823,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         let requested: number | undefined;
         return updateSubscriber(subjectId, async (s) => {
           const stop = s?.subscriptions[sequence - 1]?.stop;
-          const at = stop?.withdrawnAtMs ?? stop?.atMs;
+          const at = stop ? stoppedAtMs(stop) : undefined;
           requested ??= at;
           return s && at === requested ? requestResume(s, sequence, now(), subscriptions!.policy) : null;
         });

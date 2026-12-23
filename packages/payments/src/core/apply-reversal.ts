@@ -1,6 +1,7 @@
+import { saleOf, saleReversed } from './agreements.js';
 import { closeUndelivered } from './delivery.js';
-import { newEffect } from './effects.js';
-import { due, edit, publish, stop } from './lifecycle.js';
+import { newEffect, periodPaidId } from './effects.js';
+import { due, edit, publish, stop, STOP_REASONS } from './lifecycle.js';
 import type { PaymentFact, PaymentsRecord } from './records.js';
 import type { PaymentsStorage } from './storage.js';
 import type { SubscriptionPolicy } from './subscriptions.js';
@@ -10,9 +11,12 @@ export async function mayHaveDelivered(db: PaymentsStorage, fact: PaymentFact) {
   const { disposition, subscription } = fact;
   if (disposition.status !== 'fulfilled' && !(disposition.status === 'held' && disposition.hold.resolution?.action === 'fulfilled')) return false;
   if (!subscription) return true;
-  const effect = await db.get('effect', 'period_paid:' + fact.id);
-  if (effect) return effect.result !== 'blocked' && effect.result !== 'superseded';
   const subscriber = await db.get('subscriber', subscription.subjectId);
+  // A held sale can be delivered again under another effect, so the sale itself tells.
+  const agreementSale = saleOf(subscriber, fact);
+  if (agreementSale) return agreementSale.sale.delivered || agreementSale.sale.decision === 'granted';
+  const effect = await db.get('effect', periodPaidId(fact.id));
+  if (effect) return effect.result !== 'blocked' && effect.result !== 'superseded';
   return !subscriber?.owed.some((entry) => entry.paymentKey === fact.id && entry.kind === 'refund');
 }
 
@@ -65,12 +69,13 @@ export async function applyReversal(
     if (entry.paymentKey === fact.id && entry.kind === 'refund' && !entry.resolution) entry.resolution = resolution;
   }
   const sub = s.subscriptions[link.sequence - 1];
+  saleReversed(sub, fact.payment.paymentId, now);
   const period = sub.periods.find((p) => p.paymentKey === fact.id);
   if (period && period.reversedAtMs === undefined) {
     if (period === sub.periods.at(-1) && sub.resume) sub.resume = null;
     period.reversedAtMs = r.proof!.effectiveAtMs;
     if (sub.status === 'live' && period === sub.periods.at(-1) && period.reversedAtMs < sub.paidEndMs!) {
-      stop(sub, { by: 'system', reason: 'reversed', atMs: now });
+      stop(sub, { by: 'system', reason: STOP_REASONS.reversed, atMs: now });
       publish(change, sub, now, policy);
     }
   }

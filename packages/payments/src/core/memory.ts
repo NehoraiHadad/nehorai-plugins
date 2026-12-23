@@ -1,5 +1,5 @@
 import type { Checkout, Effect, PaymentFact, PaymentsRecord, ProviderAccount, RecordOf, RecordType } from './records.js';
-import { oldestOpenOwed } from './storage.js';
+import { hasCustomer, oldestOpenOwed, sameAccount } from './storage.js';
 import type { SubscriptionStorage } from './subscriptions.js';
 
 const key = (type: RecordType, id: string) => `${type}/${id}`;
@@ -74,15 +74,8 @@ export class InMemoryPaymentsStorage implements SubscriptionStorage {
     return this.oldest('pending', (p) => p.nextCheckAtMs, nowMs, limit);
   }
 
-  async subscribersByCustomer({ provider, merchantAccount }: ProviderAccount, customerId: string) {
-    return copy(
-      this.all('subscriber').filter(
-        (s) =>
-          s.account.provider === provider &&
-          s.account.merchantAccount === merchantAccount &&
-          s.subscriptions.some((sub) => sub.customerId === customerId)
-      )
-    );
+  async subscribersByCustomer(account: ProviderAccount, customerId: string) {
+    return copy(this.all('subscriber').filter((s) => hasCustomer(s, account, customerId)));
   }
 
   async undecidedPending({ provider, merchantAccount }: ProviderAccount, customerId: string) {
@@ -123,8 +116,4 @@ export class InMemoryPaymentsStorage implements SubscriptionStorage {
       .map(({ record }) => record);
     return copy(found);
   }
-}
-
-function sameAccount(a: ProviderAccount, b: ProviderAccount) {
-  return a.provider === b.provider && a.merchantAccount === b.merchantAccount;
 }

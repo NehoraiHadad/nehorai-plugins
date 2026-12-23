@@ -1,10 +1,11 @@
 import { alertItem, observe } from './observe.js';
 import { planResume, refreshMethod, reviewItems, mustConfirmEnd } from './resume.js';
-import { activeBinding, blocksBillingClearance, hasUnexpectedOrders, observedIds, pastMayBill } from './order-review.js';
+import { activeBinding, blocksBillingClearance, cancelMayHaveArrived, hasUnexpectedOrders, observedIds, pastMayBill, requestOverMs, SEND_WITHIN_MS } from './order-review.js';
 import { recurringMayBill } from '../types/provider-result.js';
 import { recordAnswer } from './checkout.js';
 import { newEffect } from './effects.js';
-import { alert, due, edit, firstPayment, publish, stop, type Change } from './lifecycle.js';
+import { alert, due, edit, firstPayment, publish, stop, STOP_REASONS, stoppedUnpaid, stopUnpaid, withdrawUnpaid, type Change } from './lifecycle.js';
+import { accountOf } from './storage.js';
 import { DAY, HOUR, israelDate, israelTime, nextMorning } from './periods.js';
 import type { Checkout, PaymentFact, ProviderAttempt } from './records.js';
 import type { RecurringItem, StandingOrder, Subscriber, Subscription, SubscriptionPolicy, SubscriptionProvider } from './subscriptions.js';
@@ -52,16 +53,16 @@ function begin(change: Change, sub: Subscription, now: number, policy: Subscript
   const prefix = terms.reference + (create ? '#create' : '#cancel');
   const id = prefix + (order.attemptKeys.filter((key) => key.startsWith(prefix)).length + 1);
   order.attemptKeys.push(id);
-  const sendBy = now + 60_000;
+  const sendBy = now + SEND_WITHIN_MS;
   if (create) {
     order.state = 'creating';
-    order.quietAfterMs = sendBy + policy.requestTimeoutMs + policy.maxRunMs;
+    order.quietAfterMs = now + requestOverMs(policy);
     order.nextReadAtMs = sendBy;
   } else order.nextReadAtMs = now;
   const attempt: ProviderAttempt = {
     type: 'attempt',
     id,
-    account: change.subscriber.account,
+    account: accountOf(change.subscriber, sub),
     version: 1,
     operation: create ? 'create_order' : 'cancel_order',
     terms: create ? { ...terms, sendBy } : { recurringItemId: order.recurringItemId },
@@ -101,6 +102,14 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
   let relistFromMs: number | null = null;
   reviewItems(change, read, now);
   for (const sub of s.subscriptions) {
+    if (sub.agreement) {
+      // Its reads decide everything (agreements.ts). Here only time passes.
+      publish(change, sub, now, policy);
+      due(s, sub.agreement.nextReadAtMs);
+      due(s, sub.agreement.cancelAtMs);
+      if (sub.agreement.closedAtMs === null) quiet = false;
+      continue;
+    }
     const checkout = read.checkouts.find((c) => c.id === sub.firstCheckoutId)!;
     firstPayment(change, sub, checkout, read.facts, now);
     if (sub.status === 'awaiting_first_payment') quiet = false;
@@ -141,14 +150,18 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
         relistFromMs = Math.min(relistFromMs ?? now, created.sentAtMs);
       }
       if (list || order.nextReadAtMs! <= now) scheduleRead(order, now);
+      if (activeBinding(order) && stoppedUnpaid(s, sub) && !cancelMayHaveArrived(order, read.attempts, policy)) {
+        withdrawUnpaid(s, sub);
+        // A renewal charged before the stop turned up. Whether the stop still holds is not known yet.
+        if (sub.stop && read.payments.undecidedSequences.includes(sub.sequence)) order.retryAtMs = Math.max(order.retryAtMs ?? 0, now + HOUR);
+      }
       const unpaidAtMs = sub.paidEndMs! + policy.endUnpaidAfterDays * DAY;
       if (activeBinding(order) && sub.status === 'live' && !sub.stop && now > unpaidAtMs) {
         const { completeThroughMs, nextListAtMs, undecidedSequences } = read.payments;
         if (undecidedSequences.includes(sub.sequence)) due(s, now + HOUR);
         else if (completeThroughMs <= unpaidAtMs) due(s, Math.max(nextListAtMs, now));
         else {
-          stop(sub, { by: 'system', reason: 'unpaid', atMs: now });
-          alert(change, 'order_failed', `Unpaid ${order.terms!.reference}`, now, sub);
+          stopUnpaid(change, sub, order.terms!.reference, now);
         }
       }
     }
@@ -232,7 +245,7 @@ export function orderAnswer(
       else alert(change, 'order_unresolved', attempt.id, now, sub);
       if (answer.ok) {
         // An answer may outlive its subscription: an order nobody waits for is cancelled, never left to bill.
-        if (sub.status === 'ended' && !sub.stop) stop(sub, { by: 'system', reason: 'late order', atMs: sub.paidEndMs! });
+        if (sub.status === 'ended' && !sub.stop) stop(sub, { by: 'system', reason: STOP_REASONS.late_order, atMs: sub.paidEndMs! });
         if (sub.stop) order.retryAtMs = now;
       }
     } else answered.state = 'unknown';

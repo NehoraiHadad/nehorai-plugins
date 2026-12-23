@@ -148,7 +148,7 @@ export interface ProviderAttempt {
   id: string;
   version: number;
   account: ProviderAccount;
-  /** "open_page"; later "refund", "standing_order". */
+  /** "open_page", "create_order", "cancel_order", "cancel_agreement" and so on. */
   operation: string;
   /** Exactly what was asked, frozen. Recovery uses this and never current settings. */
   terms: JsonObject;

@@ -3,6 +3,7 @@ import { seeAgain } from './decide.js';
 import { alertEffect } from './effects.js';
 import { DAY, HOUR, nextMorning } from './periods.js';
 import { parseCheckoutReference, paymentKey, type PaymentsRecord, type ProviderAccount } from './records.js';
+import { hasCustomer } from './storage.js';
 import type { PendingPayment, RenewalRow, Scan, Subscriber } from './subscriptions.js';
 
 export function startScan(account: ProviderAccount, now: number): Scan {
@@ -40,7 +41,7 @@ export function scanPayments(before: Scan, listing: Listing<RenewalRow>, custome
   for (const row of listing.items) {
     const { payment, recurringItemIds, shown, reference } = row;
     const { customerId, paymentId } = payment;
-    const customer = customers.find((s) => s.subscriptions.some((sub) => sub.customerId === customerId));
+    const customer = customerId ? customers.find((s) => hasCustomer(s, scan.account, customerId)) : undefined;
     if (!customerId || !customer || (!recurringItemIds.length && parseCheckoutReference(customer.app, reference))) {
       ignored++;
       continue;

@@ -1,8 +1,9 @@
+import { lastDeliveryId } from './agreements.js';
 import { closeEffect } from './decide.js';
 import { orderIds, alertEffect } from './effects.js';
 import { paymentKey, type Effect, type PaymentFact, type PaymentsRecord } from './records.js';
 import { fullyReversed, normalizePayment } from './reversals.js';
-import type { PaymentsStorage } from './storage.js';
+import type { GrantReader, PaymentsStorage } from './storage.js';
 
 /** A paid checkout keeps its winner. Only that payment can be retried or close it. */
 export async function closeUndelivered(db: PaymentsStorage, fact: PaymentFact, writes: PaymentsRecord[], now: number) {
@@ -42,6 +43,19 @@ export async function finishBlocked(db: PaymentsStorage, effect: Effect, detail:
     },
     alertEffect('blocked:' + effect.id, { ...orderIds(task.order), reason: 'payment_held', checkoutId: task.checkoutId, paymentId, detail }, now)
   );
+}
+
+/**
+ * Whether a subscription payment reached the app. A held sale the owner released has a later delivery, and that one counts.
+ * `not_delivered`: refused, superseded, or skipped because the money had gone back. `unknown`: no delivery was ever asked for.
+ */
+export async function periodDelivery(reader: GrantReader, key: string): Promise<'waiting' | 'delivered' | 'not_delivered' | 'unknown'> {
+  const fact = await reader.get('payment', key);
+  if (!fact?.subscription) return 'unknown';
+  const effect = await reader.get('effect', lastDeliveryId(await reader.get('subscriber', fact.subscription.subjectId), fact));
+  if (!effect) return 'unknown';
+  if (effect.doneAtMs === null) return 'waiting';
+  return effect.result === 'granted' ? 'delivered' : 'not_delivered';
 }
 
 /** A stale success cannot replace a saved refusal. Report the disagreement once per attempt. */

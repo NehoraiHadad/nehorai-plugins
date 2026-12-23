@@ -37,12 +37,12 @@ export function stopStories(story: DefineStory) {
     'customer stopped',
     async (w) => {
       await w.start();
-      Object.assign(w.items[0], { status: 'canceled', providerStatus: 13 });
+      Object.assign(w.items[0], { status: 'canceled', providerStatus: 13, canceledBy: 'customer' });
       w.advance(w.nowMs + DAY);
     },
     orders,
     async (w) => {
-      assert.equal((await w.first()).stop?.by, 'customer_at_sumit');
+      assert.equal((await w.first()).stop?.by, 'customer_at_provider');
       assert.equal(w.creates.length, 1);
     }
   );

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { PaymentsRecord, RenewalRow } from '../src/core/index.js';
-import { DAY, HOUR } from '../src/core/periods.js';
+import { DAY, HOUR, periodEnd } from '../src/core/periods.js';
 import { providerOk, providerError } from '../src/types/provider-result.js';
 import { now, feb, item, row, policy } from './subscriptions-fixture.js';
 import { setup } from './subscription-runtime-fixture.js';
@@ -121,6 +121,133 @@ describe('ending for non-payment waits for payments already found', () => {
     await f.sweep();
     expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
     expect((await f.subscriber()).subscriptions[0].stop).toBeNull();
+  });
+
+  /** A list that said "complete" had missed a renewal. It turns up between recording the stop and sending the cancel. */
+  async function foundBeforeTheCancel(f: ReturnType<typeof setup>, over: { reversedAtMs?: number } = {}) {
+    const paidEnd = (await f.subscriber()).subscriptions[0].paidEndMs!;
+    f.clock.ms = paidEnd + (policy.endUnpaidAfterDays + 5) * DAY;
+    const { commit } = f.storage;
+    let found = false;
+    f.storage.commit = async (writes) => {
+      const ok = await commit.call(f.storage, writes);
+      const stopped = writes.some((w) => w.type === 'subscriber' && w.subscriptions[0].stop?.reason === 'unpaid');
+      if (ok && stopped && !found) {
+        found = true;
+        const s = await f.subscriber();
+        const sub = s.subscriptions[0];
+        const end = periodEnd(sub.schedule!, 2);
+        const next = { ...sub, paidEndMs: end, periods: [...sub.periods, { ...sub.periods[0], paymentId: '2', ...over }] };
+        await commit.call(f.storage, [{ ...s, version: s.version + 1, subscriptions: [next] }]);
+        f.clock.ms = paidEnd + DAY;
+      }
+      return ok;
+    };
+    await f.sweep();
+    expect(found).toBe(true);
+  }
+
+  it('sends no cancel when a renewal is found after the unpaid stop was recorded', async () => {
+    const f = setup();
+    await f.start();
+    await foundBeforeTheCancel(f);
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
+    expect((await f.subscriber()).subscriptions[0]).toMatchObject({ status: 'live', stop: null, order: { state: 'exists', retryAtMs: null } });
+    await f.sweep();
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
+  });
+
+  it('still cancels when the renewal it found has gone back in full', async () => {
+    const f = setup();
+    await f.start();
+    await foundBeforeTheCancel(f, { reversedAtMs: now });
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual(['cancel:r']);
+    expect((await f.subscriber()).subscriptions[0].stop).toMatchObject({ by: 'system', reason: 'unpaid' });
+  });
+
+  async function dueNow(f: ReturnType<typeof setup>) {
+    const s = await f.subscriber();
+    const [sub] = s.subscriptions;
+    const order = { ...sub.order!, nextReadAtMs: f.clock.ms };
+    await f.storage.commit([{ ...s, version: s.version + 1, nextCheckAtMs: f.clock.ms, subscriptions: [{ ...sub, order }] }]);
+  }
+
+  /** The unpaid stop is recorded and its cancel leaves. `answer` runs while the provider still works on it. */
+  async function cancelInFlight(answer: (f: ReturnType<typeof setup>, renewalFound: () => Promise<void>) => Promise<void>) {
+    const f = setup();
+    await f.start();
+    const paidEnd = (await f.subscriber()).subscriptions[0].paidEndMs!;
+    f.clock.ms = paidEnd + (policy.endUnpaidAfterDays + 5) * DAY;
+    f.provider.cancelOrder = async (id) => {
+      f.calls.push('cancel:' + id);
+      await answer(f, async () => {
+        const s = await f.subscriber();
+        const sub = s.subscriptions[0];
+        const periods = [...sub.periods, { ...sub.periods[0], paymentId: '2' }];
+        const next = { ...sub, paidEndMs: periodEnd(sub.schedule!, 2), periods };
+        await f.storage.commit([{ ...s, version: s.version + 1, nextCheckAtMs: f.clock.ms, subscriptions: [next] }]);
+      });
+      return providerError('unknown_outcome', 'timeout');
+    };
+    await f.sweep();
+    return f;
+  }
+
+  it('keeps the stop while a cancel it sent may still arrive', async () => {
+    const f = await cancelInFlight(async (f, renewalFound) => {
+      await renewalFound();
+      // Another worker reads the order twice, still active, before the provider acts on the cancel.
+      for (const _ of [1, 2]) {
+        await dueNow(f);
+        await f.sweep();
+      }
+      f.items[0].status = 'canceled';
+    });
+    expect((await f.subscriber()).subscriptions[0].stop).toMatchObject({ reason: 'unpaid' });
+    f.clock.ms += DAY;
+    await f.sweep();
+    expect((await f.subscriber()).subscriptions[0].order).toMatchObject({ state: 'ended' });
+  });
+
+  it('never sends a cancel that waited too long to leave', async () => {
+    const f = setup();
+    await f.start();
+    const paidEnd = (await f.subscriber()).subscriptions[0].paidEndMs!;
+    f.clock.ms = paidEnd + (policy.endUnpaidAfterDays + 5) * DAY;
+    const { commit } = f.storage;
+    let paused = false;
+    f.storage.commit = async (writes) => {
+      const ok = await commit.call(f.storage, writes);
+      if (ok && !paused && writes.some((w) => w.type === 'attempt' && w.operation === 'cancel_order')) {
+        // The worker stands still here. Meanwhile a renewal is found and another worker reads the order active.
+        paused = true;
+        f.clock.ms += HOUR;
+        const s = await f.subscriber();
+        const [sub] = s.subscriptions;
+        const next = { ...sub, paidEndMs: periodEnd(sub.schedule!, 2), periods: [...sub.periods, { ...sub.periods[0], paymentId: '2' }] };
+        await commit.call(f.storage, [{ ...s, version: s.version + 1, subscriptions: [next] }]);
+        await dueNow(f);
+        await f.sweep();
+      }
+      return ok;
+    };
+    await f.sweep();
+    expect(paused).toBe(true);
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toEqual([]);
+    expect((await f.subscriber()).subscriptions[0]).toMatchObject({ status: 'live', stop: null, order: { state: 'exists', retryAtMs: null } });
+  });
+
+  it('withdraws the stop once a later read proves that the cancel never arrived', async () => {
+    const f = await cancelInFlight(async () => {});
+    const s = await f.subscriber();
+    const sub = s.subscriptions[0];
+    const next = { ...sub, paidEndMs: periodEnd(sub.schedule!, 2), periods: [...sub.periods, { ...sub.periods[0], paymentId: '2' }] };
+    await f.storage.commit([{ ...s, version: s.version + 1, nextCheckAtMs: f.clock.ms, subscriptions: [next] }]);
+    f.clock.ms += HOUR;
+    await dueNow(f);
+    await f.sweep();
+    expect((await f.subscriber()).subscriptions[0]).toMatchObject({ stop: null, order: { state: 'exists', retryAtMs: null } });
+    expect(f.calls.filter((c) => c.startsWith('cancel:'))).toHaveLength(1);
   });
 
   it('is not blocked by an unrelated payment of the same customer', async () => {

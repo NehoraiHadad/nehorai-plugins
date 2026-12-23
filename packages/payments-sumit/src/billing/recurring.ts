@@ -8,6 +8,8 @@ import { judgedStatus, paymentContradiction, readPayment } from './payment.js';
 import { DOCUMENT_CURRENCY, datedWithin, is, isAbsent, readAmount, readDate, readEnum, readId, readIdList, readInt, readObject, readString, valueOrNull } from './read.js';
 import type { SumitMoney, SumitBillingPayment, SumitStandingOrder } from './types.js';
 
+const CANCELED_BY_CUSTOMER = 13;
+
 /**
  * swagger `Typed.RecurringCustomerItemStatus`, an integer: Active 0, Cancelled 1,
  * DisabledFailedBillingPayment 3, FinishedExpired 9, GracePeriod 11, PendingForFirstPayment 12,
@@ -24,7 +26,7 @@ const RECURRING_STATUS = new Map<number, RecurringStatus>([
   [9, 'ended'],
   [11, 'in_dunning'],
   [12, 'pending_first_payment'],
-  [13, 'canceled'],
+  [CANCELED_BY_CUSTOMER, 'canceled'],
   [14, 'in_dunning'],
 ]);
 
@@ -98,6 +100,7 @@ export function readRecurringItem(raw: JsonTree | undefined): SumitStandingOrder
     recurringItemId: id.value,
     status: mapRecurringStatus(status),
     providerStatus: status instanceof JsonNumber ? status.literal : null,
+    ...(status instanceof JsonNumber && Number(status.literal) === CANCELED_BY_CUSTOMER ? { canceledBy: 'customer' as const } : {}),
     description: valueOrNull(description),
     unitAmountMinor: valueOrNull(price),
     quantity,

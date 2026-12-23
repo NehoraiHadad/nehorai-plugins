@@ -1,10 +1,11 @@
-import { activeBinding, blocksBillingClearance, observedIds } from './order-review.js';
+import { activeBinding, agreementEnded, agreementMayBill, blocksBillingClearance, observedIds } from './order-review.js';
 import { normalizePayment, fullyReversed } from './reversals.js';
 import { cancelCheckout, openCheckout, type OpenCheckoutInput } from './checkout.js';
-import { alertEffect, newEffect, subscriptionIds } from './effects.js';
+import { alertEffect, newEffect, periodPaidId, subscriptionIds } from './effects.js';
+import { accountOf } from './storage.js';
 import { DAY, HOUR, instant, periodEnd, scheduleFor } from './periods.js';
 import { paymentKey, type Alert, type Checkout, type PaymentFact, type PaymentsRecord, type ProviderAccount } from './records.js';
-import type { OrderTerms, Owed, Plan, StandingOrder, Stop, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
+import type { Agreement, OrderTerms, Owed, Plan, StandingOrder, Stop, Subscriber, Subscription, SubscriptionPolicy } from './subscriptions.js';
 
 interface Subject {
   app: string;
@@ -59,7 +60,7 @@ export function resolveOwed(before: Subscriber, paymentKey: string, kind: Exclud
 }
 
 export function openSubscription(
-  input: Subject & Pick<OpenCheckoutInput, 'validForMs' | 'policy'> & { plan: Plan; orderId: string; salesEnabled: boolean }
+  input: Subject & Pick<OpenCheckoutInput, 'validForMs' | 'policy'> & { plan: Plan; orderId: string; salesEnabled: boolean; agreement?: Agreement }
 ) {
   const { subjectId, account, app, nowMs, orderId, plan } = input;
   const before = input.subscriber ?? empty(input);
@@ -84,6 +85,7 @@ export function openSubscription(
   const { subscriber } = edit(before);
   subscriber.subscriptions.push({
     sequence: subscriber.subscriptions.length + 1,
+    account,
     status: 'awaiting_first_payment',
     endedReason: null,
     plan,
@@ -95,17 +97,23 @@ export function openSubscription(
     paidEndMs: null,
     entitledUntilMs: null,
     order: null,
+    ...(input.agreement && { agreement: input.agreement }),
     stop: null,
   });
-  due(subscriber, Math.min(nowMs + HOUR, opened.checkout.nextCheckAtMs!));
+  if (input.agreement) {
+    // The agreement's own reads decide its first page. The checkout sweep never looks at it.
+    opened.checkout.nextCheckAtMs = null;
+    due(subscriber, input.agreement.nextReadAtMs);
+  } else due(subscriber, Math.min(nowMs + HOUR, opened.checkout.nextCheckAtMs!));
   return { ...opened, subscriber, writes: [subscriber, ...opened.writes] };
 }
 
 export function publish(change: Change, sub: Subscription, now: number, policy: SubscriptionPolicy) {
   const { subscriber: s, writes } = change;
-  const order = sub.order;
-  if (!order || sub.status !== 'live') return;
-  const expected = activeBinding(order) && !order.termsMismatch && !sub.stop;
+  const { order, agreement } = sub;
+  if ((!order && !agreement) || sub.status !== 'live') return;
+  const renews = agreement ? agreementMayBill(agreement) : activeBinding(order!) && !order!.termsMismatch;
+  const expected = renews && !sub.stop;
   const reversed = sub.periods.at(-1)?.reversedAtMs;
   const until = reversed !== undefined && reversed < sub.paidEndMs! ? reversed : sub.paidEndMs! + (expected ? policy.graceDays * DAY : 0);
   if (sub.entitledUntilMs !== until) {
@@ -118,11 +126,14 @@ export function publish(change: Change, sub: Subscription, now: number, policy: 
       )
     );
   }
-  if (!activeBinding(order) && ['never', 'not_created', 'unresolved', 'ended'].includes(order.state)) {
+  const over = agreement
+    ? agreementEnded(agreement)
+    : !activeBinding(order!) && ['never', 'not_created', 'unresolved', 'ended'].includes(order!.state);
+  if (over) {
     if (now < until) due(s, until);
     else {
       sub.status = 'ended';
-      sub.endedReason = s.erasedAtMs !== null ? 'erased' : sub.stop?.reason === 'unpaid' ? 'unpaid' : 'stopped';
+      sub.endedReason = s.erasedAtMs !== null ? 'erased' : stopCause(sub.stop) === 'unpaid' ? 'unpaid' : 'stopped';
     }
   }
 }
@@ -136,7 +147,7 @@ export function grant(change: Change, sub: Subscription, key: string, index: num
   sub.paidEndMs = periodEnd(sub.schedule!, index);
   writes.push(
     newEffect(
-      `period_paid:${key}`,
+      periodPaidId(key),
       { kind: 'period_paid', subjectId: s.id, sequence: sub.sequence, period: index, paymentKey: key, plan: sub.plan },
       now
     )
@@ -150,6 +161,7 @@ export function stop(sub: Subscription, reason: Stop) {
   else if (reason.by === 'admin' && sub.stop?.by === 'user') sub.stop = { ...reason, atMs: sub.stop.atMs };
   if (sub.resume) sub.resume = null;
   sub.stop ??= reason;
+  if (sub.agreement && agreementMayBill(sub.agreement)) sub.agreement.cancelAtMs ??= reason.atMs;
   const order = sub.order;
   if (!order) return;
   if (order.state === 'wanted' || order.state === 'not_created') {
@@ -157,6 +169,38 @@ export function stop(sub: Subscription, reason: Stop) {
     order.retryAtMs = null;
   }
   if (!alreadyStopped && activeBinding(order) && order.retryAtMs === null) order.retryAtMs = reason.atMs;
+}
+
+/** Why the core itself stopped a subscription, where the reason means more than "it ended". */
+export const STOP_REASONS = { unpaid: 'unpaid', reversed: 'reversed', late_order: 'late order' } as const;
+export type StopCause = keyof typeof STOP_REASONS;
+
+export function stopCause(stop: Stop | null): StopCause | null {
+  if (stop?.by !== 'system') return null;
+  return (Object.keys(STOP_REASONS) as StopCause[]).find((cause) => STOP_REASONS[cause] === stop.reason) ?? null;
+}
+
+/** When the stop in force was made: a cancel after a withdrawn resume keeps the first stop's `atMs`. */
+export const stoppedAtMs = (stop: Stop) => stop.withdrawnAtMs ?? stop.atMs;
+
+export function stopUnpaid(change: Change, sub: Subscription, what: string, now: number) {
+  stop(sub, { by: 'system', reason: STOP_REASONS.unpaid, atMs: now, paidEndMs: sub.paidEndMs! });
+  alert(change, 'order_failed', `Unpaid ${what}`, now, sub);
+}
+
+/** Stopped only for non-payment. A renewal charged before it may still turn up. */
+export const stoppedUnpaid = (s: Subscriber, sub: Subscription) => s.erasedAtMs === null && sub.status === 'live' && stopCause(sub.stop) === 'unpaid';
+
+/** A renewal was found since, and kept: the paid time that the unpaid stop judged has moved. */
+export const paidAfterAll = (s: Subscriber, sub: Subscription) =>
+  stoppedUnpaid(s, sub) && sub.stop!.paidEndMs !== undefined && sub.paidEndMs! > sub.stop!.paidEndMs && sub.periods.at(-1)?.reversedAtMs === undefined;
+
+/** Take such a stop back. Only while no cancellation can have reached the provider. */
+export function withdrawUnpaid(s: Subscriber, sub: Subscription) {
+  if (!paidAfterAll(s, sub)) return;
+  sub.stop = null;
+  if (sub.agreement) sub.agreement.cancelAtMs = null;
+  if (sub.order) sub.order.retryAtMs = null;
 }
 
 function stopAndPublish(change: Change, sub: Subscription, reason: Stop, policy: SubscriptionPolicy) {
@@ -198,6 +242,15 @@ export function requestResume(before: Subscriber, sequence: number, now: number,
   due(change.subscriber, now);
   publish(change, sub, now, policy);
   return change;
+}
+
+/**
+ * Whether to offer the customer a cancel. Also before the first grant, once the provider may charge under
+ * the agreement. A page nobody approved needs none: it expires.
+ */
+export function canCancel(sub: Subscription): boolean {
+  if (sub.status === 'ended' || (sub.stop && !sub.resume)) return false;
+  return sub.status === 'live' || (!!sub.agreement && agreementMayBill(sub.agreement));
 }
 
 export function requestCancel(before: Subscriber, sequence: number, by: 'user' | 'admin', reason: string, now: number, policy: SubscriptionPolicy) {
@@ -250,7 +303,7 @@ export function firstPayment(change: Change, sub: Subscription, checkout: Checko
     sub.endedReason = 'not_paid';
     return;
   }
-  const key = paymentKey(s.account, checkout.winningPaymentId!);
+  const key = paymentKey(accountOf(s, sub), checkout.winningPaymentId!);
   const fact = facts.find((f) => f.id === key)!;
   writes.push({ ...normalizePayment(fact), version: fact.version + 1, subscription: { subjectId: s.id, sequence: sub.sequence, period: 0 } });
   if (fullyReversed(fact)) {
