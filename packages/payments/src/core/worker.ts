@@ -8,9 +8,9 @@ import { providerError } from '../types/provider-result.js';
 import { canSendCreate, checkSubscriber, orderAnswer, type OrderRead, type SubscriberRead } from './orders.js';
 import { decidePayment, renewalCandidates } from './renewal.js';
 import { paymentKey, type Checkout, type ProviderAccount, type ProviderAttempt } from './records.js';
-import { accountOf, sameAccount } from './storage.js';
+import { accountOf, isProviderQuiet, sameAccount } from './storage.js';
 import { HOUR } from './periods.js';
-import { scanPayments, scanWindows, startScan } from './scan.js';
+import { scanId, scanPayments, scanWindows } from './scan.js';
 import type { PendingPayment, RenewalRow, Subscriber, SubscriptionPolicy, SubscriptionProvider, SubscriptionStorage } from './subscriptions.js';
 
 /** We bill the saved card through the provider's standing order. */
@@ -97,16 +97,16 @@ function standingOrders(
     const read = { checkouts: [], facts: [], attempts: [], orders: [], quietEmitted: false, payments: { completeThroughMs: 0, nextListAtMs: 0, undecidedSequences: [] } };
     async function prepare(s: Subscriber) {
       if (s.subscriptions.some((sub) => !sub.agreement)) throw new Error(`No standing-order provider for ${s.id}`);
-      const quietEmitted = !!(await storage.get('effect', `provider_quiet:${s.id}`));
+      const quietEmitted = await isProviderQuiet(storage, s.id);
       return checkSubscriber(s, { ...read, quietEmitted }, now(), policy, false);
     }
     return { checkOnReturn: prepare, check: async (s: Subscriber) => void (await storage.commit((await prepare(s)).writes)) };
   }
   const { provider, account } = source;
-  const scanId = startScan(account, now()).id;
+  const scanKey = scanId(account);
 
   async function scanAccount() {
-    const scan = await storage.get('scan', scanId);
+    const scan = await storage.get('scan', scanKey);
     if (!scan || scan.nextCheckAtMs > now()) return;
     const at = now();
     const items: RenewalRow[] = [];
@@ -212,9 +212,9 @@ function standingOrders(
         onRead?.(account);
       }
     }
-    const quietEmitted = !!(await storage.get('effect', `provider_quiet:${s.id}`));
+    const quietEmitted = await isProviderQuiet(storage, s.id);
     // Subscribing creates the scan; a subject erased before ever subscribing has none.
-    const scan = await storage.get('scan', scanId);
+    const scan = await storage.get('scan', scanKey);
     const undecidedSequences = new Set<number>();
     for (const customerId of new Set(s.subscriptions.flatMap((sub) => (sub.customerId && sameAccount(accountOf(s, sub), account) ? [sub.customerId] : [])))) {
       for (const p of await storage.undecidedPending(account, customerId)) {
@@ -268,5 +268,5 @@ function standingOrders(
     await storage.commit(writes);
   }
 
-  return { check, decide, scan: { id: scanId, run: scanAccount }, checkOnReturn: (s: Subscriber) => prepare(s, false) };
+  return { check, decide, scan: { id: scanKey, run: scanAccount }, checkOnReturn: (s: Subscriber) => prepare(s, false) };
 }

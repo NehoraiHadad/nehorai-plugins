@@ -11,6 +11,7 @@ const DAY_MS = 24 * HOUR_MS;
 export interface SumitPage extends Omit<BeginCheckoutParams, 'reference' | 'expirationHours' | 'currency' | 'saveCard'> {
   /** Defaults to the order's currency. */
   currency?: SumitCurrency;
+  /** A subscription's first page always saves the card: the standing order charges it. */
   saveCard?: boolean;
 }
 
@@ -78,7 +79,8 @@ export function createSumitCheckoutProvider(
         // Sum and send the same lines even if the caller supplied getters.
         const input = snapshot(page);
         if (!input || !Array.isArray(input.items)) return providerError('invalid_request', 'Missing page items');
-        const { currency = checkout.order.currency as SumitCurrency, saveCard = false, ...details } = input;
+        const { currency = checkout.order.currency as SumitCurrency, saveCard: asked = false, ...details } = input;
+        const saveCard = asked || checkout.order.kind === 'subscription_first';
         if (currency !== checkout.order.currency) return providerError('invalid_request', 'Page currency differs from order');
         const total = details.items.reduce((sum, item) => sum + item?.unitAmountMinor * (item?.quantity ?? 1), 0);
         if (total !== checkout.order.amountMinor) return providerError('invalid_request', 'Page total differs from order');

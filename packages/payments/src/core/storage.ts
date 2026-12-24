@@ -1,3 +1,4 @@
+import { checkoutId } from './records.js';
 import type { Subscriber, Subscription } from './subscriptions.js';
 import type { Reversal } from './reversals.js';
 import type {
@@ -80,6 +81,25 @@ export interface PaymentsStorage {
 
   /** Held payments nobody resolved yet, the longest held first. An indexed query. */
   openHolds(limit: number): Promise<PaymentFact[]>;
+}
+
+export const providerQuietId = (subjectId: string) => `provider_quiet:${subjectId}`;
+
+/** Whether the core has found, after an erasure, that nothing at the provider can bill this subject any more. */
+export async function isProviderQuiet(reader: Pick<PaymentsStorage, 'get'>, subjectId: string): Promise<boolean> {
+  return (await reader.get('effect', providerQuietId(subjectId))) !== null;
+}
+
+/** An order's checkouts, the newest first, at most `limit`. */
+export async function checkoutsOf(storage: Pick<PaymentsStorage, 'get' | 'latestCheckout'>, orderId: string, limit = 10): Promise<Checkout[]> {
+  const latest = await storage.latestCheckout(orderId);
+  if (!latest) return [];
+  const found = [latest];
+  for (let sequence = latest.sequence - 1; sequence >= 1 && found.length < limit; sequence--) {
+    const earlier = await storage.get('checkout', checkoutId(orderId, sequence));
+    if (earlier) found.push(earlier);
+  }
+  return found;
 }
 
 /**

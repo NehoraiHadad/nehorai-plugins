@@ -16,7 +16,7 @@ export function setup(recovery = true) {
   const quiet = new Set<string>();
   const entitlements: Array<number | null> = [];
   const delivered = new Map<string, GrantResult>();
-  const state = { erased: false, last: -1, saveCard: false };
+  const state = { erased: false, last: -1 };
   const provider: SubscriptionProvider = {
     activePaymentMethod: async () => providerOk('current'),
     async createOrder(terms) {
@@ -61,8 +61,7 @@ export function setup(recovery = true) {
     subscriptions,
     provider: {
       observe: f.provider.observe,
-      async openPage(c, page: { saveCard?: boolean }) {
-        state.saveCard = !!page.saveCard;
+      async openPage(c) {
         return f.provider.openPage(c, 'monthly');
       },
     },

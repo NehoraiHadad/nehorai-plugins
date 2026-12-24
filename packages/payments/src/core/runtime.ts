@@ -752,7 +752,7 @@ export function createPayments<Page>(options: PaymentsOptions<Page>) {
         if (!decision) return { status: 'checking' };
         const scan = startScan(account, nowMs);
         if (!agreement && !(await storage.get('scan', scan.id))) decision.writes.push(scan);
-        if (await storage.commit(decision.writes)) return openPage(decision, { ...input.page, saveCard: true });
+        if (await storage.commit(decision.writes)) return openPage(decision, input.page);
         if (await storage.get('checkout', decision.checkout.id)) {
           const current = await storage.get('subscriber', input.subjectId);
           if (current?.version === subscriber?.version) return { status: 'order_changed' };

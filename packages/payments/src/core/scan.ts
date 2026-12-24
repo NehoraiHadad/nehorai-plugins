@@ -2,14 +2,18 @@ import type { Listing } from '../types/provider-result.js';
 import { seeAgain } from './decide.js';
 import { alertEffect } from './effects.js';
 import { DAY, HOUR, nextMorning } from './periods.js';
+import { accountId } from './provider.js';
 import { parseCheckoutReference, paymentKey, type PaymentsRecord, type ProviderAccount } from './records.js';
 import { hasCustomer } from './storage.js';
 import type { PendingPayment, RenewalRow, Scan, Subscriber } from './subscriptions.js';
 
+/** One scan per account. */
+export const scanId = accountId;
+
 export function startScan(account: ProviderAccount, now: number): Scan {
   return {
     type: 'scan',
-    id: `${account.provider}:${account.merchantAccount}`,
+    id: scanId(account),
     version: 1,
     account,
     startedAtMs: now,

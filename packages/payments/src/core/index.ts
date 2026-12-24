@@ -42,6 +42,7 @@ export { agreementProblem, agreementUndecided, stillRenews } from './agreements.
 export { canCancel, canResume, openSubscription, requestCancel, requestResume, requestErasure, resolveOwed, stopCause, stoppedAtMs, type StopCause } from './lifecycle.js';
 export * from './orders.js';
 export * from './scan.js';
+export * from './renewal-standing.js';
 export * from './renewal.js';
 export type { StandingOrderSource, SubscriptionOptions, SubscriptionSource } from './worker.js';
 export type { AgreementSource } from './agreement-runner.js';

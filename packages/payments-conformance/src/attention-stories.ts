@@ -51,7 +51,7 @@ export function attentionStories(target: StorageSuiteTarget, { describe, it }: S
             Object.assign(w.items[0], { currency: 'ILS', amountMinor: 4900 });
             await w.drain();
           } else {
-            await runtime.startCheckout({ account: ACCOUNT, order: w.order('first'), validForMs: HOUR, page: { saveCard: true } });
+            await runtime.startCheckout({ account: ACCOUNT, order: w.order('first'), validForMs: HOUR, page: {} });
             w.pay(price);
             await runtime.settle('first.1');
           }

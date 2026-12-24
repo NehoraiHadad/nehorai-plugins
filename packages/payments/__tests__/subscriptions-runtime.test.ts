@@ -7,13 +7,13 @@ import { DAY, HOUR } from '../src/core/periods.js';
 
 import { setup } from './subscription-runtime-fixture.js';
 
-it('opens one saved-card page and grants only through period_paid without a return', async () => {
+it('opens one page and grants only through period_paid without a return', async () => {
   const f = setup();
   const results = await Promise.all([f.subscribe(), f.subscribe()]);
   expect(f.pages).toHaveLength(1);
   expect(results).toContainEqual(expect.objectContaining({ status: 'redirect' }));
   for (const result of results) expect(['redirect', 'checking']).toContain(result.status);
-  expect(f.state.saveCard).toBe(true);
+  expect((await f.storage.get('checkout', 'first.1'))!.order.kind).toBe('subscription_first');
   f.subscriptions.salesEnabled = false;
   f.payments.push({ ...row(now, 'd'), shown: 'declined' }, row(now, '1'));
   f.clock.ms += 5 * minute;

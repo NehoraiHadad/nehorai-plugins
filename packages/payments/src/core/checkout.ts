@@ -7,7 +7,7 @@ import type { MutationResult } from '../types/provider-result.js';
 import { closeEffect, hasUndecidedPayment } from './decide.js';
 import { DEFAULT_CHECKOUT_POLICY, nextOpenCheck, type CheckoutPolicy } from './checkout-schedule.js';
 import { orderIds, alertEffect } from './effects.js';
-import { checkoutReference, type Checkout, type Json, type Order, type PaymentsRecord, type ProviderAccount, type ProviderAttempt } from './records.js';
+import { checkoutId, checkoutReference, type Checkout, type Json, type Order, type PaymentsRecord, type ProviderAccount, type ProviderAttempt } from './records.js';
 
 export interface OpenCheckoutInput {
   /** The app's prefix on references ("sc"): 1 to 10 of a-z 0-9. Never changes once used. */
@@ -72,7 +72,7 @@ export function openCheckout(input: OpenCheckoutInput): OpenCheckoutDecision {
   }
 
   const sequence = (latest?.sequence ?? 0) + 1;
-  const id = `${order.id}.${sequence}`;
+  const id = checkoutId(order.id, sequence);
   const reference = checkoutReference(app, id);
   const expiresAtMs = nowMs + input.validForMs;
   const page = { url: null, openedAtMs: nowMs, expiresAtMs };
