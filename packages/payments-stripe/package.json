@@ -1,6 +1,6 @@
 {
   "name": "@nehorai/payments-stripe",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "description": "Stripe provider for @nehorai/payments",
   "type": "module",
   "main": "./dist/index.js",

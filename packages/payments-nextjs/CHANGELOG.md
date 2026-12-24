@@ -1,5 +1,24 @@
 # @nehorai/payments-nextjs
 
+## 0.3.12
+
+### Patch Changes
+
+- c8ce056: Rules and record ids that apps still wrote themselves now come from the packages.
+  
+  - `renewalStanding(subscriber, sub, nowMs, money)` says whether a renewal is `not_due`, `undecided` or `past_due`.
+    `readRenewalMoney(storage)` reads the money it needs, `renewalOverdue(sub, nowMs)` says when to read it, and
+    `RENEWAL_SETTLING_MS` is how long a paid renewal may take to be admitted.
+  - `isProviderQuiet(reader, subjectId)`, `checkoutsOf(storage, orderId)`, `checkoutId`, `scanId` and `parsePaymentKey`.
+  - `readPayment` takes any reader with `get`, a transaction's `GrantReader` included.
+  - The core no longer adds SUMIT's `saveCard` to a subscription's page. `payments-sumit` saves the card itself for a
+    `subscription_first` order. An app's own adapter that read `page.saveCard` must look at `checkout.order.kind`.
+  - `payments-sumit` exports `SUMIT_REQUEST_TIMEOUT_MS`, its default request timeout.
+  
+  The adapters accept the new core version.
+- Updated dependencies [c8ce056]
+  - @nehorai/payments@0.16.0
+
 ## 0.3.11
 
 ### Patch Changes
