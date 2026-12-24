@@ -84,6 +84,16 @@ describe('openPage', () => {
     expect(result).toEqual({ ok: true, value: { ...AMOUNT, url: liveBeginRedirect.Data.RedirectURL, expiresAtMs: answered + hours * HOUR_MS } });
   });
 
+  it.each([[undefined, 'subscription_first', false], [false, 'subscription_first', false], [true, 'credits', false], [false, 'credits', true]] as const)(
+    'saveCard %s on a %s order prevents saving: %s',
+    async (saveCard, kind, prevented) => {
+      const { provider, request } = recorded(liveBeginRedirect);
+      const opened = checkout();
+      await provider.openPage({ ...opened, order: { ...opened.order, kind } }, { ...page, saveCard });
+      expect(await request()).toMatchObject({ PreventSavingPaymentMethod: prevented });
+    }
+  );
+
   it('refuses mismatched totals and currencies before sending', async () => {
     const { provider, send } = recorded();
     for (const input of [{ ...page, currency: 'USD' as const }, { ...page, items: [{ name: 'Credits', unitAmountMinor: 99 }] }]) {

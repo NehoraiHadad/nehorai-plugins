@@ -31,6 +31,9 @@ export interface SumitMoney {
   currency: SumitCurrency;
 }
 
+/** The default `timeoutMs`. The core's `requestTimeoutMs` must be at least the timeout in use. */
+export const SUMIT_REQUEST_TIMEOUT_MS = 60_000;
+
 export interface SumitBillingConfig {
   companyId: number;
   apiKey: string;
@@ -38,7 +41,7 @@ export interface SumitBillingConfig {
   baseUrl?: string;
   /**
    * Per-call timeout, a whole number of milliseconds. A mutation that times out is
-   * `unknown_outcome`, so prefer a long one. Defaults to 60 000.
+   * `unknown_outcome`, so prefer a long one. Defaults to `SUMIT_REQUEST_TIMEOUT_MS`.
    */
   timeoutMs?: number;
   /** Defaults to the global fetch. */

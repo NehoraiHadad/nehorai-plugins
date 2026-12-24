@@ -35,7 +35,7 @@ export function normalizePayment(f: PaymentFact, everSucceeded = false): Payment
   };
 }
 
-export async function readPayment(storage: PaymentsStorage, id: string) {
+export async function readPayment(storage: Pick<PaymentsStorage, 'get'>, id: string) {
   const stored = await storage.get('payment', id);
   if (!stored) return null;
   const checkout = stored.succeeded === undefined && stored.checkoutId ? await storage.get('checkout', stored.checkoutId) : null;

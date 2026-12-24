@@ -304,6 +304,18 @@ export function paymentKey(account: ProviderAccount, paymentId: string): string 
   return `${account.provider}:${account.merchantAccount}:${paymentId}`;
 }
 
+/** What a payment key names, or null when it is not one. The payment id may itself hold a colon. */
+export function parsePaymentKey(key: string): { account: ProviderAccount; paymentId: string } | null {
+  const [provider, merchantAccount, ...rest] = key.split(':');
+  const paymentId = rest.join(':');
+  return provider && merchantAccount && paymentId ? { account: { provider, merchantAccount }, paymentId } : null;
+}
+
+/** An order's checkouts are numbered from 1. */
+export function checkoutId(orderId: string, sequence: number): string {
+  return `${orderId}.${sequence}`;
+}
+
 /** `<app>:<checkout id>`: apps sharing one provider account tell their payments apart by prefix. */
 export function checkoutReference(app: string, checkoutId: string): string {
   return `${app}:${checkoutId}`;

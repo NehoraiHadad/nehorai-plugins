@@ -34,6 +34,7 @@ import {
   type SubscribeOnSavedMethodValue,
   type SumitBillingConfig,
   type SumitCheckoutReturn,
+  SUMIT_REQUEST_TIMEOUT_MS,
   type SumitCurrency,
   type SumitCustomerRef,
   type SumitMoney,
@@ -146,7 +147,7 @@ export class SumitBilling {
   constructor(config: SumitBillingConfig) {
     if (!isPositiveSafeInt(config.companyId)) throw new Error('SumitBilling: companyId must be a positive integer');
     if (!isText(config.apiKey)) throw new Error('SumitBilling: apiKey is required');
-    const timeoutMs = config.timeoutMs ?? 60_000;
+    const timeoutMs = config.timeoutMs ?? SUMIT_REQUEST_TIMEOUT_MS;
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
       throw new Error(`SumitBilling: timeoutMs must be a whole number from 1 to ${MAX_TIMEOUT_MS}`);
     }

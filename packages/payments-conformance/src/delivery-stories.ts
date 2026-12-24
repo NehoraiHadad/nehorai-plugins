@@ -11,7 +11,7 @@ const dismiss: Job = (r) => r.resolveHold({ paymentKey, ...review, action: 'dism
 
 export async function pausedDelivery(w: SubscriptionWorld, decision: 'retry' | 'refund') {
   const runtime = w.runtime();
-  await runtime.startCheckout({ account: ACCOUNT, order: w.order('first'), validForMs: HOUR, page: { saveCard: true } });
+  await runtime.startCheckout({ account: ACCOUNT, order: w.order('first'), validForMs: HOUR, page: {} });
   w.pay();
   const paused = w.run((r) => r.settle(checkoutId), ['beforeFulfil']);
   assert.equal((await paused.next()).done, false);
@@ -42,7 +42,7 @@ export function deliveryStories(target: StorageSuiteTarget, { describe, it }: St
     w.blockDelivery = true;
     await w
       .runtime()
-      .startCheckout({ account: ACCOUNT, order: w.order('first', { latePayment: 'hold' }), validForMs: HOUR, page: { saveCard: true } });
+      .startCheckout({ account: ACCOUNT, order: w.order('first', { latePayment: 'hold' }), validForMs: HOUR, page: {} });
     w.pay({ amountMinor });
     return w;
   }

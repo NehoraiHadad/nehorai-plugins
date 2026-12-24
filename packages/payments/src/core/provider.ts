@@ -25,6 +25,7 @@ export interface CheckoutProvider<Page> {
   /**
    * Open the page for `checkout`: its reference, its order's amount and currency, payable until
    * about `checkout.page.expiresAtMs`. Called once per checkout, after it was committed.
+   * A page of a `subscription_first` order must leave the provider able to charge the renewals.
    * It never throws: a lost answer is `unknown_outcome`.
    */
   openPage(checkout: Checkout, page: Page): Promise<MutationResult<OpenedPage>>;

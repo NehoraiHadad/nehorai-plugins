@@ -104,8 +104,7 @@ export class SubscriptionWorld extends Sumit {
       now: () => this.nowMs,
       storage: wrap(this.storage),
       provider: wrap({
-        openPage: async (c: Checkout, page: { saveCard?: boolean }) => {
-          assert(page.saveCard);
+        openPage: async (c: Checkout) => {
           this.pages++;
           return providerOk({
             url: 'https://example.test/pay',

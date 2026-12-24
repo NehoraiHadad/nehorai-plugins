@@ -5,7 +5,7 @@ import { recurringMayBill } from '../types/provider-result.js';
 import { recordAnswer } from './checkout.js';
 import { newEffect } from './effects.js';
 import { alert, due, edit, firstPayment, publish, stop, STOP_REASONS, stoppedUnpaid, stopUnpaid, withdrawUnpaid, type Change } from './lifecycle.js';
-import { accountOf } from './storage.js';
+import { accountOf, providerQuietId } from './storage.js';
 import { DAY, HOUR, israelDate, israelTime, nextMorning } from './periods.js';
 import type { Checkout, PaymentFact, ProviderAttempt } from './records.js';
 import type { RecurringItem, StandingOrder, Subscriber, Subscription, SubscriptionPolicy, SubscriptionProvider } from './subscriptions.js';
@@ -188,7 +188,7 @@ export function checkSubscriber(before: Subscriber, read: SubscriberRead, now: n
   }
   if (hasUnexpectedOrders(s) || s.owed.some((o) => !o.resolution)) due(s, now + DAY);
   if (s.erasedAtMs !== null && !read.quietEmitted) {
-    if (quiet) change.writes.push(newEffect(`provider_quiet:${s.id}`, { kind: 'provider_quiet', subjectId: s.id }, now));
+    if (quiet) change.writes.push(newEffect(providerQuietId(s.id), { kind: 'provider_quiet', subjectId: s.id }, now));
     else due(s, now + DAY);
   }
   return { ...change, attempt, relistFromMs, methodCustomerId };
